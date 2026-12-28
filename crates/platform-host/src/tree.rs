@@ -203,6 +203,11 @@ impl Tree {
         self.nodes.len()
     }
 
+    /// The node `id` is inside, if it is in the tree and not the root.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes.get(&id)?.parent
+    }
+
     pub fn is_empty(&self) -> bool {
         false
     }

@@ -61,6 +61,11 @@ pub enum ToEngine {
     GoBack,
     GoForward,
     Reload,
+    /// Shows the page this many times its usual size. It stays set as the
+    /// view goes from page to page.
+    SetZoom {
+        factor: f32,
+    },
     /// Whether the view is on screen. A hidden view stops painting.
     SetVisible {
         visible: bool,

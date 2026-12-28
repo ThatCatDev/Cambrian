@@ -609,6 +609,11 @@ fn handle_input(webview: &WebView, command: ToEngine) {
             }
         }
         ToEngine::Reload => webview.reload(),
+        ToEngine::SetZoom { factor } => {
+            if factor.is_finite() {
+                webview.set_page_zoom(factor.clamp(0.25, 5.0));
+            }
+        }
     }
 }
 

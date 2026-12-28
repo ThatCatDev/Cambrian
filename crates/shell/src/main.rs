@@ -26,7 +26,7 @@ use crate::engine::{Engine, EngineEvent};
 use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
 use platform_host::ipc::Program;
-use platform_render::{AppView, LinkFollowed};
+use platform_render::{AppView, FindStatus, LinkFollowed};
 
 const HOME_URL: &str = "https://servo.org/";
 const NEW_TAB_URL: &str = "about:blank";
@@ -44,6 +44,12 @@ actions!(
         CloseTab,
         NextTab,
         PreviousTab,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        Find,
+        FindNext,
+        FindPrevious,
         Quit
     ]
 );
@@ -87,6 +93,28 @@ fn start_apps_in_processes() -> AppStarter {
     })
 }
 
+/// The sizes zooming steps through, as multiples of the usual size.
+const ZOOM_STEPS: [f32; 12] = [
+    0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
+
+/// The next size up or down from `zoom`.
+fn zoom_step(zoom: f32, larger: bool) -> f32 {
+    let next = if larger {
+        ZOOM_STEPS.iter().find(|&&step| step > zoom + 0.001)
+    } else {
+        ZOOM_STEPS.iter().rev().find(|&&step| step < zoom - 0.001)
+    };
+    next.copied().unwrap_or(zoom)
+}
+
+/// The find bar: what is being searched for in the active tab.
+#[derive(Default)]
+struct FindBar {
+    query: String,
+    status: FindStatus,
+}
+
 /// The address bar's text while the user is editing it.
 struct AddressDraft {
     text: String,
@@ -109,6 +137,9 @@ struct Browser {
     address_draft: Option<AddressDraft>,
     address_focus: FocusHandle,
     page_focus: FocusHandle,
+    /// The find bar, while it is open.
+    find: Option<FindBar>,
+    find_focus: FocusHandle,
 }
 
 impl Browser {
@@ -131,6 +162,8 @@ impl Browser {
             address_draft: None,
             address_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
+            find: None,
+            find_focus: cx.focus_handle(),
         };
         browser.open_tab(start_url, window, cx);
         window.focus(&browser.page_focus, cx);
@@ -198,6 +231,139 @@ impl Browser {
         self.navigate(index, url, false, window, cx);
     }
 
+    /// Makes the active tab's content larger or smaller, or its usual size.
+    fn zoom(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let zoom = larger.map_or(1.0, |larger| zoom_step(tab.zoom, larger));
+        tab.zoom = zoom;
+        // The engine keeps its page at this size whether or not an app is
+        // covering it just now.
+        tab.send(ToEngine::SetZoom { factor: zoom });
+        if let Some(app) = tab.app().cloned() {
+            app.update(cx, |app, cx| app.set_zoom(zoom, cx));
+        }
+        cx.notify();
+    }
+
+    /// Opens the find bar, or returns to it.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.get_or_insert_default();
+        window.focus(&self.find_focus, cx);
+        cx.notify();
+    }
+
+    /// Searches the active tab for the find bar's query, or moves between
+    /// the matches when `step` says which way.
+    fn find(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
+        let app = self.active_tab().app().cloned();
+        let (Some(bar), Some(app)) = (&mut self.find, app) else {
+            return;
+        };
+        bar.status = app.update(cx, |app, cx| match step {
+            Some(forward) => app.find_step(forward, cx),
+            None => app.find(&bar.query, cx),
+        });
+        cx.notify();
+    }
+
+    /// Closes the find bar and clears its marks from the page.
+    fn end_find(&mut self, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            if let Some(app) = self.active_tab().app().cloned() {
+                app.update(cx, |app, cx| app.find("", cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_find_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let command = keystroke.modifiers.platform;
+        let Some(bar) = &mut self.find else {
+            return;
+        };
+        match keystroke.key.as_str() {
+            "enter" => self.find(Some(!keystroke.modifiers.shift), cx),
+            "escape" => {
+                self.end_find(cx);
+                window.focus(&self.page_focus, cx);
+            }
+            "backspace" => {
+                if command {
+                    bar.query.clear();
+                } else {
+                    bar.query.pop();
+                }
+                self.find(None, cx);
+            }
+            _ => match &keystroke.key_char {
+                Some(text) if !command && !keystroke.modifiers.control => {
+                    let typed = text.chars().filter(|character| !character.is_control());
+                    bar.query
+                        .extend(typed.take(256usize.saturating_sub(bar.query.chars().count())));
+                    self.find(None, cx);
+                }
+                // A shortcut: not the find bar's to handle.
+                _ => return,
+            },
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn render_find_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let bar = self.find.as_ref()?;
+        let status = if self.active_tab().app().is_none() {
+            "Find works in apps and documents so far, not in web pages".to_owned()
+        } else if bar.query.is_empty() {
+            String::new()
+        } else if bar.status.total == 0 {
+            "No matches".to_owned()
+        } else {
+            format!("{} of {}", bar.status.current, bar.status.total)
+        };
+        let focused = self.find_focus.is_focused(window);
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_1()
+                .bg(rgb(0x2a2a2a))
+                .border_b_1()
+                .border_color(rgb(0x3a3a3a))
+                .text_sm()
+                .text_color(rgb(0xe6e6e6))
+                .child("Find")
+                .child(
+                    div()
+                        .id("find")
+                        .track_focus(&self.find_focus)
+                        .on_key_down(cx.listener(Self::on_find_key))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.find_focus, cx);
+                        }))
+                        .w_64()
+                        .h_6()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .bg(rgb(0x1a1a1a))
+                        .border_1()
+                        .border_color(rgb(if focused { 0x4a90d9 } else { 0x3a3a3a }))
+                        .overflow_hidden()
+                        .child(gpui::SharedString::from(bar.query.clone()))
+                        .when(focused, |field| {
+                            field.child(div().w(px(1.0)).h_4().bg(rgb(0xe6e6e6)))
+                        }),
+                )
+                .child(div().text_color(rgb(0xa0a0a0)).child(status)),
+        )
+    }
+
     /// A link was clicked in an app or document: takes its tab there, if the
     /// link leads somewhere a tab may go.
     fn follow_link(
@@ -229,6 +395,9 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if index == self.active {
+            self.end_find(cx);
+        }
         let tab = &mut self.tabs[index];
         let (id, navigation) = (tab.id, tab.begin_navigation(url.clone()));
         let fetch = self.fetch.clone();
@@ -261,6 +430,8 @@ impl Browser {
                 if let Some(bytes) = bytes {
                     let view = cx.new(|cx| (this.start_app)(bytes, url.clone(), program, cx));
                     cx.subscribe_in(&view, window, Self::follow_link).detach();
+                    let zoom = this.tabs[index].zoom;
+                    view.update(cx, |view, cx| view.set_zoom(zoom, cx));
                     this.tabs[index].show_app(url, view, engine_is_there);
                 }
                 window.set_window_title(this.active_tab().label());
@@ -292,6 +463,7 @@ impl Browser {
         if index >= self.tabs.len() {
             return;
         }
+        self.end_find(cx);
         self.active = index;
         self.address_draft = None;
         let (bounds, scale) = (self.page_bounds, window.scale_factor());
@@ -687,6 +859,17 @@ impl Browser {
                         bar.child(div().w(px(1.0)).h_4().bg(rgb(0xe6e6e6)))
                     }),
             )
+            // The zoom, when it is not the usual size.
+            .when((self.active_tab().zoom - 1.0).abs() > 0.001, |bar| {
+                let percent = (self.active_tab().zoom * 100.0).round();
+                bar.child(
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .text_color(rgb(0xa0a0a0))
+                        .child(format!("{percent}%")),
+                )
+            })
     }
 
     /// A bar asking the user to answer the active tab's oldest permission request.
@@ -898,6 +1081,12 @@ impl Render for Browser {
                 this.travel(Travel::Forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find(Some(false), cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.active, window, cx);
             }))
@@ -907,6 +1096,7 @@ impl Render for Browser {
             }))
             .child(self.render_tab_strip(cx))
             .child(self.render_toolbar(window, cx))
+            .children(self.render_find_bar(window, cx))
             .children(self.render_permission_prompt(cx))
             .child(self.render_page(cx))
     }
@@ -964,6 +1154,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
 }
@@ -1537,6 +1734,82 @@ mod tests {
             )),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn zoom_steps_up_and_down_and_stops_at_the_ends() {
+        assert_eq!(zoom_step(1.0, true), 1.1);
+        assert_eq!(zoom_step(1.0, false), 0.9);
+        assert_eq!(zoom_step(3.0, true), 3.0);
+        assert_eq!(zoom_step(0.5, false), 0.5);
+        // From a size that is not one of the steps, to the nearest beyond it.
+        assert_eq!(zoom_step(1.2, true), 1.25);
+        assert_eq!(zoom_step(1.2, false), 1.1);
+    }
+
+    #[gpui::test]
+    fn zoom_belongs_to_the_tab_and_reaches_its_engine(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let zooms = |harness: &mut Harness, engine: usize| -> Vec<f32> {
+            let sent = harness.sent(engine);
+            let factors = sent.iter().filter_map(|command| match command {
+                ToEngine::SetZoom { factor } => Some(*factor),
+                _ => None,
+            });
+            factors.collect()
+        };
+        harness.cx.dispatch_action(ZoomIn);
+        harness.cx.dispatch_action(ZoomIn);
+        harness.cx.dispatch_action(ZoomOut);
+        assert_eq!(zooms(&mut harness, 0), [1.1, 1.25, 1.1]);
+
+        // A new tab starts at its usual size, and the first keeps its own.
+        harness.cx.dispatch_action(NewTab);
+        harness.cx.dispatch_action(ZoomOut);
+        assert_eq!(zooms(&mut harness, 1), [0.9]);
+        harness.cx.dispatch_action(PreviousTab);
+        harness.cx.dispatch_action(ZoomReset);
+        assert_eq!(zooms(&mut harness, 0), [1.0]);
+        assert_eq!(zooms(&mut harness, 1), [] as [f32; 0]);
+    }
+
+    #[gpui::test]
+    fn the_find_bar_searches_the_app_and_closes_with_escape(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.engine_says(
+            0,
+            FromEngine::OpenTab {
+                url: "https://apps.example/a.wasm".into(),
+            },
+        );
+        harness.engine_says(1, FromEngine::Ready);
+        harness.sent(1);
+        let bar = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser
+                    .find
+                    .as_ref()
+                    .map(|bar| (bar.query.clone(), bar.status))
+            })
+        };
+        assert_eq!(bar(&mut harness), None);
+
+        harness.cx.dispatch_action(Find);
+        harness.cx.simulate_input("ab");
+        harness.cx.simulate_keystrokes("backspace enter");
+        // The app here shows nothing, so there is nothing to find.
+        assert_eq!(bar(&mut harness), Some(("a".into(), FindStatus::default())));
+        // What is typed goes to the bar, not to the page behind it.
+        assert_eq!(harness.sent(1), []);
+
+        harness.cx.simulate_keystrokes("escape");
+        assert_eq!(bar(&mut harness), None);
+
+        // Going to another tab closes it too.
+        harness.cx.dispatch_action(Find);
+        harness.cx.dispatch_action(PreviousTab);
+        assert_eq!(bar(&mut harness), None);
     }
 
     #[gpui::test]

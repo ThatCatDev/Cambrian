@@ -151,7 +151,9 @@ cargo run -p shell -- localhost:8000/index.doc.json
 
 That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`) and a web page.
 
-Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward.
+Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match.
+
+Zoom belongs to the tab and covers both engines: Servo is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help.
 
 ## Tests
 
@@ -186,7 +188,8 @@ App platform:
 - A surface's drawing is replaced whole each time it changes, and is drawn again from its commands every frame it is on screen. There are no images, gradients, dashes, transforms or clipping shapes in a drawing, and text in it is one line at a time, unmeasured: an app cannot ask how wide a line will be. Surfaces hear the main pointer button only: no wheel, keys, touch or hover leaving. Raw GPU surfaces, the second stage, are not built.
 - Documents are JSON, which is tedious to write by hand; there is no friendlier source format or converter yet. They have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own.
 - A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
-- No find-in-page, zoom or text selection in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
+- Find does not work in web pages yet (Servo 0.9 has no find interface), does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
+- No text selection or copying in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
 - Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
 - An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
 - An app that asks for a file or the environment finds nothing rather than failing to load, because language runtimes (Go's in particular) ask as they start. Sockets and the time of day stop the app.

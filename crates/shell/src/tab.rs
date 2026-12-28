@@ -47,6 +47,8 @@ pub struct Tab {
     engine_on_app: bool,
     /// An app shown in place of the engine's page, and the URL it came from.
     app: Option<(String, Entity<AppView>)>,
+    /// How many times its usual size the tab's content is shown.
+    pub zoom: f32,
     /// A URL being looked up, before it is known which engine it is for.
     pending_url: Option<String>,
     /// Counts navigations, to tell the answer to an old lookup from the current one.
@@ -100,6 +102,7 @@ impl Tab {
             engine_has_page: false,
             engine_on_app: false,
             app: None,
+            zoom: 1.0,
             pending_url: None,
             navigation: 0,
             url: String::new(),

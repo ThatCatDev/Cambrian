@@ -4,6 +4,7 @@
 //! the view is drawn again; hover, pressed and focus styles, text editing and
 //! accessibility are handled here without calling the app.
 
+mod find;
 mod surface;
 
 use std::collections::HashMap;
@@ -12,8 +13,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, Bounds, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, SharedString, Stateful, Styled,
-    Window, canvas, div, prelude::*, px, relative,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, ScrollHandle, SharedString,
+    Stateful, Styled, StyledText, Window, canvas, div, prelude::*, px, relative,
 };
 use platform_host::{
     Align, AppUpdate, Color, Cursor, Direction, Event, Justify, Length, Node, NodeId, NodeKind,
@@ -46,6 +47,25 @@ pub struct AppView {
     surface_told: HashMap<NodeId, Size>,
     /// The surface a press began in and has not yet been released from.
     pressed_surface: Option<NodeId>,
+    /// How much larger than written everything is drawn.
+    zoom: f32,
+    /// Where each scroll node is scrolled to.
+    scroll: HashMap<NodeId, ScrollHandle>,
+    /// What is being searched for, and where it was found.
+    find: Option<find::Find>,
+    /// Whether the current match has yet to be scrolled into view.
+    reveal_pending: bool,
+}
+
+/// The least and most an app's page can be zoomed.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.25..=5.0;
+
+/// How a search of the page stands: which match is the current one, counting
+/// from 1, and how many there are. Both are 0 when nothing matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FindStatus {
+    pub current: usize,
+    pub total: usize,
 }
 
 /// What the pointer did in a surface.
@@ -82,7 +102,74 @@ impl AppView {
             surface_bounds: HashMap::new(),
             surface_told: HashMap::new(),
             pressed_surface: None,
+            zoom: 1.0,
+            scroll: HashMap::new(),
+            find: None,
+            reveal_pending: false,
         }
+    }
+
+    /// Draws everything `zoom` times the size the app wrote. The app is not
+    /// told: its surfaces keep their own coordinates and report a size that
+    /// shrinks as the zoom grows, as a narrower window would.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if zoom.is_finite() {
+            self.zoom = zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+            cx.notify();
+        }
+    }
+
+    /// Searches the page's text for `query`, ignoring case, and makes the
+    /// first match the current one. An empty query ends the search.
+    pub fn find(&mut self, query: &str, cx: &mut Context<Self>) -> FindStatus {
+        self.find = find::Find::new(query, &self.tree);
+        self.reveal_pending = true;
+        cx.notify();
+        self.find_status()
+    }
+
+    /// Moves to the next or previous match, going round at the ends.
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) -> FindStatus {
+        if let Some(find) = &mut self.find {
+            find.step(forward);
+            self.reveal_pending = true;
+            cx.notify();
+        }
+        self.find_status()
+    }
+
+    pub fn find_status(&self) -> FindStatus {
+        self.find
+            .as_ref()
+            .map(find::Find::status)
+            .unwrap_or_default()
+    }
+
+    /// Scrolls the current match into view, given where its node was drawn.
+    fn reveal(&mut self, id: NodeId, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.reveal_pending) {
+            return;
+        }
+        // The nearest scroll node the match is inside.
+        let mut ancestor = self.tree.parent(id);
+        let handle = loop {
+            let Some(id) = ancestor else {
+                return;
+            };
+            if let Some(handle) = self.scroll.get(&id) {
+                break handle;
+            }
+            ancestor = self.tree.parent(id);
+        };
+        let view = handle.bounds();
+        if bounds.top() >= view.top() && bounds.bottom() <= view.bottom() {
+            return;
+        }
+        // A third of the way down, so some of what precedes it shows too.
+        let mut offset = handle.offset();
+        offset.y = (offset.y - (bounds.top() - view.top()) + view.size.height / 3.0).min(px(0.0));
+        handle.set_offset(offset);
+        cx.notify();
     }
 
     /// Why the app stopped, if it has.
@@ -101,6 +188,11 @@ impl AppView {
                 }
                 self.input_focus
                     .retain(|id, _| self.tree.node(*id).is_some());
+                self.scroll.retain(|id, _| self.tree.node(*id).is_some());
+                // The text may have changed under the search.
+                if let Some(find) = &mut self.find {
+                    find.search_again(&self.tree);
+                }
                 let is_surface = |tree: &Tree, id: NodeId| {
                     tree.node(id)
                         .is_some_and(|node| node.kind == NodeKind::Surface)
@@ -128,6 +220,8 @@ impl AppView {
         self.surface_bounds.clear();
         self.surface_told.clear();
         self.pressed_surface = None;
+        self.scroll.clear();
+        self.find = None;
     }
 
     /// Records where a surface was laid out and tells the app its size if
@@ -141,8 +235,8 @@ impl AppView {
             return;
         }
         let size = Size {
-            width: bounds.size.width.into(),
-            height: bounds.size.height.into(),
+            width: f32::from(bounds.size.width) / self.zoom,
+            height: f32::from(bounds.size.height) / self.zoom,
         };
         if self.surface_told.get(&id) != Some(&size) {
             self.surface_told.insert(id, size);
@@ -168,8 +262,8 @@ impl AppView {
         }
         let at = at - bounds.origin;
         let at = Point {
-            x: at.x.into(),
-            y: at.y.into(),
+            x: f32::from(at.x) / self.zoom,
+            y: f32::from(at.y) / self.zoom,
         };
         (self.send_event)(
             id,
@@ -240,6 +334,7 @@ impl AppView {
         if depth > MAX_DRAWN_DEPTH {
             return None;
         }
+        let zoom = self.zoom;
         let node = self.tree.node(id)?;
         let kind = node.kind;
         let children = node.children.clone();
@@ -261,9 +356,9 @@ impl AppView {
             // The root fills the page; a single child set to fill it does too.
             element = element.size_full().flex_col();
         }
-        element = styled(element, &node.style)
-            .hover(|style| styled(style, &node.hover_style))
-            .active(|style| styled(style, &node.active_style));
+        element = styled(element, &node.style, zoom)
+            .hover(|style| styled(style, &node.hover_style, zoom))
+            .active(|style| styled(style, &node.active_style, zoom));
         element = described(element, node);
         if node.listens_click || link.is_some() {
             let listens = node.listens_click;
@@ -281,8 +376,40 @@ impl AppView {
 
         let element = match kind {
             NodeKind::Box => element,
-            NodeKind::Scroll => element.overflow_y_scroll(),
-            NodeKind::Text => element.child(SharedString::from(node.text.clone())),
+            NodeKind::Scroll => {
+                let handle = self.scroll.entry(id).or_default().clone();
+                element.overflow_y_scroll().track_scroll(&handle)
+            }
+            NodeKind::Text => {
+                let text = SharedString::from(node.text.clone());
+                let found = self.find.as_ref().map(|find| find.highlights(id));
+                match found {
+                    Some((highlights, has_current)) if !highlights.is_empty() => {
+                        let view = cx.weak_entity();
+                        element
+                            .child(StyledText::new(text).with_highlights(highlights))
+                            // Reports where the current match's text is, so
+                            // that it can be scrolled into view.
+                            .when(has_current && self.reveal_pending, |element| {
+                                element.child(
+                                    canvas(
+                                        move |bounds, _, cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.reveal(id, bounds, cx);
+                                            });
+                                        },
+                                        |_, (), _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                            })
+                    }
+                    _ => element.child(text),
+                }
+            }
             NodeKind::Surface => {
                 let drawing = node.drawing.clone();
                 let view = cx.weak_entity();
@@ -333,7 +460,7 @@ impl AppView {
                                     view.update(cx, |this, _| this.surface_laid_out(id, bounds));
                             },
                             move |bounds, (), window, cx| {
-                                surface::paint(&drawing, bounds, window, cx);
+                                surface::paint(&drawing, bounds, zoom, window, cx);
                             },
                         )
                         .absolute()
@@ -353,7 +480,7 @@ impl AppView {
                 let focused = focus.is_focused(window);
                 element
                     .track_focus(&focus)
-                    .focus(|style| styled(style, &focus_style))
+                    .focus(|style| styled(style, &focus_style, zoom))
                     .role(gpui::Role::TextInput)
                     .aria_value(text.clone())
                     .cursor_text()
@@ -368,10 +495,15 @@ impl AppView {
                         }
                     }))
                     // An empty field keeps the height of a line of text.
-                    .child(div().min_h(window.line_height()).child(text))
+                    .child(div().min_h(window.line_height() * zoom).child(text))
                     // A caret at the end of the text, where typing goes.
                     .when(focused, |input| {
-                        input.child(div().w(px(1.0)).h(window.line_height()).bg(gpui::black()))
+                        input.child(
+                            div()
+                                .w(px(1.0))
+                                .h(window.line_height() * zoom)
+                                .bg(gpui::black()),
+                        )
                     })
             }
         };
@@ -390,7 +522,8 @@ impl Render for AppView {
         let page = div()
             .size_full()
             .bg(gpui::white())
-            .text_color(gpui::black());
+            .text_color(gpui::black())
+            .text_size(window.rem_size() * self.zoom);
         match &self.stopped {
             Some(reason) => page
                 .flex()
@@ -453,16 +586,19 @@ fn unit(value: f32) -> f32 {
     }
 }
 
-fn length(length: Length) -> gpui::Length {
+fn length(length: Length, zoom: f32) -> gpui::Length {
     match length {
-        Length::Px(value) => pixels(value).into(),
+        Length::Px(value) => (pixels(value) * zoom).into(),
         Length::Fraction(fraction) => relative(unit(fraction)).into(),
         Length::Auto => gpui::Length::Auto,
     }
 }
 
-/// Applies an app's style properties to an element or to a state's style.
-fn styled<S: Styled>(mut target: S, props: &[StyleProp]) -> S {
+/// Applies an app's style properties to an element or to a state's style,
+/// with every length in pixels multiplied by `zoom`.
+fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
+    let scaled = |value: f32| pixels(value) * zoom;
+    let length = |value: Length| length(value, zoom);
     for prop in props {
         target = match *prop {
             StyleProp::Direction(Direction::Row) => target.flex_row(),
@@ -481,7 +617,7 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp]) -> S {
                 target.style().align_items = Some(gpui::AlignItems::Stretch);
                 target
             }
-            StyleProp::Gap(gap) => target.gap(pixels(gap)),
+            StyleProp::Gap(gap) => target.gap(scaled(gap)),
             StyleProp::Grow(factor) => {
                 target.style().flex_grow = Some(factor.clamp(0.0, 1000.0));
                 target
@@ -497,18 +633,18 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp]) -> S {
             StyleProp::MaxWidth(width) => target.max_w(length(width)),
             StyleProp::MaxHeight(height) => target.max_h(length(height)),
             StyleProp::Padding(edges) => target
-                .pt(pixels(edges.top))
-                .pr(pixels(edges.right))
-                .pb(pixels(edges.bottom))
-                .pl(pixels(edges.left)),
+                .pt(scaled(edges.top))
+                .pr(scaled(edges.right))
+                .pb(scaled(edges.bottom))
+                .pl(scaled(edges.left)),
             StyleProp::Margin(edges) => target
-                .mt(pixels(edges.top))
-                .mr(pixels(edges.right))
-                .mb(pixels(edges.bottom))
-                .ml(pixels(edges.left)),
+                .mt(scaled(edges.top))
+                .mr(scaled(edges.right))
+                .mb(scaled(edges.bottom))
+                .ml(scaled(edges.left)),
             StyleProp::Background(background) => target.bg(color(background)),
             StyleProp::BorderWidth(width) => {
-                let width = pixels(width);
+                let width = scaled(width);
                 target
                     .border_t(width)
                     .border_r(width)
@@ -516,13 +652,13 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp]) -> S {
                     .border_l(width)
             }
             StyleProp::BorderColor(border) => target.border_color(color(border)),
-            StyleProp::CornerRadius(radius) => target.rounded(pixels(radius)),
+            StyleProp::CornerRadius(radius) => target.rounded(scaled(radius)),
             StyleProp::Opacity(opacity) => target.opacity(unit(opacity)),
             StyleProp::Cursor(Cursor::Default) => target.cursor_default(),
             StyleProp::Cursor(Cursor::Pointer) => target.cursor_pointer(),
             StyleProp::Cursor(Cursor::Text) => target.cursor_text(),
             StyleProp::TextColor(text) => target.text_color(color(text)),
-            StyleProp::TextSize(size) => target.text_size(pixels(size).max(px(1.0))),
+            StyleProp::TextSize(size) => target.text_size(scaled(size).max(px(1.0))),
             StyleProp::TextWeight(weight) => {
                 target.font_weight(FontWeight(f32::from(weight.clamp(100, 900))))
             }
@@ -1006,6 +1142,144 @@ mod tests {
         harness.click_middle();
         assert_eq!(followed.take(), [] as [&str; 0]);
         drop(subscription);
+    }
+
+    #[gpui::test]
+    fn zoom_is_the_browsers_business_and_surfaces_keep_their_own_units(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::Surface);
+        batch.extend([listen(1, EventKind::Resized), listen(1, EventKind::Pointer)]);
+        harness.commit(batch);
+        let events = harness.events();
+        let [(1, Event::Resized(full))] = events[..] else {
+            panic!("{events:?}");
+        };
+
+        harness
+            .view
+            .update(harness.cx, |view, cx| view.set_zoom(2.0, cx));
+        let half = Size {
+            width: full.width / 2.0,
+            height: full.height / 2.0,
+        };
+        assert_eq!(harness.events(), [(1, Event::Resized(half))]);
+
+        let (at, left) = (point(px(200.0), px(100.0)), MouseButton::Left);
+        harness
+            .cx
+            .simulate_mouse_down(at, left, Modifiers::default());
+        harness.cx.simulate_mouse_up(at, left, Modifiers::default());
+        let there = Point { x: 100.0, y: 50.0 };
+        assert_eq!(
+            harness.events(),
+            [(1, Event::PointerDown(there)), (1, Event::PointerUp(there))]
+        );
+
+        // Out of range or not a number: clamped or ignored.
+        harness.view.update(harness.cx, |view, cx| {
+            view.set_zoom(f32::NAN, cx);
+            assert_eq!(view.zoom, 2.0);
+            view.set_zoom(1000.0, cx);
+            assert_eq!(view.zoom, 5.0);
+            view.set_zoom(0.0, cx);
+            assert_eq!(view.zoom, 0.25);
+        });
+        harness.cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn finding_text_counts_matches_and_scrolls_to_the_current_one(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::Scroll);
+        batch.push(Mutation::SetStyle {
+            id: 1,
+            style: vec![
+                StyleProp::Direction(Direction::Column),
+                StyleProp::Width(Length::Fraction(1.0)),
+                StyleProp::Height(Length::Fraction(1.0)),
+            ],
+        });
+        batch.extend((2..302).flat_map(|id| {
+            [
+                Mutation::CreateNode {
+                    id,
+                    kind: NodeKind::Text,
+                },
+                Mutation::SetText {
+                    id,
+                    text: format!("Line {id} of the page"),
+                },
+                Mutation::AppendChild {
+                    parent: 1,
+                    child: id,
+                },
+            ]
+        }));
+        harness.commit(batch);
+        let scrolled = |harness: &mut Harness| {
+            harness
+                .view
+                .read_with(harness.cx, |view, _| view.scroll[&1].offset().y)
+        };
+        assert_eq!(scrolled(&mut harness), px(0.0));
+
+        let find = |harness: &mut Harness, query: &str| {
+            let status = harness
+                .view
+                .update(harness.cx, |view, cx| view.find(query, cx));
+            harness.cx.run_until_parked();
+            status
+        };
+        // Near the top: found without moving the page.
+        assert_eq!(
+            find(&mut harness, "LINE 3 "),
+            FindStatus {
+                current: 1,
+                total: 1
+            }
+        );
+        assert_eq!(scrolled(&mut harness), px(0.0));
+
+        // The first of these is in view too.
+        assert_eq!(
+            find(&mut harness, "line 29"),
+            FindStatus {
+                current: 1,
+                total: 11
+            }
+        );
+        assert_eq!(scrolled(&mut harness), px(0.0));
+        // Stepping back from the first goes round to the last, which is far
+        // down: the page scrolls to it.
+        let status = harness
+            .view
+            .update(harness.cx, |view, cx| view.find_step(false, cx));
+        harness.cx.run_until_parked();
+        assert_eq!(
+            status,
+            FindStatus {
+                current: 11,
+                total: 11
+            }
+        );
+        let last = scrolled(&mut harness);
+        assert!(last < px(-1000.0), "{last:?}");
+
+        // The page changes under the search: it is searched again.
+        harness.commit(vec![Mutation::Remove { id: 299 }]);
+        let status = harness
+            .view
+            .read_with(harness.cx, |view, _| view.find_status());
+        assert_eq!(
+            status,
+            FindStatus {
+                current: 10,
+                total: 10
+            }
+        );
+
+        assert_eq!(find(&mut harness, "no such text"), FindStatus::default());
+        assert_eq!(find(&mut harness, ""), FindStatus::default());
     }
 
     #[gpui::test]
