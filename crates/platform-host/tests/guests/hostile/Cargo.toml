@@ -1,0 +1,18 @@
+[package]
+name = "hostile"
+description = "A test app that misbehaves in the way its URL's query asks."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+browser-ui = { path = "../../../../guest-sdk-rust" }
+
+[profile.release]
+opt-level = "s"

@@ -31,8 +31,8 @@ use dpi::PhysicalSize;
 use engine_ipc::{FromEngine, ToEngine, read_message, write_message};
 use euclid::{Box2D, Point2D, Scale};
 use servo::{
-    CreateNewWebViewRequest, DevicePoint, EventLoopWaker, InputEvent, Key, KeyState, KeyboardEvent,
-    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
+    CreateNewWebViewRequest, DevicePoint, EventLoopWaker, InputEvent, JSValue, Key, KeyState,
+    KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
     MouseLeftViewportEvent, MouseMoveEvent, NamedKey, PermissionFeature, PermissionRequest,
     PixelFormat, PrefValue, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebView,
     WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
@@ -101,7 +101,10 @@ impl WebViewDelegate for Delegate {
         self.send(FromEngine::TitleChanged { title }, &[]);
     }
 
-    fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Complete {
+            self.report_app_document(&webview);
+        }
         let status = match status {
             LoadStatus::Started => engine_ipc::LoadStatus::Started,
             LoadStatus::HeadParsed => engine_ipc::LoadStatus::HeadParsed,
@@ -174,6 +177,26 @@ impl WebViewDelegate for Delegate {
             .build();
         view.hide();
         self.new_views.borrow_mut().push(view);
+    }
+}
+
+impl Delegate {
+    /// Tells the shell if the document just loaded is an app rather than a
+    /// page: a link in a page can lead to one, and Servo loads it as an empty
+    /// document. The shell checks the claim against the server's own answer,
+    /// so a page that lies here gains nothing.
+    fn report_app_document(&self, webview: &WebView) {
+        let Some(this) = self.this.borrow().upgrade() else {
+            return;
+        };
+        let Some(url) = webview.url() else {
+            return;
+        };
+        webview.evaluate_javascript("document.contentType", move |result| {
+            if result == Ok(JSValue::String("application/wasm".into())) {
+                this.send(FromEngine::AppDocument { url: url.into() }, &[]);
+            }
+        });
     }
 }
 

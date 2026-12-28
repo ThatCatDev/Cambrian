@@ -1,10 +1,18 @@
 [workspace]
 resolver = "3"
-members = ["crates/shell", "crates/engine-ipc", "crates/surface-share"]
+members = [
+    "crates/shell",
+    "crates/engine-ipc",
+    "crates/surface-share",
+    "crates/platform-host",
+    "crates/guest-sdk-rust",
+    "crates/platform-render",
+]
 # Servo lives in its own workspace (engines/servo) and runs as a separate
 # process: its pinned dependencies (ICU, freetype, unicode-properties) cannot
 # share a dependency graph with GPUI.
-exclude = ["engines/servo"]
+# Example apps are built for WebAssembly, each on its own.
+exclude = ["engines/servo", "examples"]
 
 [workspace.package]
 edition = "2024"
@@ -17,6 +25,9 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 engine-ipc = { path = "crates/engine-ipc" }
+platform-host = { path = "crates/platform-host" }
+platform-render = { path = "crates/platform-render" }
+ureq = "3"
 futures = "0.3"
 image = { version = "0.25", default-features = false }
 smallvec = "1"

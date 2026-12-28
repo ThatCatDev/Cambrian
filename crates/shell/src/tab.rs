@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use engine_ipc::{FromEngine, LoadStatus, Permission, ToEngine};
-use gpui::{App, Bounds, Pixels, RenderImage, Window};
+use gpui::{App, Bounds, Entity, Pixels, RenderImage, Window};
 use image::{Frame, RgbaImage};
+use platform_render::AppView;
 
 use crate::engine::Engine;
 
@@ -16,6 +17,8 @@ pub type TabId = u64;
 pub enum TabRequest {
     /// Open a URL in a new tab.
     OpenTab(String),
+    /// The engine's page went to a URL that it says is an app.
+    OpenApp(String),
 }
 
 pub struct Tab {
@@ -31,13 +34,30 @@ pub struct Tab {
     sent_size: Option<(u32, u32, f32)>,
     /// Whether the engine was last told the page is on screen.
     visible: bool,
-    /// The page's URL, or the one it was asked to load before it reports one.
-    pub url: String,
-    pub title: Option<String>,
-    pub favicon: Option<Arc<RenderImage>>,
-    pub loading: bool,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
+    /// Whether this is the tab on screen.
+    shown: bool,
+    /// Whether the engine has said it is ready for commands.
+    engine_ready: bool,
+    /// A page for the engine to load once it is ready.
+    queued_url: Option<String>,
+    /// Whether the engine has been given a page, so there is one to go back to.
+    engine_has_page: bool,
+    /// Whether the engine is on the empty document it made of the app's URL,
+    /// having followed a link there. Back then has to move the engine too.
+    engine_on_app: bool,
+    /// An app shown in place of the engine's page, and the URL it came from.
+    app: Option<(String, Entity<AppView>)>,
+    /// A URL being looked up, before it is known which engine it is for.
+    pending_url: Option<String>,
+    /// Counts navigations, to tell the answer to an old lookup from the current one.
+    navigation: u64,
+    /// The engine's page: its URL, or the one it was asked to load before it reports one.
+    url: String,
+    title: Option<String>,
+    favicon: Option<Arc<RenderImage>>,
+    loading: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
     /// Shown in place of the page when it cannot be displayed.
     pub error: Option<String>,
     /// Permission requests the user has not answered, oldest first.
@@ -58,7 +78,7 @@ pub enum SurfaceView {
 
 impl Tab {
     /// `engine` is the engine process, or why it could not be started.
-    pub fn new(id: TabId, url: String, engine: std::io::Result<Engine>) -> Self {
+    pub fn new(id: TabId, engine: std::io::Result<Engine>) -> Self {
         let (engine, error) = match engine {
             Ok(engine) => (Some(engine), None),
             Err(error) => (
@@ -74,7 +94,15 @@ impl Tab {
             surface_view: SurfaceView::NotCreated,
             sent_size: None,
             visible: false,
-            url,
+            shown: false,
+            engine_ready: false,
+            queued_url: None,
+            engine_has_page: false,
+            engine_on_app: false,
+            app: None,
+            pending_url: None,
+            navigation: 0,
+            url: String::new(),
             title: None,
             favicon: None,
             loading: false,
@@ -91,13 +119,56 @@ impl Tab {
         }
     }
 
+    /// The URL of what the tab shows or is about to show.
+    pub fn display_url(&self) -> &str {
+        match (&self.pending_url, &self.app) {
+            (Some(url), _) | (None, Some((url, _))) => url,
+            (None, None) => &self.url,
+        }
+    }
+
     /// What to show for the tab in the tab strip and the window title.
     pub fn label(&self) -> &str {
-        match self.title.as_deref() {
+        let url = self.display_url();
+        let title = match (&self.pending_url, &self.app) {
+            (None, None) => self.title.as_deref(),
+            // Apps cannot name themselves yet; their file name stands in.
+            (None, Some(_)) => {
+                let path = url.split(['?', '#']).next().unwrap_or(url);
+                path.rsplit('/').next()
+            }
+            (Some(_), _) => None,
+        };
+        match title {
             Some(title) if !title.trim().is_empty() => title,
-            _ if self.url == "about:blank" => "New Tab",
-            _ => &self.url,
+            _ if url == "about:blank" => "New Tab",
+            _ => url,
         }
+    }
+
+    /// The app shown in place of the engine's page, if the tab is showing one.
+    pub fn app(&self) -> Option<&Entity<AppView>> {
+        self.app.as_ref().map(|(_, view)| view)
+    }
+
+    pub fn favicon(&self) -> Option<&Arc<RenderImage>> {
+        self.favicon.as_ref().filter(|_| self.app.is_none())
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.pending_url.is_some() || (self.app.is_none() && self.loading)
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        match self.app {
+            // Back from an app is the page that was showing before it.
+            Some(_) => self.engine_has_page,
+            None => self.can_go_back,
+        }
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.app.is_none() && self.can_go_forward
     }
 
     /// The site asking for things in this tab, for prompts: the URL without
@@ -113,10 +184,86 @@ impl Tab {
             .map_or(authority, |(_, host)| host)
     }
 
-    pub fn navigate(&mut self, url: String) {
+    /// Starts going to `url`. What it shows stays until it is known whether
+    /// the URL is a page or an app; pass the returned number to
+    /// [`Self::is_current_navigation`] to check that answer is still wanted.
+    pub fn begin_navigation(&mut self, url: String) -> u64 {
+        self.navigation += 1;
+        self.pending_url = Some(url);
+        self.navigation
+    }
+
+    pub fn is_current_navigation(&self, navigation: u64) -> bool {
+        self.pending_url.is_some() && self.navigation == navigation
+    }
+
+    pub fn cancel_navigation(&mut self) {
+        self.pending_url = None;
+    }
+
+    /// Has the engine load `url` as a page and shows it.
+    pub fn load_page(&mut self, url: String) {
+        self.cancel_navigation();
+        self.app = None;
+        self.engine_on_app = false;
         self.error = None;
         self.url = url.clone();
-        self.send(ToEngine::Navigate { url });
+        self.title = None;
+        self.engine_has_page = true;
+        if self.engine_ready {
+            self.send(ToEngine::Navigate { url });
+        } else {
+            self.queued_url = Some(url);
+        }
+        self.sync_engine_visibility();
+    }
+
+    /// Shows an app, loaded from `url`, in place of the engine's page. With
+    /// `engine_is_there`, the engine itself followed a link to `url` and is
+    /// showing an empty document for it.
+    pub fn show_app(&mut self, url: String, view: Entity<AppView>, engine_is_there: bool) {
+        self.cancel_navigation();
+        // Reloading the app does not move the engine.
+        let same_app = self
+            .app
+            .as_ref()
+            .is_some_and(|(current, _)| *current == url);
+        self.engine_on_app = engine_is_there || (self.engine_on_app && same_app);
+        self.app = Some((url, view));
+        self.sync_engine_visibility();
+    }
+
+    /// Goes back: from an app to the page that was showing before it,
+    /// otherwise through the engine's history.
+    pub fn go_back(&mut self) {
+        self.cancel_navigation();
+        // The engine's own history covers everything except an app it never
+        // went to, which is left by simply uncovering the engine's page.
+        let uncover_only = self.app.take().is_some() && !self.engine_on_app;
+        self.engine_on_app = false;
+        self.sync_engine_visibility();
+        if !uncover_only {
+            self.send(ToEngine::GoBack);
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        self.cancel_navigation();
+        if self.app.is_none() {
+            self.send(ToEngine::GoForward);
+        }
+    }
+
+    /// Reloads a page. For an app, returns its URL to be navigated to again.
+    pub fn reload(&mut self) -> Option<String> {
+        self.cancel_navigation();
+        match &self.app {
+            Some((url, _)) => Some(url.clone()),
+            None => {
+                self.send(ToEngine::Reload);
+                None
+            }
+        }
     }
 
     /// Tells the engine the size of the page area when it differs from what
@@ -139,6 +286,13 @@ impl Tab {
     /// Tells the engine whether the page is on screen, so a background tab
     /// stops painting.
     pub fn set_visible(&mut self, visible: bool) {
+        self.shown = visible;
+        self.sync_engine_visibility();
+    }
+
+    /// The engine's page is on screen when the tab is and no app covers it.
+    fn sync_engine_visibility(&mut self) {
+        let visible = self.shown && self.app.is_none();
         if self.visible != visible {
             self.visible = visible;
             self.send(ToEngine::SetVisible { visible });
@@ -178,11 +332,15 @@ impl Tab {
                 // right width and a background tab never paints.
                 self.sent_size = None;
                 self.sync_size(page_bounds, window.scale_factor());
-                self.visible = visible;
-                self.send(ToEngine::SetVisible { visible });
-                self.send(ToEngine::Navigate {
-                    url: self.url.clone(),
+                self.shown = visible;
+                self.visible = visible && self.app.is_none();
+                self.send(ToEngine::SetVisible {
+                    visible: self.visible,
                 });
+                self.engine_ready = true;
+                if let Some(url) = self.queued_url.take() {
+                    self.send(ToEngine::Navigate { url });
+                }
             }
             FromEngine::Frame { width, height } => {
                 if let Some(frame) = render_image(width, height, payload) {
@@ -206,6 +364,7 @@ impl Tab {
                 replace_image(&mut self.favicon, icon, window, cx);
             }
             FromEngine::OpenTab { url } => return Some(TabRequest::OpenTab(url)),
+            FromEngine::AppDocument { url } => return Some(TabRequest::OpenApp(url)),
             FromEngine::PermissionRequest { id, feature } => {
                 self.permission_requests.push_back((id, feature));
             }
@@ -285,11 +444,9 @@ mod tests {
     use super::*;
 
     fn tab_at(url: &str) -> Tab {
-        Tab::new(
-            0,
-            url.into(),
-            Err(std::io::Error::other("no engine in this test")),
-        )
+        let mut tab = Tab::new(0, Err(std::io::Error::other("no engine in this test")));
+        tab.load_page(url.into());
+        tab
     }
 
     #[test]

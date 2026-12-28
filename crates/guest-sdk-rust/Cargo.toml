@@ -1,0 +1,10 @@
+[package]
+name = "browser-ui"
+description = "Write apps for the browser's app platform in Rust, in the style of GPUI."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+wit-bindgen = "=0.64.1"

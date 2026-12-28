@@ -1,0 +1,10 @@
+[package]
+name = "platform-host"
+description = "Runs app-platform WebAssembly components and holds the UI tree they describe."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+wasmtime = { version = "=52.0.1", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+getrandom = "0.4"

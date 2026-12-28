@@ -1,2 +1,4 @@
 target/
 .DS_Store
+examples/dist/
+examples/counter-go/build/

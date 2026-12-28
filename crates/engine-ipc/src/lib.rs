@@ -103,6 +103,11 @@ pub enum FromEngine {
         width: u32,
         height: u32,
     },
+    /// The page went to a URL that turned out to be an app for the app
+    /// platform (`application/wasm`), which this engine cannot show.
+    AppDocument {
+        url: String,
+    },
     /// The page asked to open a URL in a new view, for example through a link
     /// with `target="_blank"` or `window.open`.
     OpenTab {

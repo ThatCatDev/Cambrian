@@ -1,0 +1,180 @@
+/// The browser's app platform, version 0.1.
+///
+/// An app is a WebAssembly component that describes its interface as a tree
+/// of nodes. The browser owns the tree: it lays it out, draws it, makes it
+/// accessible and handles hover, focus and text editing itself. The app only
+/// writes to the tree and receives events.
+///
+/// Rules of the interface:
+///
+/// - Write-only. Nothing here reads layout, style or tree state back.
+/// - Changes take effect together at `commit`, never one at a time.
+/// - Styles are typed values set on a node. There are no selectors and no
+///   cascade; the only inheritance is that text properties (colour, size,
+///   weight) apply to the text inside a node.
+/// - How a node looks while hovered or pressed is declared once as data and
+///   applied by the browser without calling the app.
+/// - Every node can say what it is and what it is called, for assistive
+///   technology.
+///
+/// Limits: an app may have 100,000 nodes; nodes nested more than 48 deep are
+/// not drawn; a call into the app that runs for more than a few seconds stops
+/// the app.
+///
+/// This interface is all an app can reach. The browser also provides random
+/// numbers and the time since the app started (`wasi:random/random` and
+/// `now` of `wasi:clocks/monotonic-clock`). Standard output and the
+/// environment exist but are empty. Any other import stops the app when it
+/// is called.
+package browser:ui@0.1.0;
+
+interface types {
+    /// Identifies a node. The app chooses the numbers, so creating a node
+    /// needs no answer from the browser. Node 0 is the root: a box that
+    /// fills the page and always exists.
+    type node = u32;
+
+    enum node-kind {
+        /// A container laid out with flexbox.
+        box,
+        /// A run of text.
+        text,
+        /// A box whose content scrolls vertically when it does not fit.
+        scroll,
+        /// A single-line text field. The browser does the editing and
+        /// reports the new text in a `text-changed` event.
+        text-input,
+    }
+
+    variant length {
+        /// Device-independent pixels.
+        px(f32),
+        /// A fraction of the parent's size, from 0 to 1.
+        fraction(f32),
+        auto,
+    }
+
+    record color {
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    }
+
+    /// Top, right, bottom and left, in device-independent pixels.
+    record edges {
+        top: f32,
+        right: f32,
+        bottom: f32,
+        left: f32,
+    }
+
+    enum direction { row, column }
+    enum justify { start, center, end, space-between, space-around }
+    enum align { start, center, end, stretch }
+    enum text-align { start, center, end }
+    enum cursor { default, pointer, text }
+
+    variant style-prop {
+        direction(direction),
+        wrap(bool),
+        justify(justify),
+        align-items(align),
+        /// Space between children, in pixels.
+        gap(f32),
+        grow(f32),
+        shrink(f32),
+        width(length),
+        height(length),
+        min-width(length),
+        min-height(length),
+        max-width(length),
+        max-height(length),
+        padding(edges),
+        margin(edges),
+        background(color),
+        border-width(f32),
+        border-color(color),
+        corner-radius(f32),
+        opacity(f32),
+        cursor(cursor),
+        text-color(color),
+        text-size(f32),
+        /// 100 to 900; 400 is regular and 700 is bold.
+        text-weight(u16),
+        text-align(text-align),
+    }
+
+    /// A state the browser tracks for a node without the app's help.
+    enum interaction-state {
+        /// The pointer is over the node.
+        hover,
+        /// The node is being pressed.
+        active,
+        /// The node has keyboard focus. Only text inputs take focus so far.
+        focus,
+    }
+
+    enum role {
+        none,
+        button,
+        heading,
+        label,
+        link,
+        %list,
+        list-item,
+        group,
+    }
+
+    /// What a node is, for assistive technology.
+    record semantics {
+        role: role,
+        /// The node's accessible name, when its text content is not enough.
+        label: option<string>,
+    }
+
+    enum event-kind { click, text-changed }
+
+    variant event {
+        click,
+        /// The user edited a text input; this is its whole new text.
+        text-changed(string),
+    }
+}
+
+/// Calls that change the tree. A call that names a node that does not exist,
+/// reuses a number, or would make a node its own ancestor stops the app.
+interface tree {
+    use types.{node, node-kind, style-prop, interaction-state, semantics, event-kind};
+
+    /// Creates a node that is not in the tree until it is given a parent.
+    create-node: func(id: node, kind: node-kind);
+    /// Sets the text of a text node or the content of a text input.
+    set-text: func(id: node, text: string);
+    /// Replaces the node's style.
+    set-style: func(id: node, style: list<style-prop>);
+    /// Replaces the properties layered over the node's style while it is in a state.
+    set-state-style: func(id: node, state: interaction-state, style: list<style-prop>);
+    set-semantics: func(id: node, semantics: semantics);
+    /// Makes `child` the last child of `parent`, moving it if it is elsewhere.
+    append-child: func(parent: node, child: node);
+    /// Puts `child` in `parent` just before `before`, moving it if it is elsewhere.
+    insert-before: func(parent: node, child: node, before: node);
+    /// Destroys a node and everything inside it. Their numbers can be reused.
+    remove: func(id: node);
+    /// Asks for `on-event` to be called when this happens to the node.
+    listen: func(id: node, kind: event-kind);
+    unlisten: func(id: node, kind: event-kind);
+    /// Applies every change since the last commit, together.
+    commit: func();
+}
+
+world app {
+    use types.{node, event};
+    import tree;
+
+    /// Called once, with the URL the app was loaded from.
+    export init: func(url: string);
+    /// Called for each event the app asked to hear about.
+    export on-event: func(id: node, event: event);
+}

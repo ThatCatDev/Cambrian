@@ -1,0 +1,22 @@
+[package]
+name = "counter-rs"
+description = "A counter for the browser's app platform, written with the Rust SDK."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+# Built for wasm32-wasip2 on its own, not as part of the browser's workspace:
+#   cargo build --release --target wasm32-wasip2
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+browser-ui = { path = "../../crates/guest-sdk-rust" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

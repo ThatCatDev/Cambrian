@@ -1,5 +1,7 @@
-# Servo pins an exact Rust release; the whole workspace follows it.
+# GPUI 0.3.0 needs Rust 1.100. Servo 0.9.0 asks for 1.99.1 in its own
+# repository but builds and passes its tests here on 1.100, so one pin serves
+# both workspaces.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-wasip2"]

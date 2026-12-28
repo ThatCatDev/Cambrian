@@ -1,0 +1,15 @@
+[package]
+name = "platform-render"
+description = "Draws an app-platform app's UI tree with GPUI and sends its events back."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true
+futures.workspace = true
+platform-host.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

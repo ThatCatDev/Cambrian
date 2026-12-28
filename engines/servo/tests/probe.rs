@@ -37,6 +37,7 @@ struct State {
     /// Size and byte count of the latest icon.
     favicon: Option<(u32, u32, usize)>,
     opened_tabs: Vec<String>,
+    app_documents: Vec<String>,
     permission_requests: Vec<(u64, engine_ipc::Permission)>,
 }
 
@@ -54,6 +55,13 @@ const EXTRAS: &str = r#"<!doctype html><title>Probe extras</title>
 /// Asks for a permission and shows the answer in the title.
 const ASKS: &str = r#"<!doctype html><title>Probe asking</title><body>
 <script>Notification.requestPermission().then(answer => { document.title = "answer: " + answer; });</script>"#;
+
+/// Stands in for an app: served as `application/wasm`, which Servo cannot show.
+const APP: &str = "\0asm (not really)";
+
+const LINKS_TO_APP: &str = r#"<!doctype html><title>Probe links to app</title>
+<style>body{margin:0} a{display:block;height:100px;background:red}</style>
+<a href="/app.wasm">an app</a>"#;
 
 struct Engine {
     child: Child,
@@ -119,6 +127,7 @@ impl Engine {
                     self.state.favicon = Some((width, height, payload.len()));
                 }
                 FromEngine::OpenTab { url } => self.state.opened_tabs.push(url),
+                FromEngine::AppDocument { url } => self.state.app_documents.push(url),
                 FromEngine::PermissionRequest { id, feature } => {
                     self.state.permission_requests.push((id, feature));
                 }
@@ -164,6 +173,8 @@ fn respond(mut stream: TcpStream) {
         Some("/animated") => ANIMATED,
         Some("/extras") => EXTRAS,
         Some("/asks") => ASKS,
+        Some("/app.wasm") => APP,
+        Some("/links-to-app") => LINKS_TO_APP,
         _ => "",
     };
     let status = if body.is_empty() {
@@ -171,9 +182,14 @@ fn respond(mut stream: TcpStream) {
     } else {
         "200 OK"
     };
+    let content_type = if body == APP {
+        "application/wasm"
+    } else {
+        "text/html"
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
 }
@@ -469,4 +485,49 @@ fn asks_the_shell_before_granting_a_permission() {
             state.title.as_deref() == Some(answer)
         });
     }
+}
+
+#[test]
+fn reports_a_link_that_leads_to_an_app() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(&[]);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/links-to-app"),
+    });
+    engine.wait_until("the page to load", |state| {
+        state.top_left.is_some() && state.load_status == Some(LoadStatus::Complete)
+    });
+    // An ordinary page is not reported as an app.
+    assert_eq!(engine.state.app_documents, [] as [&str; 0]);
+
+    engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
+    engine.send(ToEngine::MouseButton {
+        x: 200.0,
+        y: 50.0,
+        button: MouseButton::Primary,
+        down: true,
+    });
+    engine.send(ToEngine::MouseButton {
+        x: 200.0,
+        y: 50.0,
+        button: MouseButton::Primary,
+        down: false,
+    });
+    engine.wait_until("the app to be reported", |state| {
+        !state.app_documents.is_empty()
+    });
+    assert_eq!(engine.state.app_documents, [format!("{base}/app.wasm")]);
+
+    // The shell answers by going back, which returns to the linking page.
+    engine.send(ToEngine::GoBack);
+    engine.wait_until("the linking page again", |state| {
+        state.url == format!("{base}/links-to-app")
+            && state.title.as_deref() == Some("Probe links to app")
+    });
 }

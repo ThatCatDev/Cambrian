@@ -1,17 +1,19 @@
 //! The browser shell: window, tab strip, toolbar and the page view.
 
 mod engine;
+mod fetch;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod tab;
 
 use std::io;
+use std::sync::Arc;
 
 use engine_ipc::{Permission, ToEngine};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
+    AnyElement, App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
     ScrollEvent, Window, WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px,
     rgb, size,
@@ -19,7 +21,9 @@ use gpui::{
 use gpui_platform::application;
 
 use crate::engine::{Engine, EngineEvent};
+use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
+use platform_render::AppView;
 
 const HOME_URL: &str = "https://servo.org/";
 const NEW_TAB_URL: &str = "about:blank";
@@ -44,6 +48,19 @@ actions!(
 /// Starts an engine process for a tab and returns it with its event stream.
 type EngineSpawner = Box<dyn Fn() -> io::Result<(Engine, UnboundedReceiver<EngineEvent>)>>;
 
+/// Finds out whether a URL is a page or an app. Runs off the main thread.
+type Fetcher = Arc<dyn Fn(&str) -> Content + Send + Sync>;
+
+/// Starts an app from its component's bytes and the URL it came from.
+type AppStarter = Box<dyn Fn(Vec<u8>, String, &mut Context<AppView>) -> AppView>;
+
+#[derive(Clone, Copy)]
+enum Travel {
+    Back,
+    Forward,
+    Reload,
+}
+
 /// The address bar's text while the user is editing it.
 struct AddressDraft {
     text: String,
@@ -58,6 +75,8 @@ struct Browser {
     active: usize,
     next_tab_id: TabId,
     spawn_engine: EngineSpawner,
+    fetch: Fetcher,
+    start_app: AppStarter,
     /// Where the page is shown, in window coordinates.
     page_bounds: Bounds<Pixels>,
     /// `Some` while the address bar is being edited.
@@ -67,18 +86,27 @@ struct Browser {
 }
 
 impl Browser {
-    fn new(spawn_engine: EngineSpawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        spawn_engine: EngineSpawner,
+        fetch: Fetcher,
+        start_app: AppStarter,
+        start_url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut browser = Self {
             tabs: Vec::new(),
             active: 0,
             next_tab_id: 0,
             spawn_engine,
+            fetch,
+            start_app,
             page_bounds: Bounds::default(),
             address_draft: None,
             address_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
         };
-        browser.open_tab(HOME_URL.into(), window, cx);
+        browser.open_tab(start_url, window, cx);
         window.focus(&browser.page_focus, cx);
         browser
     }
@@ -139,8 +167,73 @@ impl Browser {
         } else {
             self.active + 1
         };
-        self.tabs.insert(index, Tab::new(id, url, engine));
+        self.tabs.insert(index, Tab::new(id, engine));
         self.activate_tab(index, window, cx);
+        self.navigate(index, url, false, window, cx);
+    }
+
+    /// Takes a tab to `url`: finds out off the main thread whether it is a
+    /// page or an app, then hands it to the engine for that.
+    ///
+    /// `engine_is_there` is for when the tab's engine followed a link to
+    /// `url` and reports that it is an app. If the server agrees, the app is
+    /// shown; if not, the engine's page is left as it is.
+    fn navigate(
+        &mut self,
+        index: usize,
+        url: String,
+        engine_is_there: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = &mut self.tabs[index];
+        let (id, navigation) = (tab.id, tab.begin_navigation(url.clone()));
+        let fetch = self.fetch.clone();
+        let lookup = cx.background_spawn({
+            let url = url.clone();
+            async move { fetch(&url) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let content = lookup.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The tab may have closed or gone elsewhere in the meantime.
+                let Some(index) = this.tab_index(id) else {
+                    return;
+                };
+                if !this.tabs[index].is_current_navigation(navigation) {
+                    return;
+                }
+                match content {
+                    Content::Page if engine_is_there => this.tabs[index].cancel_navigation(),
+                    Content::Page => this.tabs[index].load_page(url),
+                    Content::App(bytes) => {
+                        let view = cx.new(|cx| (this.start_app)(bytes, url.clone(), cx));
+                        this.tabs[index].show_app(url, view, engine_is_there);
+                    }
+                }
+                window.set_window_title(this.active_tab().label());
+                cx.notify();
+            });
+        })
+        .detach();
+        window.set_window_title(self.active_tab().label());
+        cx.notify();
+    }
+
+    /// Goes back or forward in the active tab, or reloads it.
+    fn travel(&mut self, direction: Travel, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        match direction {
+            Travel::Back => tab.go_back(),
+            Travel::Forward => tab.go_forward(),
+            Travel::Reload => {
+                if let Some(url) = tab.reload() {
+                    self.navigate(self.active, url, false, window, cx);
+                }
+            }
+        }
+        window.set_window_title(self.active_tab().label());
+        cx.notify();
     }
 
     fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -210,6 +303,7 @@ impl Browser {
                     .handle_message(message, payload, bounds, is_active, window, cx);
                 match request {
                     Some(TabRequest::OpenTab(url)) => self.open_tab(url, window, cx),
+                    Some(TabRequest::OpenApp(url)) => self.navigate(index, url, true, window, cx),
                     None => {}
                 }
                 if is_active {
@@ -247,11 +341,11 @@ impl Browser {
     }
 
     fn focus_address_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = &self.active_tab().url;
+        let url = self.active_tab().display_url();
         let text = if url == NEW_TAB_URL {
             String::new()
         } else {
-            url.clone()
+            url.to_owned()
         };
         self.address_draft = Some(AddressDraft {
             text,
@@ -282,7 +376,7 @@ impl Browser {
             "enter" => {
                 let url = normalize_address(&draft.text);
                 if !url.is_empty() {
-                    self.active_tab_mut().navigate(url);
+                    self.navigate(self.active, url, false, window, cx);
                 }
                 self.stop_editing_address(window, cx);
             }
@@ -385,7 +479,7 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_tab(index, window, cx);
                 }))
-                .child(match (&tab.favicon, tab.loading) {
+                .child(match (tab.favicon(), tab.is_loading()) {
                     (_, true) => div()
                         .flex_none()
                         .size_2()
@@ -462,7 +556,7 @@ impl Browser {
         id: &'static str,
         label: &'static str,
         enabled: bool,
-        command: fn() -> ToEngine,
+        direction: Travel,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -477,7 +571,9 @@ impl Browser {
             .when(enabled, |button| {
                 button
                     .hover(|style| style.bg(rgb(0x3a3a3a)))
-                    .on_click(cx.listener(move |this, _, _, _| this.send(command())))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.travel(direction, window, cx);
+                    }))
             })
             .child(label)
     }
@@ -487,8 +583,8 @@ impl Browser {
         let editing = self.editing_address(window);
         let (address, all_selected) = match &self.address_draft {
             Some(draft) if editing => (draft.text.clone(), draft.all_selected),
-            _ if tab.url == NEW_TAB_URL => (String::new(), false),
-            _ => (tab.url.clone(), false),
+            _ if tab.display_url() == NEW_TAB_URL => (String::new(), false),
+            _ => (tab.display_url().to_owned(), false),
         };
 
         div()
@@ -501,15 +597,9 @@ impl Browser {
             .bg(rgb(0x262626))
             .border_b_1()
             .border_color(rgb(0x3a3a3a))
-            .child(self.toolbar_button("back", "‹", tab.can_go_back, || ToEngine::GoBack, cx))
-            .child(self.toolbar_button(
-                "forward",
-                "›",
-                tab.can_go_forward,
-                || ToEngine::GoForward,
-                cx,
-            ))
-            .child(self.toolbar_button("reload", "↻", true, || ToEngine::Reload, cx))
+            .child(self.toolbar_button("back", "‹", tab.can_go_back(), Travel::Back, cx))
+            .child(self.toolbar_button("forward", "›", tab.can_go_forward(), Travel::Forward, cx))
+            .child(self.toolbar_button("reload", "↻", true, Travel::Reload, cx))
             .child(
                 div()
                     .id("address")
@@ -550,6 +640,10 @@ impl Browser {
     /// A bar asking the user to answer the active tab's oldest permission request.
     fn render_permission_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let tab = self.active_tab();
+        // Requests come from the engine's page, which an app covers.
+        if tab.app().is_some() {
+            return None;
+        }
         let (_, permission) = tab.permission_requests.front()?;
         let wants = match permission {
             Permission::Location => "know your location",
@@ -598,8 +692,19 @@ impl Browser {
         )
     }
 
-    fn render_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.active_tab();
+        if let Some(app) = tab.app() {
+            // The app view handles its own input; focus stays in this
+            // subtree so the shell's shortcuts keep working.
+            return div()
+                .id(("app", tab.id as usize))
+                .track_focus(&self.page_focus)
+                .flex_1()
+                .min_h_0()
+                .child(app.clone())
+                .into_any_element();
+        }
         let weak = cx.weak_entity();
 
         // Mouse input is taken by an overlay painted above the page content.
@@ -707,6 +812,7 @@ impl Browser {
                         .child(error),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -730,9 +836,15 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
                 this.focus_address_bar(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &Reload, _, _| this.send(ToEngine::Reload)))
-            .on_action(cx.listener(|this, _: &GoBack, _, _| this.send(ToEngine::GoBack)))
-            .on_action(cx.listener(|this, _: &GoForward, _, _| this.send(ToEngine::GoForward)))
+            .on_action(cx.listener(|this, _: &Reload, window, cx| {
+                this.travel(Travel::Reload, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                this.travel(Travel::Back, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                this.travel(Travel::Forward, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.active, window, cx);
@@ -828,7 +940,19 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Browser::new(Box::new(Engine::spawn_servo), window, cx)),
+            |window, cx| {
+                let fetch: Fetcher = Arc::new(fetch::fetch);
+                // An address on the command line opens instead of the home page.
+                let start_url = std::env::args().nth(1).map_or_else(
+                    || HOME_URL.to_owned(),
+                    |address| normalize_address(&address),
+                );
+                cx.new(|cx| {
+                    let spawn_engine = Box::new(Engine::spawn_servo);
+                    let start_app = Box::new(AppView::load);
+                    Browser::new(spawn_engine, fetch, start_app, start_url, window, cx)
+                })
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -889,7 +1013,20 @@ mod tests {
                     Ok((engine, receiver))
                 }
             });
-            let (browser, cx) = cx.add_window_view(|window, cx| Browser::new(spawner, window, cx));
+            // Anything on this host is an app.
+            let fetch: Fetcher = Arc::new(|url| match url.contains("apps.example") {
+                true => Content::App(Vec::new()),
+                false => Content::Page,
+            });
+            // Apps here are views with nothing running behind them: a real
+            // app runs on its own thread, outside the test's control.
+            let start_app: AppStarter = Box::new(|_, _, cx| {
+                let (_, updates) = unbounded();
+                AppView::new(updates, Box::new(|_, _| {}), cx)
+            });
+            let (browser, cx) = cx.add_window_view(|window, cx| {
+                Browser::new(spawner, fetch, start_app, HOME_URL.into(), window, cx)
+            });
             let mut harness = Self {
                 browser,
                 cx,
@@ -922,7 +1059,11 @@ mod tests {
         fn tabs(&mut self) -> (Vec<String>, usize) {
             self.browser.read_with(self.cx, |browser, _| {
                 (
-                    browser.tabs.iter().map(|tab| tab.url.clone()).collect(),
+                    browser
+                        .tabs
+                        .iter()
+                        .map(|tab| tab.display_url().to_owned())
+                        .collect(),
                     browser.active,
                 )
             })
@@ -1216,5 +1357,130 @@ mod tests {
         assert_eq!(sent[0], ToEngine::PermissionResponse { id: 8, allow: true });
         // With the prompt gone the page gets its room back.
         assert!(matches!(sent[1..], [ToEngine::Resize { .. }]), "{sent:?}");
+    }
+
+    #[gpui::test]
+    fn a_url_that_serves_an_app_opens_in_the_app_platform_not_servo(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let app_url = "https://apps.example/counter.wasm";
+        let showing_app = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.active_tab().app().is_some()
+            })
+        };
+
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("apps.example/counter.wasm");
+        harness.cx.simulate_keystrokes("enter");
+        // Servo is not asked to load it, and its page is taken off screen.
+        let sent = harness.sent(0);
+        assert!(
+            sent.contains(&ToEngine::SetVisible { visible: false }),
+            "{sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, ToEngine::Navigate { .. })),
+            "{sent:?}"
+        );
+        assert!(showing_app(&mut harness));
+        assert_eq!(harness.tabs(), (vec![app_url.to_owned()], 0));
+        let label = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.active_tab().label().to_owned()
+        });
+        assert_eq!(label, "counter.wasm");
+
+        // The shell's shortcuts still work over an app. Reloading fetches the app again.
+        harness.cx.dispatch_action(Reload);
+        assert!(showing_app(&mut harness));
+        assert!(!harness.sent(0).contains(&ToEngine::Reload));
+
+        // Back returns to the page that was showing before, without reloading it.
+        harness.cx.dispatch_action(GoBack);
+        assert!(!showing_app(&mut harness));
+        assert_eq!(harness.sent(0), [ToEngine::SetVisible { visible: true }]);
+        assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
+
+        // And from a page, a page URL goes to Servo as before.
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("example.org");
+        harness.cx.simulate_keystrokes("enter");
+        assert_eq!(
+            harness.sent(0),
+            [ToEngine::Navigate {
+                url: "https://example.org".into()
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_that_starts_on_an_app_has_nothing_to_go_back_to(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.engine_says(
+            0,
+            FromEngine::OpenTab {
+                url: "https://apps.example/a.wasm".into(),
+            },
+        );
+        harness.engine_says(1, FromEngine::Ready);
+        let sent = harness.sent(1);
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, ToEngine::Navigate { .. })),
+            "{sent:?}"
+        );
+        let can_go_back = harness
+            .browser
+            .read_with(harness.cx, |browser, _| browser.active_tab().can_go_back());
+        assert!(!can_go_back);
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_page_that_leads_to_an_app_opens_the_app(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let showing_app = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.active_tab().app().is_some()
+            })
+        };
+
+        // The engine followed a link and found an app there.
+        let url = "https://apps.example/linked.wasm";
+        harness.engine_says(0, FromEngine::UrlChanged { url: url.into() });
+        harness.engine_says(0, FromEngine::AppDocument { url: url.into() });
+        assert!(showing_app(&mut harness));
+        // The engine is taken off screen where it is. It is not asked to
+        // load the app's URL again, nor moved: a linking page that redirects
+        // would only send it straight back.
+        assert_eq!(harness.sent(0), [ToEngine::SetVisible { visible: false }]);
+
+        // Reloading the app leaves the engine alone too.
+        harness.cx.dispatch_action(Reload);
+        assert!(showing_app(&mut harness));
+        assert_eq!(harness.sent(0), []);
+
+        // Back leaves the app and takes the engine back to the linking page.
+        harness.cx.dispatch_action(GoBack);
+        assert!(!showing_app(&mut harness));
+        let sent = harness.sent(0);
+        assert!(sent.contains(&ToEngine::GoBack), "{sent:?}");
+        assert!(
+            sent.contains(&ToEngine::SetVisible { visible: true }),
+            "{sent:?}"
+        );
+
+        // A page that only claims to be an app changes nothing.
+        harness.engine_says(
+            0,
+            FromEngine::AppDocument {
+                url: "https://liar.example/".into(),
+            },
+        );
+        assert!(!showing_app(&mut harness));
+        assert_eq!(harness.sent(0), []);
     }
 }
