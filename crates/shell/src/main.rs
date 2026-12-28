@@ -22,6 +22,7 @@ use gpui::{
 };
 use gpui_platform::application;
 
+use crate::app_process::Source;
 use crate::engine::{Engine, EngineEvent};
 use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
@@ -62,8 +63,8 @@ type EngineSpawner = Box<dyn Fn() -> io::Result<(Engine, UnboundedReceiver<Engin
 type Fetcher = Arc<dyn Fn(&str) -> Content + Send + Sync>;
 
 /// Starts an app from its component's bytes, or shows a document from its
-/// bytes, given the URL they came from.
-type AppStarter = Box<dyn Fn(Vec<u8>, String, Program, &mut Context<AppView>) -> AppView>;
+/// bytes as they arrive, given the URL they came from.
+type AppStarter = Box<dyn Fn(Source, String, Program, &mut Context<AppView>) -> AppView>;
 
 #[derive(Clone, Copy)]
 enum Travel {
@@ -77,8 +78,8 @@ fn start_apps_in_processes() -> AppStarter {
     let processes = std::cell::RefCell::new(app_process::AppProcesses::new(
         broker::default_storage_directory(),
     ));
-    Box::new(move |bytes, url, program, cx| {
-        match processes.borrow_mut().start(&bytes, &url, program) {
+    Box::new(move |source, url, program, cx| {
+        match processes.borrow_mut().start(source, &url, program) {
             Ok((app, updates)) => AppView::new(
                 updates,
                 Box::new(move |node, event| app.send_event(node, event)),
@@ -469,7 +470,7 @@ impl Browser {
                 if !this.tabs[index].is_current_navigation(navigation) {
                     return;
                 }
-                let (bytes, program) = match content {
+                let (source, program) = match content {
                     Content::Page if engine_is_there => {
                         this.tabs[index].cancel_navigation();
                         (None, Program::App)
@@ -478,11 +479,13 @@ impl Browser {
                         this.tabs[index].load_page(url.clone());
                         (None, Program::App)
                     }
-                    Content::App(bytes) => (Some(bytes), Program::App),
-                    Content::Document(bytes) => (Some(bytes), Program::Document),
+                    Content::App(bytes) => (Some(Source::Whole(bytes)), Program::App),
+                    Content::Document(format, body) => {
+                        (Some(Source::Arriving(body)), Program::Document(format))
+                    }
                 };
-                if let Some(bytes) = bytes {
-                    let view = cx.new(|cx| (this.start_app)(bytes, url.clone(), program, cx));
+                if let Some(source) = source {
+                    let view = cx.new(|cx| (this.start_app)(source, url.clone(), program, cx));
                     cx.subscribe_in(&view, window, Self::follow_link).detach();
                     let zoom = this.tabs[index].zoom;
                     view.update(cx, |view, cx| view.set_zoom(zoom, cx));

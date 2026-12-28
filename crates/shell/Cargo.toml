@@ -16,6 +16,11 @@ path = "src/main.rs"
 name = "browser-app"
 path = "src/bin/browser-app.rs"
 
+# Compiles and inspects documents.
+[[bin]]
+name = "browser-doc"
+path = "src/bin/browser-doc.rs"
+
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true

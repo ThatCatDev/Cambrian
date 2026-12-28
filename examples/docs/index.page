@@ -1,0 +1,70 @@
+document 1
+
+// The whole page: a pale background with one centred column of text.
+column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% {
+    column gap=18 padding=48,24 width=100% max-width=680 {
+        "A page with no code" role=heading text-size=34 text-weight=700
+
+        "This page is a document: a description of boxes and text, served
+         as data. The browser read it as it arrived and laid it out. Nothing
+         in it runs, so there is nothing to wait for, nothing to block and
+         nothing watching what you do."
+
+        "It is the same tree an app builds through the platform's interface,
+         written down instead of computed. Styles are typed values on each
+         node; there are no selectors and no cascade."
+
+        "Links" role=heading text-size=22 text-weight=700 margin=12,0,0,0
+
+        "A link is a property of a node. The browser follows it; whatever is
+         at the other end decides which engine shows it."
+
+        column role=list gap=8 {
+            row role=list-item gap=8 {
+                "→"
+                "More about documents" link=about.page
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(another document)"
+            }
+            row role=list-item gap=8 {
+                "→"
+                "A long page" link=long.page?slow
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(sent slowly, to show it appearing as it arrives)"
+            }
+            row role=list-item gap=8 {
+                "→"
+                "The same long page" link=long.pagec?slow
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(compiled to a stream of changes)"
+            }
+            row role=list-item gap=8 {
+                "→"
+                "A drawing pad" link=sketch-rs.wasm
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(an app, in Rust)"
+            }
+            row role=list-item gap=8 {
+                "→"
+                "A counter" link=counter-rs.wasm
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(an app, in Rust)"
+            }
+            row role=list-item gap=8 {
+                "→"
+                "servo.org" link=https://servo.org
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(a web page, shown by Servo)"
+            }
+        }
+
+        row margin=16,0,0,0 {
+            row link=sketch-rs.wasm role=link label="Open the drawing pad"
+                padding=10,18 corner-radius=8 background=#2f6fb5
+                text-color=#ffffff text-weight=700
+                hover:background=#3b82d0 active:background=#255a94 {
+                "Open the drawing pad"
+            }
+        }
+    }
+}

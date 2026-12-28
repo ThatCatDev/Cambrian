@@ -1,0 +1,31 @@
+document 1
+
+column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% {
+    column gap=18 padding=48,24 width=100% max-width=680 {
+        "← Back" link=index.page text-color=#2f6fb5 hover:text-color=#3b82d0
+
+        "What a document can say" role=heading text-size=34 text-weight=700
+
+        "A node is a kind (box, row, column, scroll or text), then what is
+         said about it as name=value, then its children between braces. A
+         string on its own is a run of text. A node can have styles, styles
+         for while it is hovered or pressed, a role and a label for assistive
+         technology, and a link."
+
+        "A document cannot have a text field, a surface or anything else that
+         would need code to answer it. A page that needs those is an app."
+
+        "There are two ways to write a document down. This one is markup,
+         which people write. The other is a stream of changes: the same
+         thing compiled to binary, quicker for the browser to read. Both are
+         shown as they arrive."
+
+        column gap=6 padding=16 corner-radius=8 background=#ffffff
+               border-width=1 border-color=#d0d7de {
+            "Served as" text-size=13 text-color=#57606a
+            "text/vnd.browser.document" text-weight=700
+            "or, compiled" text-size=13 text-color=#57606a margin=8,0,0,0
+            "application/vnd.browser.document-stream" text-weight=700
+        }
+    }
+}

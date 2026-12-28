@@ -1,22 +1,51 @@
 #!/usr/bin/env python3
 """Serves examples/dist on this machine only, with the media types the
-browser chooses an engine by: apps as application/wasm and documents
-(*.doc.json) as application/vnd.browser.document+json.
+browser chooses an engine by: apps as application/wasm, documents written as
+markup (*.page) as text/vnd.browser.document, and compiled documents
+(*.pagec) as application/vnd.browser.document-stream.
 
     examples/serve.py [port]      # default 8000
+
+Adding ?slow to an address sends the file a little at a time, as a slow
+network would, to show a document appearing as it arrives.
 """
 
 import functools
 import http.server
 import pathlib
 import sys
+import time
+
+SLOW_PIECE = 1024
+SLOW_PAUSE = 0.1
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def guess_type(self, path):
-        if str(path).endswith(".doc.json"):
-            return "application/vnd.browser.document+json"
+        if str(path).endswith(".pagec"):
+            return "application/vnd.browser.document-stream"
+        if str(path).endswith(".page"):
+            return "text/vnd.browser.document"
         return super().guess_type(path)
+
+    def do_GET(self):
+        if not self.path.endswith("?slow"):
+            return super().do_GET()
+        path = pathlib.Path(self.translate_path(self.path))
+        if not path.is_file():
+            return self.send_error(404)
+        # No length is given, so the end of the connection ends the file.
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(path))
+        self.end_headers()
+        try:
+            with path.open("rb") as file:
+                while piece := file.read(SLOW_PIECE):
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+                    time.sleep(SLOW_PAUSE)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 if __name__ == "__main__":
@@ -24,5 +53,5 @@ if __name__ == "__main__":
     dist = pathlib.Path(__file__).resolve().parent / "dist"
     handler = functools.partial(Handler, directory=str(dist))
     with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
-        print(f"http://localhost:{port}/index.doc.json")
+        print(f"http://localhost:{port}/index.page")
         server.serve_forever()

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use engine_ipc::{read_message, write_message};
 
+use crate::document::Format;
 use crate::{AppUpdate, Event, NodeId, Request, Response};
 
 /// Identifies one running app within its process. The browser chooses these.
@@ -15,10 +16,12 @@ pub type InstanceId = u64;
 /// What the bytes given to [`ToApp::Start`] are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Program {
-    /// A WebAssembly component, to run.
+    /// A WebAssembly component, to run. All of it comes with the start.
     App,
-    /// A document ([`crate::document`]), to read. Nothing in it runs.
-    Document,
+    /// A document ([`crate::document`]), to read. Nothing in it runs. It
+    /// comes in pieces, as it is downloaded: the first with the start, the
+    /// rest as [`ToApp::More`], until [`ToApp::End`].
+    Document(Format),
 }
 
 /// Browser to app process.
@@ -28,11 +31,19 @@ pub enum ToApp {
     /// The payload is an encoded [`crate::storage::Storage`].
     Storage,
     /// Starts an app or shows a document loaded from `url`. The payload is
-    /// the component or the document.
+    /// the component, or the first piece of the document.
     Start {
         instance: InstanceId,
         url: String,
         program: Program,
+    },
+    /// The next piece of a document. The payload is the piece.
+    More { instance: InstanceId },
+    /// A document has ended. `complete` is false if it stopped arriving
+    /// before the server had sent all of it.
+    End {
+        instance: InstanceId,
+        complete: bool,
     },
     /// An event for an app, as it asked to hear.
     Event {

@@ -2,7 +2,7 @@
 //! from that origin and ended when the last of them closes.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -21,6 +21,17 @@ use crate::broker::{self, OriginStorage, origin};
 
 /// The most requests the browser makes at once for one origin's apps.
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
+
+/// How much of a document is handed to its process at a time, in bytes.
+const DOCUMENT_PIECE: usize = 16 << 10;
+
+/// Where the bytes of an app or document come from.
+pub enum Source {
+    /// All of them, already here.
+    Whole(Vec<u8>),
+    /// Still arriving: read as they come, off the main thread.
+    Arriving(Box<dyn Read + Send>),
+}
 
 /// The app processes that are running, by the origin they serve.
 pub struct AppProcesses {
@@ -63,12 +74,13 @@ impl AppProcesses {
         }
     }
 
-    /// Starts the component in `bytes`, or shows the document in them,
+    /// Starts the component in `source`, or shows the document in it,
     /// loaded from `url`, in the process for the URL's origin. Returns the
-    /// app and the updates it sends.
+    /// app and the updates it sends. A document that is still arriving is
+    /// handed over piece by piece, so that it is shown as it comes.
     pub fn start(
         &mut self,
-        bytes: &[u8],
+        source: Source,
         url: &str,
         program: Program,
     ) -> io::Result<(RunningApp, UnboundedReceiver<AppUpdate>)> {
@@ -91,14 +103,29 @@ impl AppProcesses {
         let (sender, updates) = unbounded();
         lock(&process.link.apps).insert(instance, sender);
         let app = RunningApp { process, instance };
-        app.process.link.send(
-            &ToApp::Start {
-                instance,
-                url: url.to_owned(),
-                program,
-            },
-            bytes,
-        )?;
+        let link = &app.process.link;
+        let start = ToApp::Start {
+            instance,
+            url: url.to_owned(),
+            program,
+        };
+        let is_document = matches!(program, Program::Document(_));
+        match source {
+            Source::Whole(bytes) => {
+                link.send(&start, &bytes)?;
+                if is_document {
+                    let complete = true;
+                    link.send(&ToApp::End { instance, complete }, &[])?;
+                }
+            }
+            Source::Arriving(body) => {
+                link.send(&start, &[])?;
+                let link = link.clone();
+                std::thread::Builder::new()
+                    .name("document-reader".into())
+                    .spawn(move || link.pass_on(instance, body))?;
+            }
+        }
         Ok((app, updates))
     }
 
@@ -173,6 +200,35 @@ impl Process {
 impl Link {
     fn send(&self, message: &ToApp, payload: &[u8]) -> io::Result<()> {
         write_message(&mut *lock(&self.socket), message, payload)
+    }
+
+    /// Hands a document to the process as it arrives, until it ends or the
+    /// page that wanted it has gone.
+    fn pass_on(&self, instance: InstanceId, mut body: Box<dyn Read + Send>) {
+        let mut piece = vec![0; DOCUMENT_PIECE];
+        loop {
+            let read = body.read(&mut piece);
+            if !lock(&self.apps).contains_key(&instance) {
+                return;
+            }
+            let sent = match read {
+                Ok(0) => {
+                    let complete = true;
+                    let _ = self.send(&ToApp::End { instance, complete }, &[]);
+                    return;
+                }
+                Ok(length) => self.send(&ToApp::More { instance }, &piece[..length]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    let complete = false;
+                    let _ = self.send(&ToApp::End { instance, complete }, &[]);
+                    return;
+                }
+            };
+            if sent.is_err() {
+                return;
+            }
+        }
     }
 
     /// Handles what the process sends until it goes. Everything read here
@@ -379,7 +435,9 @@ mod tests {
     /// Runs the test app from `url` and returns the last text it shows:
     /// what it shows once `settled` says so.
     fn shown(processes: &mut AppProcesses, url: &str, settled: impl Fn(&str) -> bool) -> String {
-        let (_app, mut updates) = processes.start(&hostile(), url, Program::App).unwrap();
+        let (_app, mut updates) = processes
+            .start(Source::Whole(hostile()), url, Program::App)
+            .unwrap();
         let mut tree = platform_host::Tree::new();
         loop {
             match next(&mut updates) {
@@ -502,13 +560,117 @@ mod tests {
     }
 
     #[test]
+    fn a_document_is_shown_while_it_is_still_arriving() {
+        use platform_host::document::{Format, compile};
+
+        /// A download that the test feeds by hand.
+        struct Arriving(std::sync::mpsc::Receiver<io::Result<Vec<u8>>>, Vec<u8>);
+        impl Read for Arriving {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(piece) => self.1 = piece?,
+                        // The sender has gone: the download is complete.
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let length = self.1.len().min(buffer.len());
+                buffer[..length].copy_from_slice(&self.1[..length]);
+                self.1.drain(..length);
+                Ok(length)
+            }
+        }
+        let texts = |tree: &platform_host::Tree| -> Vec<String> {
+            let ids = 1..40;
+            ids.filter_map(|id| tree.node(id))
+                .filter(|node| !node.text.is_empty())
+                .map(|node| node.text.clone())
+                .collect()
+        };
+
+        let mut processes = AppProcesses::new(None);
+        let page = "document 1\n\"First\" box { \"Second\" } \"Third\"";
+        let compiled = compile(page.as_bytes()).unwrap();
+        for (format, bytes) in [(Format::Text, page.as_bytes()), (Format::Stream, &compiled)] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let source = Source::Arriving(Box::new(Arriving(receiver, Vec::new())));
+            let program = Program::Document(format);
+            let (_document, mut updates) = processes
+                .start(source, "https://docs.example/page", program)
+                .unwrap();
+            let mut tree = platform_host::Tree::new();
+            let mut show = |tree: &mut platform_host::Tree| match next(&mut updates) {
+                AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+                AppUpdate::Stopped(reason) => panic!("{reason}"),
+            };
+
+            // Half of it is shown while the other half has not been sent.
+            let (first, rest) = match format {
+                Format::Text => bytes.split_at(page.find("box {").unwrap() + 5),
+                Format::Stream => (bytes, &[][..]),
+            };
+            sender.send(Ok(first.to_vec())).unwrap();
+            show(&mut tree);
+            match format {
+                Format::Text => assert_eq!(texts(&tree), ["First"]),
+                // Compiled, it is two batches: what was known before the
+                // end, and the last node.
+                Format::Stream => {
+                    assert_eq!(texts(&tree), ["First", "Second"]);
+                    show(&mut tree);
+                }
+            }
+            if !rest.is_empty() {
+                sender.send(Ok(rest.to_vec())).unwrap();
+                show(&mut tree);
+                assert_eq!(texts(&tree), ["First", "Second"]);
+            }
+            // The last node is known to be finished when the document is.
+            drop(sender);
+            if format == Format::Text {
+                show(&mut tree);
+            }
+            assert_eq!(texts(&tree), ["First", "Second", "Third"]);
+        }
+
+        // A download that fails part of the way is said to have.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let source = Source::Arriving(Box::new(Arriving(receiver, Vec::new())));
+        let (_document, mut updates) = processes
+            .start(
+                source,
+                "https://docs.example/cut",
+                Program::Document(Format::Text),
+            )
+            .unwrap();
+        sender
+            .send(Ok(b"document 1 \"First\" \"Sec".to_vec()))
+            .unwrap();
+        assert!(matches!(next(&mut updates), AppUpdate::Commit(_)));
+        sender
+            .send(Err(io::ErrorKind::ConnectionReset.into()))
+            .unwrap();
+        match next(&mut updates) {
+            AppUpdate::Stopped(reason) => assert_eq!(
+                reason,
+                "This document cannot be shown: it stopped arriving before its end."
+            ),
+            AppUpdate::Commit(_) => panic!("expected the document to stop"),
+        }
+    }
+
+    #[test]
     fn apps_share_a_process_by_origin_and_it_ends_with_the_last_of_them() {
         let mut processes = AppProcesses::new(None);
         // Not a component, which the process reports back: enough to show
         // the process is there and answering.
         let start = |processes: &mut AppProcesses, url: &str| {
             let (app, mut updates) = processes
-                .start(b"not a component", url, Program::App)
+                .start(
+                    Source::Whole(b"not a component".to_vec()),
+                    url,
+                    Program::App,
+                )
                 .unwrap();
             assert!(
                 matches!(next(&mut updates), AppUpdate::Stopped(reason) if reason.starts_with("This is not a valid app"))

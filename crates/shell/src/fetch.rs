@@ -3,7 +3,10 @@
 //! (`platform_host::document`) is shown by the platform without running
 //! anything, and anything else is a page for Servo.
 
+use std::io::Read;
 use std::time::Duration;
+
+use platform_host::document::{self, Format};
 
 /// The largest app that will be downloaded.
 const MAX_APP_SIZE: u64 = 64 << 20;
@@ -14,15 +17,15 @@ pub enum Content {
     Page,
     /// The bytes of a WebAssembly component.
     App(Vec<u8>),
-    /// The bytes of a document.
-    Document(Vec<u8>),
+    /// A document, still arriving: it is read, and shown, as it comes.
+    Document(Format, Box<dyn Read + Send>),
 }
 
 /// What the app platform shows, going by a response's media type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Platform {
     App,
-    Document,
+    Document(Format),
 }
 
 /// Asks the server what `url` is and downloads it if it is an app. Blocks;
@@ -44,22 +47,19 @@ fn fetch_app(url: &str) -> Result<Content, ureq::Error> {
     if platform(agent.head(url).call()?.headers()).is_none() {
         return Ok(Content::Page);
     }
-    let mut response = agent.get(url).call()?;
+    let response = agent.get(url).call()?;
     let Some(platform) = platform(response.headers()) else {
         return Ok(Content::Page);
     };
-    let limit = match platform {
-        Platform::App => MAX_APP_SIZE,
-        Platform::Document => platform_host::document::MAX_SIZE as u64,
-    };
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()?;
+    let body = response.into_body().into_with_config();
     Ok(match platform {
-        Platform::App => Content::App(bytes),
-        Platform::Document => Content::Document(bytes),
+        Platform::App => Content::App(body.limit(MAX_APP_SIZE).read_to_vec()?),
+        // Whoever reads the document says when it is too large; this only
+        // stops a server that never stops.
+        Platform::Document(format) => {
+            let limit = 2 * document::MAX_SIZE as u64;
+            Content::Document(format, Box::new(body.limit(limit).reader()))
+        }
     })
 }
 
@@ -74,16 +74,14 @@ fn platform_of_media_type(content_type: &str) -> Option<Platform> {
     let media_type = content_type.split(';').next().unwrap_or("").trim();
     if media_type.eq_ignore_ascii_case("application/wasm") {
         Some(Platform::App)
-    } else if media_type.eq_ignore_ascii_case(platform_host::document::MEDIA_TYPE) {
-        Some(Platform::Document)
     } else {
-        None
+        Format::of_media_type(media_type).map(Platform::Document)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     use super::*;
@@ -94,9 +92,14 @@ mod tests {
         assert_eq!(of("application/wasm"), Some(Platform::App));
         assert_eq!(of("Application/WASM; charset=binary"), Some(Platform::App));
         assert_eq!(
-            of("application/vnd.browser.document+json; charset=utf-8"),
-            Some(Platform::Document)
+            of("text/vnd.browser.document; charset=utf-8"),
+            Some(Platform::Document(Format::Text))
         );
+        assert_eq!(
+            of("application/vnd.browser.document-stream"),
+            Some(Platform::Document(Format::Stream))
+        );
+        assert_eq!(of("application/vnd.browser.document+json"), None);
         assert_eq!(of("text/html"), None);
         assert_eq!(of("application/json"), None);
         assert_eq!(of("application/wasm-ish"), None);
@@ -122,7 +125,7 @@ mod tests {
                 let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
                 let (content_type, body): (&str, &[u8]) = match path {
                     "/app" => ("application/wasm", b"\0asm-ish"),
-                    "/document" => ("application/vnd.browser.document+json", b"{}"),
+                    "/document" => ("text/vnd.browser.document", b"document 1"),
                     "/missing" => ("application/wasm", b""),
                     _ => ("text/html", b"<p>page"),
                 };
@@ -150,9 +153,14 @@ mod tests {
         assert!(
             matches!(fetch(&format!("{base}/app")), Content::App(bytes) if bytes == b"\0asm-ish")
         );
-        assert!(
-            matches!(fetch(&format!("{base}/document")), Content::Document(bytes) if bytes == b"{}")
-        );
+        match fetch(&format!("{base}/document")) {
+            Content::Document(Format::Text, mut body) => {
+                let mut bytes = Vec::new();
+                body.read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, b"document 1");
+            }
+            _ => panic!("expected a document"),
+        }
         assert!(matches!(fetch(&format!("{base}/page")), Content::Page));
         // An error response is Servo's to show, whatever type it claims.
         assert!(matches!(fetch(&format!("{base}/missing")), Content::Page));

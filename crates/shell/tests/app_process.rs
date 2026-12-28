@@ -249,37 +249,44 @@ fn an_app_that_misbehaves_stops_without_taking_the_process_down() {
 
 #[test]
 fn a_document_is_read_in_the_app_process_and_nothing_in_it_runs() {
+    use platform_host::document::Format;
     use platform_host::ipc::Program;
 
     let mut process = AppProcess::spawn();
-    let show = |process: &mut AppProcess, instance, document: &str| {
+    let show_as = |process: &mut AppProcess, instance, format, document: &[u8]| {
         let start = ToApp::Start {
             instance,
-            url: "http://localhost/page.json".into(),
-            program: Program::Document,
+            url: "http://localhost/page".into(),
+            program: Program::Document(format),
         };
-        process.send(start, document.as_bytes());
+        // In two pieces, as from a download.
+        let (first, rest) = document.split_at(document.len() / 2);
+        process.send(start, first);
+        process.send(ToApp::More { instance }, rest);
+        let complete = true;
+        process.send(ToApp::End { instance, complete }, &[]);
+    };
+    let show = |process: &mut AppProcess, instance, document: &str| {
+        show_as(process, instance, Format::Text, document.as_bytes());
     };
 
     show(
         &mut process,
         1,
-        r#"{"document": 1, "body": {"kind": "column", "children": [
-            "Hello", {"kind": "text", "text": "Next", "link": "next.json"}]}}"#,
+        "document 1 column { \"Hello\" \"Next\" link=next }",
     );
     let mut tree = Tree::new();
     tree.apply(process.commit(1)).unwrap();
+    tree.apply(process.commit(1)).unwrap();
     assert_eq!(texts(&tree), ["Hello", "Next"]);
 
-    // A component served as a document is not run, and a bad document is
-    // said to be one; neither stops the process showing the next.
-    show(&mut process, 2, &String::from_utf8_lossy(&counter()));
-    show(
-        &mut process,
-        3,
-        r#"{"document": 1, "body": {"kind": "script"}}"#,
-    );
-    for instance in [2, 3] {
+    // A component served as a document is not run, whichever kind of
+    // document it claims to be, and a bad document is said to be one; none
+    // of them stops the process showing the next.
+    show_as(&mut process, 2, Format::Text, &counter());
+    show_as(&mut process, 3, Format::Stream, &counter());
+    show(&mut process, 4, "document 1 script { }");
+    for instance in [2, 3, 4] {
         match process.next_update() {
             (from, AppUpdate::Stopped(reason)) if from == instance => {
                 assert!(
@@ -291,9 +298,11 @@ fn a_document_is_read_in_the_app_process_and_nothing_in_it_runs() {
         }
     }
     // Nothing else came of them: the next thing said is the next document.
-    show(&mut process, 4, r#"{"document": 1, "body": "Still here"}"#);
+    // Pieces that arrive for a document that has stopped are ignored.
+    show(&mut process, 5, "document 1 \"Still here\"");
     let mut tree = Tree::new();
-    tree.apply(process.commit(4)).unwrap();
+    tree.apply(process.commit(5)).unwrap();
+    tree.apply(process.commit(5)).unwrap();
     assert_eq!(texts(&tree), ["Still here"]);
 }
 

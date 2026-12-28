@@ -10,7 +10,6 @@ wasmtime = { version = "=52.0.1", default-features = false, features = ["compone
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 # Styles apply in the order a document gives them.
-serde_json = { version = "1", features = ["preserve_order"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 engine-ipc.workspace = true
 sandbox.workspace = true

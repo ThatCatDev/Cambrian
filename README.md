@@ -67,26 +67,32 @@ surface(Drawing::new()
 
 ### Documents
 
-A response of type `application/vnd.browser.document+json` is a document: the tree an app would build, written as JSON. The browser reads it once and shows it. Nothing in it runs, so it can have no text fields or surfaces; it has boxes, text, styles, hover and pressed styles, roles and labels, and links. It is read in the origin's sandboxed app process, not in the browser.
+A document is the tree an app would build, written down. Nothing in it runs. It is read in the origin's sandboxed app process, not in the browser, and it is read as it arrives: the top of a page is shown while the rest is still downloading. There are two ways to write one down.
 
-```json
-{
-  "document": 1,
-  "body": {
-    "kind": "column",
-    "style": { "gap": 12, "padding": 24, "max-width": 640 },
-    "children": [
-      { "kind": "text", "text": "A heading", "role": "heading",
-        "style": { "text-size": 28, "text-weight": 700 } },
-      "A paragraph is just a string.",
-      { "kind": "text", "text": "A link", "link": "/elsewhere",
-        "style": { "text-color": "#2f6fb5" } }
-    ]
-  }
+**Markup** (`text/vnd.browser.document`) is what people write:
+
+```text
+document 1
+// A comment runs to the end of its line.
+column gap=12 padding=24 max-width=640 {
+    "A heading" role=heading text-size=28 text-weight=700
+    "A paragraph is just a string. It can run over
+     several lines; the line breaks are read as spaces."
+    "A link" link=/elsewhere text-color=#2f6fb5 hover:text-color=#3b82d0
+    row gap=8 { "Side" "by" "side" }
 }
 ```
 
-The format is described at the top of `crates/platform-host/src/document.rs`. A name it does not know is an error rather than ignored.
+A node is a kind (`box`, `row`, `column`, `scroll` or `text`), then what is said about it as `name=value`, then its children between braces. A string is a text node. The names are `role`, `label`, `link` and the styles of `wit/ui.wit`, with `hover:` or `active:` in front for a style that applies while the node is pointed at or pressed. A name it does not know is an error rather than ignored, and errors give the line. The full description is at the top of `crates/platform-host/src/document/markup.rs`.
+
+**A stream of changes** (`application/vnd.browser.document-stream`) is the same thing in binary: the batches of changes that build the tree, one after another, each shown as it arrives. It is what an app's commits would look like recorded, so the browser applies it through the path apps already use. It can say anything a commit can except listen for events, so unlike markup it can carry a surface with a drawing. Its layout is at the top of `crates/platform-host/src/document/stream.rs`.
+
+`browser-doc` turns one into the other and shows what a document says:
+
+```sh
+cargo run -p shell --bin browser-doc -- compile page.page page.pagec
+cargo run -p shell --bin browser-doc -- show page.pagec
+```
 
 The Rust SDK mirrors GPUI's way of writing interfaces. A view re-describes its interface after a change, and the SDK sends only the differences:
 
@@ -146,10 +152,10 @@ To try the example apps (the Go one needs [TinyGo](https://tinygo.org) and `wasm
 ```sh
 examples/build.sh
 examples/serve.py &                 # serves examples/dist on localhost:8000 with the right media types
-cargo run -p shell -- localhost:8000/index.doc.json
+cargo run -p shell -- localhost:8000/index.page
 ```
 
-That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`) and a web page.
+That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`), a web page, and a long document in both forms. Adding `?slow` to an address makes the example server send the file a little at a time, which is how the long document's links show it appearing as it arrives.
 
 Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match.
 
@@ -195,7 +201,9 @@ App platform:
 
 - An app or document cannot set its tab's title; the tab shows its file name. Images and lists that only build what is visible are not there yet.
 - A surface's drawing is replaced whole each time it changes, and is drawn again from its commands every frame it is on screen. There are no images, gradients, dashes, transforms or clipping shapes in a drawing, and text in it is one line at a time, unmeasured: an app cannot ask how wide a line will be. Surfaces hear the main pointer button only: no wheel, keys, touch or hover leaving. Raw GPU surfaces, the second stage, are not built.
-- Documents are JSON, which is tedious to write by hand; there is no friendlier source format or converter yet. They have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own.
+- Documents have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own. Markup has no way to name a style once and reuse it, so repeated styles are written out each time. A node is shown when the next one begins, so the last node to have arrived waits for what follows it.
+- The stream of changes is encoded as the browser encodes changes between its own processes, so it follows the browser's types and will change when they do; only its version number guards that. It is not always smaller than the markup: for a page that is mostly prose it is slightly larger. `browser-doc` cannot turn a stream back into markup; `show` prints the changes instead.
+- A compiled document is cut into batches by size of source, not at sensible places in the page.
 - A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
 - Find does not work in web pages yet (Servo 0.9 has no find interface), does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
 - Developer tools cover the tree and the log only. They do not show an app's requests, its origin's store, its output (which is discarded) or its memory and time, and a node's style cannot be edited. The log keeps the last 500 lines and is not saved. For web pages there are no tools: Servo's own remote debugging server is not switched on.

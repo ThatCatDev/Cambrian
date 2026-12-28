@@ -3,7 +3,7 @@
 #
 #   examples/build.sh
 #   examples/serve.py &
-#   cargo run -p shell -- localhost:8000/index.doc.json
+#   cargo run -p shell -- localhost:8000/index.page
 #
 # The Go example is built only if TinyGo and wasm-tools are installed.
 set -eu
@@ -15,7 +15,29 @@ for app in counter-rs sketch-rs; do
     cp "$app/target/wasm32-wasip2/release/$(echo "$app" | tr - _).wasm" "dist/$app.wasm"
 done
 
-cp docs/*.doc.json dist/
+rm -f dist/*.doc.json
+cp docs/*.page dist/
+
+# A long document, to show one appearing as it arrives.
+{
+    echo 'document 1'
+    echo 'column align-items=center background=#f5f5f2 text-color=#1f2328 {'
+    echo 'column gap=14 padding=48,24 width=100% max-width=680 {'
+    echo '"← Back" link=index.page text-color=#2f6fb5 hover:text-color=#3b82d0'
+    echo '"A long page" role=heading text-size=34 text-weight=700'
+    number=1
+    while [ "$number" -le 300 ]; do
+        echo "\"Paragraph $number. Each paragraph is shown as soon as it has been read, so the top of the page is there while the rest is still on its way.\""
+        number=$((number + 1))
+    done
+    echo '"The end." text-weight=700'
+    echo '} }'
+} > dist/long.page
+
+# The same documents compiled to streams of changes.
+for page in dist/*.page; do
+    cargo run --quiet -p shell --bin browser-doc -- compile "$page" "${page}c"
+done
 
 if command -v tinygo >/dev/null && command -v wasm-tools >/dev/null; then
     counter-go/build.sh "$PWD/dist/counter-go.wasm"

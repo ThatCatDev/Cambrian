@@ -13,11 +13,13 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+use crate::document::Reader;
 use crate::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_response, encode_request, encode_update,
     read_message, write_message,
 };
 use crate::storage::Storage;
+use crate::tree::Mutation;
 use crate::{AppHandle, AppHost, AppUpdate, Request, start};
 
 /// The body of the app process's `main`.
@@ -122,6 +124,22 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     let browser = Arc::new(Mutex::new(socket));
     let storage = Arc::new(Mutex::new(Storage::default()));
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
+    // Documents that are still arriving.
+    let mut documents: HashMap<InstanceId, (Reader, Host)> = HashMap::new();
+    // Shows what a piece of a document added, or says why it cannot be shown.
+    let show = |host: &Host, read: Result<Vec<Vec<Mutation>>, String>| match read {
+        Ok(batches) => {
+            for batch in batches {
+                host.update(AppUpdate::Commit(batch));
+            }
+            true
+        }
+        Err(error) => {
+            let reason = format!("This document cannot be shown: {error}.");
+            host.update(AppUpdate::Stopped(reason));
+            false
+        }
+    };
     loop {
         let (message, payload) = read_message::<ToApp>(&mut reader)?;
         match message {
@@ -145,15 +163,29 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                         apps.insert(instance, start(payload, url, host));
                     }
                     // Read here, where a flaw in the reading could reach
-                    // nothing. A document is one commit and then silence.
-                    Program::Document => {
-                        host.update(match crate::document::to_mutations(&payload) {
-                            Ok(batch) => AppUpdate::Commit(batch),
-                            Err(error) => AppUpdate::Stopped(format!(
-                                "This document cannot be shown: {error}."
-                            )),
-                        })
+                    // nothing, and shown piece by piece as it arrives.
+                    Program::Document(format) => {
+                        let mut reader = Reader::new(format);
+                        if show(&host, reader.feed(&payload)) {
+                            documents.insert(instance, (reader, host));
+                        }
                     }
+                }
+            }
+            ToApp::More { instance } => {
+                if let Some((reader, host)) = documents.get_mut(&instance)
+                    && !show(host, reader.feed(&payload))
+                {
+                    documents.remove(&instance);
+                }
+            }
+            ToApp::End { instance, complete } => {
+                if let Some((reader, host)) = documents.remove(&instance) {
+                    let rest = match complete {
+                        true => reader.finish(),
+                        false => Err("it stopped arriving before its end".into()),
+                    };
+                    show(&host, rest);
                 }
             }
             ToApp::Event {
@@ -174,6 +206,7 @@ fn serve(socket: UnixStream) -> io::Result<()> {
             }
             ToApp::Close { instance } => {
                 apps.remove(&instance);
+                documents.remove(&instance);
             }
         }
     }
