@@ -180,11 +180,20 @@ impl WebViewDelegate for Delegate {
     }
 }
 
+/// The media types the app platform shows, not Servo: apps, and documents in
+/// both their forms (`platform_host::document`).
+const PLATFORM_MEDIA_TYPES: [&str; 3] = [
+    "application/wasm",
+    "text/vnd.browser.document",
+    "application/vnd.browser.document-stream",
+];
+
 impl Delegate {
-    /// Tells the shell if the document just loaded is an app rather than a
-    /// page: a link in a page can lead to one, and Servo loads it as an empty
-    /// document. The shell checks the claim against the server's own answer,
-    /// so a page that lies here gains nothing.
+    /// Tells the shell if what was just loaded is an app or a document of
+    /// the app platform rather than a page: a link in a page can lead to
+    /// one, as can going back or reloading, and Servo cannot show it. The
+    /// shell checks the claim against the server's own answer, so a page
+    /// that lies here gains nothing.
     fn report_app_document(&self, webview: &WebView) {
         let Some(this) = self.this.borrow().upgrade() else {
             return;
@@ -193,7 +202,13 @@ impl Delegate {
             return;
         };
         webview.evaluate_javascript("document.contentType", move |result| {
-            if result == Ok(JSValue::String("application/wasm".into())) {
+            let Ok(JSValue::String(media_type)) = result else {
+                return;
+            };
+            if PLATFORM_MEDIA_TYPES
+                .iter()
+                .any(|known| media_type.eq_ignore_ascii_case(known))
+            {
                 this.send(FromEngine::AppDocument { url: url.into() }, &[]);
             }
         });

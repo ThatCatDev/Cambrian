@@ -59,6 +59,11 @@ const ASKS: &str = r#"<!doctype html><title>Probe asking</title><body>
 /// Stands in for an app: served as `application/wasm`, which Servo cannot show.
 const APP: &str = "\0asm (not really)";
 
+/// Stand in for documents, in both their forms, which Servo cannot show
+/// either.
+const DOCUMENT: &str = "document 1 \"Hello\"";
+const COMPILED_DOCUMENT: &str = "\0changes (not really)";
+
 const LINKS_TO_APP: &str = r#"<!doctype html><title>Probe links to app</title>
 <style>body{margin:0} a{display:block;height:100px;background:red}</style>
 <a href="/app.wasm">an app</a>"#;
@@ -174,6 +179,8 @@ fn respond(mut stream: TcpStream) {
         Some("/extras") => EXTRAS,
         Some("/asks") => ASKS,
         Some("/app.wasm") => APP,
+        Some("/doc.page") => DOCUMENT,
+        Some("/doc.pagec") => COMPILED_DOCUMENT,
         Some("/links-to-app") => LINKS_TO_APP,
         _ => "",
     };
@@ -182,10 +189,11 @@ fn respond(mut stream: TcpStream) {
     } else {
         "200 OK"
     };
-    let content_type = if body == APP {
-        "application/wasm"
-    } else {
-        "text/html"
+    let content_type = match body {
+        APP => "application/wasm",
+        DOCUMENT => "text/vnd.browser.document",
+        COMPILED_DOCUMENT => "Application/Vnd.Browser.Document-Stream",
+        _ => "text/html",
     };
     let _ = write!(
         stream,
@@ -485,6 +493,28 @@ fn asks_the_shell_before_granting_a_permission() {
             state.title.as_deref() == Some(answer)
         });
     }
+}
+
+#[test]
+fn reports_documents_it_is_sent_to_or_reloads() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(&[]);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    for (count, path) in ["/doc.page", "/doc.pagec"].iter().enumerate() {
+        engine.send(ToEngine::Navigate {
+            url: format!("{base}{path}"),
+        });
+        engine.wait_until("the document to be reported", |state| {
+            state.app_documents.len() > count
+        });
+        assert_eq!(engine.state.app_documents[count], format!("{base}{path}"));
+    }
+    // Reloading is how a tab left on Servo's "unknown content type" gets out.
+    engine.send(ToEngine::Reload);
+    engine.wait_until("the reload to be reported", |state| {
+        state.app_documents.len() > 2
+    });
+    assert_eq!(engine.state.app_documents[2], format!("{base}/doc.pagec"));
 }
 
 #[test]
