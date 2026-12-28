@@ -1,13 +1,25 @@
-//! A counter, written with the Rust SDK.
+//! A counter, written with the Rust SDK. The count is kept in the origin's
+//! store, so it is still there the next time the app is opened.
 
 use browser_ui::prelude::*;
+use browser_ui::storage;
 
 struct Counter {
     count: i64,
     name: String,
 }
 
+/// The name the count is stored under.
+const COUNT: &str = "counter-rs/count";
+
 impl Counter {
+    fn set(&mut self, count: i64, cx: &mut Context) {
+        self.count = count;
+        // A full store only means the count is not remembered.
+        let _ = storage::set(COUNT, count.to_string());
+        cx.notify();
+    }
+
     fn button(
         label: &str,
         name: &str,
@@ -48,21 +60,23 @@ impl Render for Counter {
             .bg(rgb(0xf5f5f2))
             .text_color(rgb(0x1f2328))
             .child(text(greeting).role(Role::Heading).text_size(22.0))
-            .child(text(self.count.to_string()).label(format!("Count: {}", self.count)).text_size(72.0).bold())
+            .child(
+                text(self.count.to_string())
+                    .label(format!("Count: {}", self.count))
+                    .text_size(72.0)
+                    .bold(),
+            )
             .child(
                 div()
                     .gap(12.0)
                     .child(Self::button("−", "Subtract one", |this, cx| {
-                        this.count -= 1;
-                        cx.notify();
+                        this.set(this.count - 1, cx);
                     }))
                     .child(Self::button("Reset", "Reset to zero", |this, cx| {
-                        this.count = 0;
-                        cx.notify();
+                        this.set(0, cx);
                     }))
                     .child(Self::button("+", "Add one", |this, cx| {
-                        this.count += 1;
-                        cx.notify();
+                        this.set(this.count + 1, cx);
                     })),
             )
             .child(
@@ -85,4 +99,9 @@ impl Render for Counter {
     }
 }
 
-browser_ui::app!(Counter, |_url| Counter { count: 0, name: String::new() });
+browser_ui::app!(Counter, |_url| Counter {
+    count: storage::get_text(COUNT)
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0),
+    name: String::new(),
+});

@@ -1,0 +1,82 @@
+//! What the browser and an app process say to each other.
+//!
+//! Messages are framed as in `engine-ipc`: a header and a payload. The
+//! browser treats everything an app process sends as untrusted.
+
+use serde::{Deserialize, Serialize};
+
+pub use engine_ipc::{read_message, write_message};
+
+use crate::{AppUpdate, Event, NodeId, Request, Response};
+
+/// Identifies one running app within its process. The browser chooses these.
+pub type InstanceId = u64;
+
+/// Browser to app process.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum ToApp {
+    /// The origin's store as it stands, sent once before any app starts.
+    /// The payload is an encoded [`crate::storage::Storage`].
+    Storage,
+    /// Starts an app loaded from `url`. The payload is its component.
+    Start { instance: InstanceId, url: String },
+    /// An event for an app, as it asked to hear.
+    Event {
+        instance: InstanceId,
+        node: NodeId,
+        event: Event,
+    },
+    /// The answer to a request an app made. The payload is an encoded
+    /// `Result<Response, String>`.
+    Response { instance: InstanceId, id: u32 },
+    /// The app's page is gone; stop the app.
+    Close { instance: InstanceId },
+}
+
+/// App process to browser.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum FromApp {
+    /// An app committed changes or stopped. The payload is an encoded
+    /// [`AppUpdate`], which can be large.
+    Update {
+        instance: InstanceId,
+    },
+    /// An app wants a request made. The payload is an encoded [`Request`].
+    Fetch {
+        instance: InstanceId,
+        id: u32,
+    },
+    /// An app set a value in its origin's store. The payload is the value.
+    StorageSet {
+        key: String,
+    },
+    StorageRemove {
+        key: String,
+    },
+}
+
+pub fn encode_request(request: &Request) -> Vec<u8> {
+    postcard::to_allocvec(request).unwrap_or_default()
+}
+
+pub fn decode_request(bytes: &[u8]) -> Option<Request> {
+    postcard::from_bytes(bytes).ok()
+}
+
+pub fn encode_response(response: &Result<Response, String>) -> Vec<u8> {
+    postcard::to_allocvec(response).unwrap_or_default()
+}
+
+pub fn decode_response(bytes: &[u8]) -> Option<Result<Response, String>> {
+    postcard::from_bytes(bytes).ok()
+}
+
+pub fn encode_update(update: &AppUpdate) -> Vec<u8> {
+    // Encoding these types to memory has no way to fail.
+    postcard::to_allocvec(update).unwrap_or_default()
+}
+
+/// Decodes an update, or `None` if the bytes are not one.
+pub fn decode_update(bytes: &[u8]) -> Option<AppUpdate> {
+    postcard::from_bytes(bytes).ok()
+}

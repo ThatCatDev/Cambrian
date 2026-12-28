@@ -1,11 +1,13 @@
 // A counter, written in Go straight against the browser's UI interface:
 // it creates its nodes once and afterwards changes only the count's text.
+// The count is kept in the origin's store between visits.
 package main
 
 import (
 	"strconv"
 
 	"counter-go/gen/browser/ui/app"
+	"counter-go/gen/browser/ui/storage"
 	"counter-go/gen/browser/ui/tree"
 	"counter-go/gen/browser/ui/types"
 
@@ -84,7 +86,25 @@ func showCount() {
 	})
 }
 
+// The name the count is stored under.
+const countKey = "counter-go/count"
+
+func loadCount() {
+	stored := storage.Get(countKey)
+	if value := stored.Some(); value != nil {
+		if parsed, err := strconv.Atoi(string(value.Slice())); err == nil {
+			count = parsed
+		}
+	}
+}
+
+func saveCount() {
+	// A full store only means the count is not remembered.
+	storage.Set(countKey, cm.ToList([]byte(strconv.Itoa(count))))
+}
+
 func initApp(url string) {
+	loadCount()
 	create(page, types.NodeKindBox, root)
 	style(page,
 		types.StylePropWidth(types.LengthFraction(1)),
@@ -128,13 +148,18 @@ func onEvent(id types.Node, event types.Event) {
 	default:
 		return
 	}
+	saveCount()
 	showCount()
 	tree.Commit()
 }
 
+// This app makes no requests, so it has no answers to handle.
+func onResponse(id uint32, response cm.Result[app.ResponseShape, app.Response, string]) {}
+
 func init() {
 	app.Exports.Init = initApp
 	app.Exports.OnEvent = onEvent
+	app.Exports.OnResponse = onResponse
 }
 
 // A component is called through its exports; main is never run.

@@ -1,18 +1,25 @@
 //! The host side of the app platform: runs an app's WebAssembly component and
 //! holds the UI tree the app describes.
 //!
-//! An app runs on its own thread ([`start`]). It cannot touch anything but
+//! Apps run in a process of their own, apart from the browser ([`process`]),
+//! which the browser talks to over a socket ([`ipc`]). Inside it each app
+//! runs on its own thread ([`start`]). It cannot touch anything but
 //! the interface in `wit/ui.wit`, plus random numbers. Standard output and
 //! the environment exist but are empty, because language runtimes touch them
 //! as they start; every other import, the rest of WASI included, stops the
 //! app when called. Its changes arrive as batches of
 //! [`Mutation`]s, one batch per commit, to be applied to a [`Tree`].
 
+pub mod ipc;
+pub mod process;
 mod runtime;
+pub mod storage;
 mod tree;
 
-pub use runtime::{AppHandle, AppUpdate, start};
+pub use runtime::{AppHandle, AppHost, AppUpdate, start};
 pub use tree::{Mutation, Node, NodeId, ROOT, Tree, TreeError};
+
+pub use runtime::bindings::browser::ui::http::{Method, Request, Response};
 
 /// The types of `wit/ui.wit`.
 pub use runtime::bindings::browser::ui::types::{

@@ -20,7 +20,7 @@ const MAX_TEXT: usize = 1 << 20;
 const MAX_STYLE_PROPS: usize = 256;
 
 /// One change to the tree. These mirror the calls of the `tree` interface.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Mutation {
     CreateNode {
         id: NodeId,

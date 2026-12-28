@@ -3,9 +3,11 @@
 package app
 
 import (
+	"counter-go/gen/browser/ui/http"
 	"counter-go/gen/browser/ui/types"
 	"go.bytecodealliance.org/cm"
 	"strconv"
+	"unsafe"
 )
 
 func lift_Event(f0 uint32, f1 *uint8, f2 uint32) (v types.Event) {
@@ -16,4 +18,27 @@ func lift_Event(f0 uint32, f1 *uint8, f2 uint32) (v types.Event) {
 		return cm.New[types.Event](1, cm.LiftString[string]((*uint8)(f1), (uint32)(f2)))
 	}
 	panic("lift variant: unknown case: " + strconv.Itoa(int(f0)))
+}
+
+// ResponseShape is used for storage in variant or result types.
+type ResponseShape struct {
+	_     cm.HostLayout
+	shape [unsafe.Sizeof(Response{})]byte
+}
+
+func lift_Response(f0 uint32, f1 *[2]string, f2 uint32, f3 *uint8, f4 uint32) (v http.Response) {
+	v.Status = (uint16)(f0)
+	v.Headers = cm.LiftList[cm.List[[2]string]](f1, f2)
+	v.Body = cm.LiftList[cm.List[uint8]](f3, f4)
+	return
+}
+
+func lift_ResultResponseString(f0 uint32, f1 uint32, f2 uint32, f3 uint32, f4 *uint8, f5 uint32) (v cm.Result[ResponseShape, Response, string]) {
+	switch f0 {
+	case 0:
+		return cm.OK[cm.Result[ResponseShape, Response, string]](lift_Response((uint32)(f1), cm.U32ToPointer[[2]string](f2), (uint32)(f3), (*uint8)(f4), (uint32)(f5)))
+	case 1:
+		return cm.Err[cm.Result[ResponseShape, Response, string]](cm.LiftString[string](cm.U32ToPointer[uint8](f1), (uint32)(f2)))
+	}
+	panic("lift result: unknown case: " + strconv.Itoa(int(f0)))
 }

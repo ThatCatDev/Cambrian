@@ -4,16 +4,24 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "browser"
 
 [[bin]]
 name = "browser"
 path = "src/main.rs"
+
+# The process that runs apps, started by the browser. It lives in this package
+# so that building or running the browser builds it too.
+[[bin]]
+name = "browser-app"
+path = "src/bin/browser-app.rs"
 
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
 engine-ipc.workspace = true
 platform-render.workspace = true
+platform-host.workspace = true
 ureq.workspace = true
 futures.workspace = true
 image.workspace = true

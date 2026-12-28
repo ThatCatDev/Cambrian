@@ -11,12 +11,13 @@ The shell (window, toolbar, tabs) is a GPUI app.
 
 | Path | What |
 | --- | --- |
-| `crates/shell` | The GPUI app. Binary: `browser`. |
+| `crates/shell` | The GPUI app. Binaries: `browser`, and `browser-app`, the process that runs apps. |
+| `crates/sandbox` | Confines content processes with the operating system's sandbox (macOS so far). |
 | `crates/engine-ipc` | Wire protocol between the shell and engine processes. |
 | `crates/surface-share` | Passes GPU surfaces (IOSurfaces) between processes on macOS. |
-| `engines/servo` | Servo content process. Binary: `browser-servo`. **Separate Cargo workspace.** |
+| `engines/servo` | The Servo engine process and its content processes. Binary: `browser-servo`. **Separate Cargo workspace.** |
 | `wit/ui.wit` | The app platform's interface: what an app can ask of the browser. |
-| `crates/platform-host` | Runs an app's WebAssembly component (Wasmtime) and holds its UI tree. |
+| `crates/platform-host` | Runs an app's WebAssembly component (Wasmtime), holds its UI tree, and is the body of the app process. |
 | `crates/platform-render` | Draws an app's UI tree with GPUI and sends its events back. |
 | `crates/guest-sdk-rust` | `browser-ui`: write apps in Rust in the style of GPUI. |
 | `examples/counter-rs`, `examples/counter-go` | The same counter app in Rust (with the SDK) and Go (raw interface). |
@@ -33,7 +34,20 @@ A URL whose response is `application/wasm` is an app: a WebAssembly component bu
 
 An app does not draw. It describes a tree of nodes (boxes, text, scroll areas, text inputs) with typed styles and accessibility information, and commits changes in batches. The browser owns the tree: layout, drawing, hover and pressed styles, text editing and the accessibility tree all happen in the browser without calling the app. The interface is write-only; the app hears back only through the events it asked for.
 
-Apps are confined by what they are given rather than by rules about what they may do. The UI interface, random numbers and elapsed time are all there is: no files, network, environment or time of day. Each app also has a memory limit (256 MiB) and a limit on how long one call into it may run.
+Apps are confined by what they are given rather than by rules about what they may do. The UI interface, random numbers, elapsed time and two capabilities tied to the app's origin are all there is: no files, sockets, environment or time of day. Each app also has a memory limit (256 MiB) and a limit on how long one call into it may run.
+
+The two capabilities:
+
+- **Requests to its own origin.** `fetch` asks the browser to make an HTTP request. The browser checks the URL against the origin it recorded when it loaded the app (scheme, host and port) and refuses anything else. Redirects are handed back rather than followed, so they cannot lead elsewhere either. Requests carry none of the user's cookies, and `Set-Cookie` is not passed back.
+- **A store for its origin.** `storage` keeps named values, up to 5 MiB per origin, in `~/Library/Application Support/browser/app-storage`. Every app from the origin sees the same store; no other origin does.
+
+```rust
+cx.fetch(Request::get("/api/items"), |this: &mut Self, response, cx| {
+    this.items = response.ok().and_then(|response| response.text().map(str::to_owned));
+    cx.notify();
+});
+storage::set("count", count.to_string())?;
+```
 
 The Rust SDK mirrors GPUI's way of writing interfaces. A view re-describes its interface after a change, and the SDK sends only the differences:
 
@@ -59,6 +73,24 @@ impl Render for Counter {
 }
 ```
 
+## Processes and sandboxing
+
+```
+browser                      the shell: window, tabs, network requests for apps, origins' stores
+├─ browser-servo             one per tab: Servo's network, cache and GPU drawing
+│  └─ browser-servo --content-process …    scripts and layout, grouped by Servo   [sandboxed]
+└─ browser-app               one per app origin: every app from that origin   [sandboxed]
+```
+
+Code from the web runs only in the two sandboxed kinds of process. On macOS each applies a deny-by-default profile to itself as it starts, before it reads anything from a site, and first closes every file descriptor it inherited:
+
+- **`browser-app`** can compute and talk to the browser over the socket it was started with. It cannot open a file, make a connection, or start a program. Requests and storage are done by the browser on its behalf, which is where the origin checks are. Apps of one origin share a process (and so can be no better isolated from each other than they are by WebAssembly); apps of different origins never do. The process ends when its last app closes.
+- **Servo content processes** can reach the engine process that started them, and read the system's fonts. They cannot open other files, make a connection, or start a program; the engine process fetches and draws for them. They exit when their engine does.
+
+The shell treats everything these processes send as untrusted: messages are decoded strictly, tree changes are validated, storage limits are enforced again on the browser's side, and a request's origin is the one the browser recorded, not one the process names.
+
+`BROWSER_NO_SANDBOX=1` runs Servo content processes unconfined, and `browser-servo --single-process` puts everything back in the engine process; both are for debugging.
+
 ## Building (macOS)
 
 Needs rustup (the toolchain is pinned in `rust-toolchain.toml`) and full Xcode in `/Applications` (it does not need to be the `xcode-select` default; `.cargo/config.toml` points builds at it).
@@ -83,12 +115,14 @@ Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or
 ## Tests
 
 ```sh
-cargo test --workspace              # protocol, shell, app host and renderer, Rust SDK
+cargo test --workspace              # protocol, shell, app host and process, sandbox, renderer, Rust SDK
 cargo test -p platform-host -- --ignored   # the Go counter; needs TinyGo and wasm-tools
 (cd engines/servo && cargo test)    # drives the real Servo process against local test pages
 ```
 
 The shell and renderer tests use a simulated GPUI window. The app host tests build and run real components, including one that tries to read files, open a socket, use all memory and loop forever.
+
+The sandbox tests run a probe program under each profile and check what it could still do (`~/.ssh`, files, connections, starting programs). The shell's tests start real `browser-app` processes: that they are confined, shared by origin and no further, keep nothing the browser had open, are refused requests to other origins (with a second local server that must never be contacted), and get their origin's store and nobody else's. The engine's tests check that Servo's content processes are confined, hold none of the engine's files or sockets, and exit with it.
 
 ## Current limits
 
@@ -99,13 +133,19 @@ The shell and renderer tests use a simulated GPUI window. The app host tests bui
 - Background tabs stop painting but keep their process and memory.
 - The address bar is a minimal text field: typing at the end, backspace, paste and select-all only.
 - Text input into pages covers plain keys; no input-method support yet.
-- No sandboxing of the engine process yet beyond it being a separate process.
+- The engine process itself (`browser-servo` without `--content-process`) is not sandboxed: it holds the network, the cache and the GPU. A page that broke out of a content process into it would have the user's access.
+- Sandboxing is macOS only. On other platforms the content processes say so on standard error and run unconfined. Servo's own sandbox is not used: it does not support Apple silicon.
+- Content processes may still look up the system's font services and read system libraries and fonts. They keep the browser's standard output and error.
+- Killing an engine makes its content processes print a panic as they notice; they exit regardless.
 - GPU surface sharing is macOS only; other platforms would use the slow pixel path and have not been built.
 
 App platform:
 
-- Apps run on a thread inside the browser process. They are confined by Wasmtime and by being given nothing, but they do not have a process of their own yet.
-- An app cannot fetch anything, store anything, or set its tab's title; the tab shows the app's file name. Images, lists that only build what is visible, and app-drawn surfaces are not there yet.
+- An app cannot set its tab's title; the tab shows the app's file name. Images, lists that only build what is visible, and app-drawn surfaces are not there yet.
+- Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
+- An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
+- An app that asks for a file or the environment finds nothing rather than failing to load, because language runtimes (Go's in particular) ask as they start. Sockets and the time of day stop the app.
+- The Go example calls the interface directly; there is no Go SDK yet.
 - Text inputs edit at the end only, as the address bar does.
 - Styles have no transitions or animations yet.
 - A tab's history does not include apps properly: Back from an app returns to the page before it, but Forward does not return to an app opened from the address bar.

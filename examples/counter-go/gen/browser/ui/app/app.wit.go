@@ -4,6 +4,7 @@
 package app
 
 import (
+	"counter-go/gen/browser/ui/http"
 	"counter-go/gen/browser/ui/types"
 )
 
@@ -16,3 +17,8 @@ type Node = types.Node
 //
 // See [types.Event] for more information.
 type Event = types.Event
+
+// Response represents the type alias "browser:ui/app@0.1.0#response".
+//
+// See [http.Response] for more information.
+type Response = http.Response

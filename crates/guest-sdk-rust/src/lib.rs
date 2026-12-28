@@ -52,6 +52,7 @@ pub mod bindings {
     });
 }
 
+pub use bindings::browser::ui::http::{Method, Request, Response};
 pub use bindings::browser::ui::types::{
     Align, Color, Cursor, Direction, Edges, Event, EventKind, InteractionState, Justify, Length,
     NodeKind, Role, Semantics, StyleProp, TextAlign,
@@ -61,17 +62,75 @@ pub use element::{
 };
 pub use reconcile::{Context, Render};
 
+impl Request {
+    /// A request for `url`: a path starting with `/`, or an absolute URL at
+    /// the origin the app was loaded from. Other origins are refused.
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            method: Method::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    /// A request that sends `body` to `url`.
+    pub fn post(url: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            method: Method::Post,
+            body: Some(body.into()),
+            ..Self::get(url)
+        }
+    }
+
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+}
+
+impl Response {
+    /// The body as text, if it is UTF-8.
+    pub fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.body).ok()
+    }
+}
+
+/// A small store of named values kept by the browser for the origin the app
+/// was loaded from. Every app from that origin sees the same store.
+pub mod storage {
+    use crate::bindings::browser::ui::storage;
+
+    pub fn get(key: &str) -> Option<Vec<u8>> {
+        storage::get(key)
+    }
+
+    /// The value as text, if there is one and it is UTF-8.
+    pub fn get_text(key: &str) -> Option<String> {
+        String::from_utf8(get(key)?).ok()
+    }
+
+    /// Fails when the origin's store is full or the key is too long.
+    pub fn set(key: &str, value: impl AsRef<[u8]>) -> Result<(), String> {
+        storage::set(key, value.as_ref())
+    }
+
+    pub fn remove(key: &str) {
+        storage::remove(key);
+    }
+}
+
 pub mod prelude {
     pub use crate::{
-        Context, Element, Render, Role, Styled, auto, div, fraction, rgb, rgba, scroll, text,
-        text_input,
+        Context, Element, Render, Request, Response, Role, Styled, auto, div, fraction, rgb, rgba,
+        scroll, text, text_input,
     };
 }
 
 use std::any::Any;
 use std::cell::RefCell;
 
-use bindings::browser::ui::tree;
+use bindings::browser::ui::{http, tree};
 use reconcile::{Runtime, Sink};
 
 /// Declares the app: the view type and how to make one from the URL the app
@@ -90,6 +149,10 @@ macro_rules! app {
             fn on_event(id: u32, event: $crate::Event) {
                 $crate::__on_event::<$view>(id, event);
             }
+
+            fn on_response(id: u32, response: Result<$crate::Response, String>) {
+                $crate::__on_response::<$view>(id, response);
+            }
         }
 
         $crate::bindings::export_app!(__BrowserUiApp with_types_in $crate::bindings);
@@ -104,7 +167,7 @@ thread_local! {
 #[doc(hidden)]
 pub fn __start<V: Render>(view: V) {
     let mut runtime = Runtime::new(view, Browser);
-    runtime.render();
+    runtime.start();
     RUNTIME.with(|slot| *slot.borrow_mut() = Some(Box::new(runtime)));
 }
 
@@ -117,6 +180,19 @@ pub fn __on_event<V: Render>(id: u32, event: Event) {
             .and_then(|any| any.downcast_mut::<Runtime<V, Browser>>())
         {
             runtime.dispatch(id, event);
+        }
+    });
+}
+
+#[doc(hidden)]
+pub fn __on_response<V: Render>(id: u32, response: Result<Response, String>) {
+    RUNTIME.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(runtime) = slot
+            .as_mut()
+            .and_then(|any| any.downcast_mut::<Runtime<V, Browser>>())
+        {
+            runtime.respond(id, response);
         }
     });
 }
@@ -167,5 +243,9 @@ impl Sink for Browser {
 
     fn commit(&mut self) {
         tree::commit();
+    }
+
+    fn fetch(&mut self, id: u32, request: &Request) {
+        http::fetch(id, request);
     }
 }

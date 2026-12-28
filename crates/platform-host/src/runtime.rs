@@ -14,12 +14,13 @@ pub(crate) mod bindings {
     wasmtime::component::bindgen!({
         world: "app",
         path: "../../wit",
-        additional_derives: [PartialEq],
+        additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
         imports: { default: trappable },
     });
 }
 
-use bindings::browser::ui::{tree, types};
+use bindings::browser::ui::http::{self, Request, Response};
+use bindings::browser::ui::{storage, tree, types};
 
 /// The most memory an app may use.
 const MAX_MEMORY: usize = 256 << 20;
@@ -31,13 +32,15 @@ const FUEL_PER_CALL: u64 = 2_000_000_000;
 /// app's own work; this also bounds time spent in the calls it makes out.
 const TICK: Duration = Duration::from_millis(100);
 const TICKS_PER_CALL: u64 = 50;
+/// The most requests an app may have waiting for answers.
+const MAX_REQUESTS_IN_FLIGHT: usize = 32;
 /// The most changes an app may queue before committing them.
 const MAX_PENDING_MUTATIONS: usize = 1_000_000;
 /// The largest component accepted.
 pub const MAX_COMPONENT_SIZE: usize = 64 << 20;
 
 /// What a running app tells whoever started it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AppUpdate {
     /// The app committed these changes; apply them to its tree together.
     Commit(Vec<Mutation>),
@@ -46,57 +49,104 @@ pub enum AppUpdate {
     Stopped(String),
 }
 
+/// What an app is given beyond its interface, and where its output goes.
+/// Called on the app's thread.
+pub trait AppHost: Send + 'static {
+    /// The app committed changes or stopped.
+    fn update(&self, update: AppUpdate);
+
+    /// The app asked for `request`. Answer through
+    /// [`AppHandle::send_response`] with the same `id`. Without an answer the
+    /// app simply never hears back.
+    fn fetch(&self, _id: u32, _request: Request) {}
+
+    fn storage_get(&self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn storage_set(&self, _key: String, _value: Vec<u8>) -> Result<(), String> {
+        Err("this app has no storage".into())
+    }
+
+    fn storage_remove(&self, _key: &str) {}
+}
+
+/// A host that only listens: no requests, no storage.
+impl<F: Fn(AppUpdate) + Send + 'static> AppHost for F {
+    fn update(&self, update: AppUpdate) {
+        self(update);
+    }
+}
+
+/// Something for the app to handle.
+enum Input {
+    Event(NodeId, Event),
+    Response(u32, Result<Response, String>),
+}
+
 /// A running app. Dropping this ends it.
 pub struct AppHandle {
-    events: Sender<(NodeId, Event)>,
+    inputs: Sender<Input>,
 }
 
 impl AppHandle {
     /// Queues an event for the app. Has no effect once the app has stopped.
     pub fn send_event(&self, node: NodeId, event: Event) {
-        let _ = self.events.send((node, event));
+        let _ = self.inputs.send(Input::Event(node, event));
+    }
+
+    /// Queues the answer to a request the app made.
+    pub fn send_response(&self, id: u32, response: Result<Response, String>) {
+        let _ = self.inputs.send(Input::Response(id, response));
     }
 }
 
-/// Starts the component in `bytes` as an app loaded from `url`. `on_update`
-/// is called on the app's thread.
-pub fn start(
-    bytes: Vec<u8>,
-    url: String,
-    on_update: impl Fn(AppUpdate) + Send + 'static,
-) -> AppHandle {
-    let (events, queue) = channel();
+/// Starts the component in `bytes` as an app loaded from `url`.
+pub fn start(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
+    let (inputs, queue) = channel();
     let run = move || {
-        let on_update: Update = Box::new(on_update);
-        let mut app = match RunningApp::load(&bytes, on_update) {
+        let host: Host = Box::new(host);
+        let mut app = match RunningApp::load(&bytes, host) {
             Ok(app) => app,
-            Err((on_update, error)) => return on_update(AppUpdate::Stopped(error)),
+            Err((host, error)) => return host.update(AppUpdate::Stopped(error)),
         };
         drop(bytes);
         let mut result = app.call(|app, store| app.call_init(store, &url));
         // Ends when the handle is dropped.
         while result.is_ok()
-            && let Ok((node, event)) = queue.recv()
+            && let Ok(input) = queue.recv()
         {
-            result = app.call(|app, store| app.call_on_event(store, node, &event));
+            result = match input {
+                Input::Event(node, event) => {
+                    app.call(|app, store| app.call_on_event(store, node, &event))
+                }
+                Input::Response(id, response) => {
+                    let state = app.store.data_mut();
+                    state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
+                    let response = response.as_ref().map_err(String::as_str);
+                    app.call(|app, store| app.call_on_response(store, id, response))
+                }
+            };
         }
         if let Err(error) = result {
-            (app.store.data().on_update)(AppUpdate::Stopped(error));
+            app.store.data().host.update(AppUpdate::Stopped(error));
         }
     };
     let spawned = std::thread::Builder::new().name("app".into()).spawn(run);
-    // Without a thread the handle's events go nowhere, which is how a stopped
+    // Without a thread the handle's inputs go nowhere, which is how a stopped
     // app behaves anyway.
     drop(spawned);
-    AppHandle { events }
+    AppHandle { inputs }
 }
 
-type Update = Box<dyn Fn(AppUpdate) + Send>;
+type Host = Box<dyn AppHost>;
 
 struct State {
     /// Changes made since the last commit.
     pending: Vec<Mutation>,
-    on_update: Update,
+    host: Host,
+    /// Requests the app has made and not yet had answered.
+    requests_in_flight: usize,
     limits: StoreLimits,
     started: Instant,
 }
@@ -132,9 +182,9 @@ fn engine() -> &'static Engine {
 }
 
 impl RunningApp {
-    fn load(bytes: &[u8], on_update: Update) -> Result<Self, (Update, String)> {
+    fn load(bytes: &[u8], host: Host) -> Result<Self, (Host, String)> {
         if bytes.len() > MAX_COMPONENT_SIZE {
-            return Err((on_update, "The app is too large.".into()));
+            return Err((host, "The app is too large.".into()));
         }
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
@@ -145,7 +195,8 @@ impl RunningApp {
             .build();
         let state = State {
             pending: Vec::new(),
-            on_update,
+            host,
+            requests_in_flight: 0,
             limits,
             started: Instant::now(),
         };
@@ -166,7 +217,7 @@ impl RunningApp {
             Ok(prepared) => prepared,
             Err(error) => {
                 let message = format!("This is not a valid app: {error:#}");
-                return Err((store.into_data().on_update, message));
+                return Err((store.into_data().host, message));
             }
         };
 
@@ -177,7 +228,7 @@ impl RunningApp {
             Ok(app) => Ok(Self { store, app }),
             Err(error) => {
                 let message = describe(&error);
-                Err((store.into_data().on_update, message))
+                Err((store.into_data().host, message))
             }
         }
     }
@@ -200,6 +251,19 @@ fn add_random(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
     const MAX_BYTES: u64 = 1 << 16;
     // Defined under whichever 0.2 release of the interface the app was built
     // against; they all have these two functions.
+    // The seed hash maps are keyed with, so that apps cannot be fed keys
+    // chosen to collide.
+    if let Some(name) = import_named(component, "wasi:random/insecure-seed@0.2.") {
+        linker
+            .instance(&name)?
+            .func_wrap("insecure-seed", |_, ()| {
+                let mut bytes = [0; 16];
+                getrandom::fill(&mut bytes).map_err(|error| wasmtime::format_err!("{error}"))?;
+                let (low, high) = bytes.split_at(8);
+                let word = |half: &[u8]| u64::from_le_bytes(half.try_into().unwrap_or_default());
+                Ok(((word(low), word(high)),))
+            })?;
+    }
     let Some(name) = import_named(component, "wasi:random/random@0.2.") else {
         return Ok(());
     };
@@ -296,7 +360,9 @@ fn refuse_everything_else(
         }
     };
     for (name, item) in component.component_type().imports(engine()) {
-        let provided = name.starts_with("browser:ui/") || name.starts_with("wasi:random/random@");
+        let provided = name.starts_with("browser:ui/")
+            || name.starts_with("wasi:random/random@")
+            || name.starts_with("wasi:random/insecure-seed@");
         if provided || INERT.iter().any(|inert| name.starts_with(inert)) {
             continue;
         }
@@ -404,7 +470,33 @@ impl tree::Host for State {
 
     fn commit(&mut self) -> wasmtime::Result<()> {
         let batch = std::mem::take(&mut self.pending);
-        (self.on_update)(AppUpdate::Commit(batch));
+        self.host.update(AppUpdate::Commit(batch));
+        Ok(())
+    }
+}
+
+impl http::Host for State {
+    fn fetch(&mut self, id: u32, request: Request) -> wasmtime::Result<()> {
+        if self.requests_in_flight >= MAX_REQUESTS_IN_FLIGHT {
+            wasmtime::bail!("it made too many requests at once");
+        }
+        self.requests_in_flight += 1;
+        self.host.fetch(id, request);
+        Ok(())
+    }
+}
+
+impl storage::Host for State {
+    fn get(&mut self, key: String) -> wasmtime::Result<Option<Vec<u8>>> {
+        Ok(self.host.storage_get(&key))
+    }
+
+    fn set(&mut self, key: String, value: Vec<u8>) -> wasmtime::Result<Result<(), String>> {
+        Ok(self.host.storage_set(key, value))
+    }
+
+    fn remove(&mut self, key: String) -> wasmtime::Result<()> {
+        self.host.storage_remove(&key);
         Ok(())
     }
 }

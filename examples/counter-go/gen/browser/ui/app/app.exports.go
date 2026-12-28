@@ -2,6 +2,10 @@
 
 package app
 
+import (
+	"go.bytecodealliance.org/cm"
+)
+
 // Exports represents the caller-defined exports from "browser:ui/app@0.1.0".
 var Exports struct {
 	// Init represents the caller-defined, exported function "init".
@@ -17,4 +21,11 @@ var Exports struct {
 	//
 	//	on-event: func(id: node, event: event)
 	OnEvent func(id Node, event Event)
+
+	// OnResponse represents the caller-defined, exported function "on-response".
+	//
+	// Called with the answer to a `fetch`, or why there is none.
+	//
+	//	on-response: func(id: u32, response: result<response, string>)
+	OnResponse func(id uint32, response cm.Result[ResponseShape, Response, string])
 }

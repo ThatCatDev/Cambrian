@@ -7,14 +7,14 @@
 use std::collections::HashMap;
 
 use futures::StreamExt as _;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, Rgba, SharedString,
     Stateful, Styled, Window, div, prelude::*, px, relative,
 };
 use platform_host::{
-    Align, AppHandle, AppUpdate, Color, Cursor, Direction, Event, Justify, Length, Node, NodeId,
-    NodeKind, ROOT, Role, StyleProp, TextAlign, Tree,
+    Align, AppUpdate, Color, Cursor, Direction, Event, Justify, Length, Node, NodeId, NodeKind,
+    ROOT, Role, StyleProp, TextAlign, Tree,
 };
 
 /// Nodes nested deeper than this are not drawn. GPUI lays out and paints by
@@ -22,7 +22,7 @@ use platform_host::{
 const MAX_DRAWN_DEPTH: usize = 48;
 
 /// Sends an event to the app.
-type SendEvent = Box<dyn Fn(NodeId, Event)>;
+pub type SendEvent = Box<dyn Fn(NodeId, Event)>;
 
 pub struct AppView {
     tree: Tree,
@@ -34,20 +34,6 @@ pub struct AppView {
 }
 
 impl AppView {
-    /// Starts the component in `bytes`, loaded from `url`, and shows it.
-    pub fn load(bytes: Vec<u8>, url: String, cx: &mut Context<Self>) -> Self {
-        let (sender, updates) = unbounded();
-        let app = platform_host::start(bytes, url, move |update| {
-            let _ = sender.unbounded_send(update);
-        });
-        // The app runs for as long as this closure, and so the view, lives.
-        Self::new(
-            updates,
-            Box::new(move |node, event| app_send(&app, node, event)),
-            cx,
-        )
-    }
-
     /// Shows the app whose commits arrive on `updates`.
     pub fn new(
         mut updates: UnboundedReceiver<AppUpdate>,
@@ -227,10 +213,6 @@ impl AppView {
     }
 }
 
-fn app_send(app: &AppHandle, node: NodeId, event: Event) {
-    app.send_event(node, event);
-}
-
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // An app's page starts as black text on white, whatever the browser's own theme.
@@ -385,7 +367,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use futures::channel::mpsc::UnboundedSender;
+    use futures::channel::mpsc::{UnboundedSender, unbounded};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
     use platform_host::{EventKind, Mutation};
 

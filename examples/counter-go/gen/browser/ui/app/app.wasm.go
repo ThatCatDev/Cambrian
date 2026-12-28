@@ -25,3 +25,12 @@ func wasmexport_OnEvent(id0 uint32, event0 uint32, event1 *uint8, event2 uint32)
 	Exports.OnEvent(id, event)
 	return
 }
+
+//go:wasmexport on-response
+//export on-response
+func wasmexport_OnResponse(id0 uint32, response0 uint32, response1 uint32, response2 uint32, response3 uint32, response4 *uint8, response5 uint32) {
+	id := (uint32)((uint32)(id0))
+	response := lift_ResultResponseString((uint32)(response0), (uint32)(response1), (uint32)(response2), (uint32)(response3), (*uint8)(response4), (uint32)(response5))
+	Exports.OnResponse(id, response)
+	return
+}

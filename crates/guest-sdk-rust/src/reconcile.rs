@@ -1,22 +1,46 @@
 //! Turning descriptions into changes: keeps what is on screen, compares each
 //! new description with it, and emits only what differs.
 
+use std::any::Any;
+use std::collections::HashMap;
+
 use crate::element::{ClickHandler, Element, TextHandler};
 use crate::{Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
+use crate::{Request, Response};
 
 /// A view: state that can describe its interface.
 pub trait Render: Sized + 'static {
     /// Describes the interface for the view's current state.
     fn render(&mut self) -> Element<Self>;
+
+    /// Called once, before the interface is first described. The place to
+    /// make the requests the view needs to begin with.
+    fn start(&mut self, _cx: &mut Context) {}
 }
 
-/// Passed to event handlers.
+/// Passed to handlers.
 #[derive(Default)]
 pub struct Context {
     notified: bool,
+    /// Requests made by the handler, each with a `ResponseHandler<V>` for
+    /// the view type it was written for.
+    requests: Vec<(Request, Box<dyn Any>)>,
 }
 
+type ResponseHandler<V> = Box<dyn FnOnce(&mut V, Result<Response, String>, &mut Context)>;
+
 impl Context {
+    /// Asks the browser to make `request` and runs `then` on the view with
+    /// the answer. Only the origin the app was loaded from can be asked.
+    pub fn fetch<V: 'static>(
+        &mut self,
+        request: Request,
+        then: impl FnOnce(&mut V, Result<Response, String>, &mut Context) + 'static,
+    ) {
+        let then: ResponseHandler<V> = Box::new(then);
+        self.requests.push((request, Box::new(then)));
+    }
+
     /// Says the view changed, so its interface is described again once the
     /// handler returns.
     pub fn notify(&mut self) {
@@ -37,6 +61,7 @@ pub(crate) trait Sink {
     fn listen(&mut self, id: u32, kind: EventKind);
     fn unlisten(&mut self, id: u32, kind: EventKind);
     fn commit(&mut self);
+    fn fetch(&mut self, id: u32, request: &Request);
 }
 
 const ROOT: u32 = 0;
@@ -61,6 +86,9 @@ pub(crate) struct Runtime<V, S> {
     /// What is inside the root node: the view's element, once rendered.
     mounted: Vec<Mounted<V>>,
     ids: Ids<S>,
+    /// What to run when each request still out is answered.
+    awaiting: HashMap<u32, ResponseHandler<V>>,
+    next_request: u32,
 }
 
 /// Hands out node numbers and carries the sink the changes are written to.
@@ -229,6 +257,8 @@ impl<V: Render, S: Sink> Runtime<V, S> {
                 next: ROOT,
                 free: Vec::new(),
             },
+            awaiting: HashMap::new(),
+            next_request: 0,
         }
     }
 
@@ -237,6 +267,44 @@ impl<V: Render, S: Sink> Runtime<V, S> {
         let element = self.view.render();
         self.ids.reconcile(ROOT, &mut self.mounted, vec![element]);
         self.ids.sink.commit();
+    }
+
+    /// Lets the view begin its work, then describes it for the first time.
+    pub(crate) fn start(&mut self) {
+        let mut cx = Context::default();
+        self.view.start(&mut cx);
+        self.send_requests(&mut cx);
+        self.render();
+    }
+
+    /// Runs what was waiting for the answer to a request.
+    pub(crate) fn respond(&mut self, id: u32, response: Result<Response, String>) {
+        let Some(then) = self.awaiting.remove(&id) else {
+            return;
+        };
+        let mut cx = Context::default();
+        then(&mut self.view, response, &mut cx);
+        self.finish(cx);
+    }
+
+    fn finish(&mut self, mut cx: Context) {
+        self.send_requests(&mut cx);
+        if cx.notified {
+            self.render();
+        }
+    }
+
+    fn send_requests(&mut self, cx: &mut Context) {
+        for (request, then) in cx.requests.drain(..) {
+            // A handler written for another view type has nothing to run on.
+            let Ok(then) = then.downcast::<ResponseHandler<V>>() else {
+                continue;
+            };
+            let id = self.next_request;
+            self.next_request = self.next_request.wrapping_add(1);
+            self.awaiting.insert(id, *then);
+            self.ids.sink.fetch(id, &request);
+        }
     }
 
     /// Runs the handler for an event from the browser.
@@ -262,9 +330,7 @@ impl<V: Render, S: Sink> Runtime<V, S> {
                 cx.notified = true;
             }
         }
-        if cx.notified {
-            self.render();
-        }
+        self.finish(cx);
     }
 }
 
@@ -327,6 +393,80 @@ mod tests {
         fn commit(&mut self) {
             self.0.push("commit".into());
         }
+        fn fetch(&mut self, id: u32, request: &Request) {
+            self.0
+                .push(format!("fetch {id} {:?} {}", request.method, request.url));
+        }
+    }
+
+    struct Loader {
+        items: Option<Result<String, String>>,
+        reloads: u32,
+    }
+
+    impl Loader {
+        fn load(&mut self, cx: &mut Context) {
+            cx.fetch(Request::get("/items"), |this: &mut Self, response, cx| {
+                this.items =
+                    Some(response.map(|response| response.text().unwrap_or("").to_owned()));
+                cx.notify();
+            });
+        }
+    }
+
+    impl Render for Loader {
+        fn start(&mut self, cx: &mut Context) {
+            self.load(cx);
+        }
+
+        fn render(&mut self) -> Element<Self> {
+            let shown = match &self.items {
+                None => "Loading".to_owned(),
+                Some(Ok(items)) => items.clone(),
+                Some(Err(error)) => format!("Failed: {error}"),
+            };
+            div().child(text(shown)).on_click(|this: &mut Self, cx| {
+                this.reloads += 1;
+                this.load(cx);
+            })
+        }
+    }
+
+    #[test]
+    fn requests_are_sent_and_their_answers_reach_the_view() {
+        let mut runtime = Runtime::new(
+            Loader {
+                items: None,
+                reloads: 0,
+            },
+            Recorder(Vec::new()),
+        );
+        runtime.start();
+        let sent = changes(&mut runtime);
+        assert_eq!(sent[0], "fetch 0 Method::Get /items");
+        assert!(sent.contains(&"text 2 \"Loading\"".to_owned()), "{sent:?}");
+
+        let response = Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"apples".to_vec(),
+        };
+        runtime.respond(0, Ok(response));
+        assert_eq!(changes(&mut runtime), ["text 2 \"apples\"", "commit"]);
+
+        // An answer nobody is waiting for, or a second one, changes nothing.
+        runtime.respond(0, Err("late".into()));
+        runtime.respond(99, Err("unknown".into()));
+        assert_eq!(changes(&mut runtime), [] as [&str; 0]);
+
+        // A handler can ask again; a failure reaches the view as one.
+        runtime.dispatch(1, Event::Click);
+        assert_eq!(changes(&mut runtime), ["fetch 1 Method::Get /items"]);
+        runtime.respond(1, Err("refused".into()));
+        assert_eq!(
+            changes(&mut runtime),
+            ["text 2 \"Failed: refused\"", "commit"]
+        );
     }
 
     fn changes<V: Render>(runtime: &mut Runtime<V, Recorder>) -> Vec<String> {

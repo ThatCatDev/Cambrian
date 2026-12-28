@@ -1,5 +1,7 @@
 //! The browser shell: window, tab strip, toolbar and the page view.
 
+mod app_process;
+mod broker;
 mod engine;
 mod fetch;
 #[cfg(target_os = "macos")]
@@ -59,6 +61,28 @@ enum Travel {
     Back,
     Forward,
     Reload,
+}
+
+/// Runs each app in the app process for its origin.
+fn start_apps_in_processes() -> AppStarter {
+    let processes = std::cell::RefCell::new(app_process::AppProcesses::new(
+        broker::default_storage_directory(),
+    ));
+    Box::new(
+        move |bytes, url, cx| match processes.borrow_mut().start(&bytes, &url) {
+            Ok((app, updates)) => AppView::new(
+                updates,
+                Box::new(move |node, event| app.send_event(node, event)),
+                cx,
+            ),
+            Err(error) => {
+                let (sender, updates) = futures::channel::mpsc::unbounded();
+                let reason = format!("Could not start the app's process: {error}");
+                let _ = sender.unbounded_send(platform_host::AppUpdate::Stopped(reason));
+                AppView::new(updates, Box::new(|_, _| {}), cx)
+            }
+        },
+    )
 }
 
 /// The address bar's text while the user is editing it.
@@ -949,7 +973,7 @@ fn main() {
                 );
                 cx.new(|cx| {
                     let spawn_engine = Box::new(Engine::spawn_servo);
-                    let start_app = Box::new(AppView::load);
+                    let start_app = start_apps_in_processes();
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx)
                 })
             },

@@ -139,9 +139,15 @@ fn the_rust_counter_counts() {
     assert_eq!(counter.tree.len(), nodes_before);
 }
 
+fn hostile_bytes() -> Vec<u8> {
+    build("crates/platform-host/tests/guests/hostile", "hostile.wasm")
+}
+
 fn hostile(behaviour: &str) -> Running {
-    let bytes = build("crates/platform-host/tests/guests/hostile", "hostile.wasm");
-    let mut app = Running::start(bytes, &format!("http://localhost/hostile.wasm?{behaviour}"));
+    let mut app = Running::start(
+        hostile_bytes(),
+        &format!("http://localhost/hostile.wasm?{behaviour}"),
+    );
     app.commit();
     assert_eq!(app.texts(), ["started"]);
     app
@@ -276,4 +282,112 @@ fn the_go_counter_counts() {
         .send_event(counter.node_labelled("Reset to zero"), Event::Click);
     counter.commit();
     assert_eq!(counter.texts()[1], "0");
+}
+
+#[test]
+fn an_app_given_nothing_has_no_storage() {
+    let mut app = hostile("store=x");
+    app.commit();
+    assert_eq!(app.texts(), [r#"Err("this app has no storage")"#]);
+}
+
+/// A host that records what the app asks for and keeps a store in memory.
+struct Recording {
+    updates: std::sync::mpsc::Sender<AppUpdate>,
+    requests: std::sync::mpsc::Sender<(u32, platform_host::Request)>,
+    storage: std::sync::Mutex<platform_host::storage::Storage>,
+}
+
+impl platform_host::AppHost for Recording {
+    fn update(&self, update: AppUpdate) {
+        let _ = self.updates.send(update);
+    }
+
+    fn fetch(&self, id: u32, request: platform_host::Request) {
+        let _ = self.requests.send((id, request));
+    }
+
+    fn storage_get(&self, key: &str) -> Option<Vec<u8>> {
+        self.storage.lock().unwrap().get(key).map(<[u8]>::to_vec)
+    }
+
+    fn storage_set(&self, key: String, value: Vec<u8>) -> Result<(), String> {
+        self.storage.lock().unwrap().set(key, value)
+    }
+
+    fn storage_remove(&self, key: &str) {
+        self.storage.lock().unwrap().remove(key);
+    }
+}
+
+#[test]
+fn requests_go_to_the_host_and_answers_come_back() {
+    let (updates, received) = channel();
+    let (requests, asked) = channel();
+    let host = Recording {
+        updates,
+        requests,
+        storage: Default::default(),
+    };
+    let url = "http://localhost/hostile.wasm?fetch=/api/items";
+    let app = platform_host::start(hostile_bytes(), url.into(), host);
+    let mut running = Running {
+        app,
+        updates: received,
+        tree: Tree::new(),
+    };
+    running.commit();
+
+    // The app is handed nothing that could make the request itself: all it
+    // can do is ask.
+    let (id, request) = asked.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_eq!((id, request.url.as_str()), (7, "/api/items"));
+    assert_eq!(request.method, platform_host::Method::Get);
+
+    let response = platform_host::Response {
+        status: 200,
+        headers: Vec::new(),
+        body: b"hello".to_vec(),
+    };
+    running.app.send_response(id, Ok(response));
+    running.commit();
+    assert_eq!(running.texts(), ["7: 200 hello"]);
+
+    running.app.send_response(id, Err("no".into()));
+    running.commit();
+    assert_eq!(running.texts(), ["7: refused: no"]);
+}
+
+#[test]
+fn an_app_that_floods_the_host_with_requests_is_stopped() {
+    let mut app = hostile("fetch-flood");
+    assert!(app.stopped().contains("too many requests at once"));
+}
+
+#[test]
+fn storage_goes_through_the_host() {
+    let start = |query: &str, storage: platform_host::storage::Storage| {
+        let (updates, received) = channel();
+        let (requests, _) = channel();
+        let host = Recording {
+            updates,
+            requests,
+            storage: storage.into(),
+        };
+        let url = format!("http://localhost/hostile.wasm?{query}");
+        let app = platform_host::start(hostile_bytes(), url, host);
+        let mut running = Running {
+            app,
+            updates: received,
+            tree: Tree::new(),
+        };
+        running.commit();
+        running.commit();
+        running.texts()[0].to_owned()
+    };
+    let mut kept = platform_host::storage::Storage::default();
+    kept.set("kept".into(), b"before".to_vec()).unwrap();
+    assert_eq!(start("stored", kept.clone()), r#"Some("before")"#);
+    assert_eq!(start("forget", kept), "None");
+    assert_eq!(start("store=after", Default::default()), "Ok(())");
 }

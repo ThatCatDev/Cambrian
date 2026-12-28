@@ -1,0 +1,543 @@
+//! Starts and talks to app processes: one per origin, shared by every app
+//! from that origin and ended when the last of them closes.
+
+use std::collections::HashMap;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use platform_host::ipc::{
+    FromApp, InstanceId, ToApp, decode_request, decode_update, encode_response, read_message,
+    write_message,
+};
+use platform_host::{AppUpdate, Event, NodeId};
+
+use crate::broker::{self, OriginStorage, origin};
+
+/// The most requests the browser makes at once for one origin's apps.
+const MAX_REQUESTS_IN_FLIGHT: usize = 32;
+
+/// The app processes that are running, by the origin they serve.
+pub struct AppProcesses {
+    by_origin: HashMap<String, Weak<Process>>,
+    next_instance: InstanceId,
+    /// Where origins' stores are kept; `None` keeps them in memory only.
+    storage_directory: Option<PathBuf>,
+}
+
+/// One running app. Dropping it stops the app, and its process too if it was
+/// the last app there.
+pub struct RunningApp {
+    process: Arc<Process>,
+    instance: InstanceId,
+}
+
+struct Process {
+    child: Mutex<Child>,
+    link: Arc<Link>,
+}
+
+/// The browser's end of the connection to one app process.
+struct Link {
+    /// The origin the process serves, as the browser recorded it.
+    origin: String,
+    socket: Mutex<UnixStream>,
+    /// Where each app's updates go.
+    apps: Mutex<HashMap<InstanceId, UnboundedSender<AppUpdate>>>,
+    /// Cleared when the process is found to have gone.
+    alive: AtomicBool,
+    requests_in_flight: AtomicUsize,
+}
+
+impl AppProcesses {
+    pub fn new(storage_directory: Option<PathBuf>) -> Self {
+        Self {
+            by_origin: HashMap::new(),
+            next_instance: 0,
+            storage_directory,
+        }
+    }
+
+    /// Starts the component in `bytes`, loaded from `url`, in the process
+    /// for the URL's origin. Returns the app and the updates it sends.
+    pub fn start(
+        &mut self,
+        bytes: &[u8],
+        url: &str,
+    ) -> io::Result<(RunningApp, UnboundedReceiver<AppUpdate>)> {
+        self.by_origin
+            .retain(|_, process| process.strong_count() > 0);
+        let origin = origin(url);
+        let running = self.by_origin.get(&origin).and_then(Weak::upgrade);
+        let process = match running.filter(|process| process.link.alive.load(Ordering::Relaxed)) {
+            Some(process) => process,
+            None => {
+                let storage = OriginStorage::load(self.storage_directory.as_deref(), &origin);
+                let process = Arc::new(Process::spawn(origin.clone(), storage)?);
+                self.by_origin.insert(origin, Arc::downgrade(&process));
+                process
+            }
+        };
+
+        let instance = self.next_instance;
+        self.next_instance += 1;
+        let (sender, updates) = unbounded();
+        lock(&process.link.apps).insert(instance, sender);
+        let app = RunningApp { process, instance };
+        app.process.link.send(
+            &ToApp::Start {
+                instance,
+                url: url.to_owned(),
+            },
+            bytes,
+        )?;
+        Ok((app, updates))
+    }
+
+    /// How many app processes are running.
+    #[cfg(test)]
+    pub fn process_count(&self) -> usize {
+        self.by_origin
+            .values()
+            .filter(|process| process.strong_count() > 0)
+            .count()
+    }
+}
+
+impl RunningApp {
+    pub fn send_event(&self, node: NodeId, event: Event) {
+        let instance = self.instance;
+        let _ = self.process.link.send(
+            &ToApp::Event {
+                instance,
+                node,
+                event,
+            },
+            &[],
+        );
+    }
+
+    #[cfg(test)]
+    pub fn process_id(&self) -> u32 {
+        lock(&self.process.child).id()
+    }
+}
+
+impl Drop for RunningApp {
+    fn drop(&mut self) {
+        lock(&self.process.link.apps).remove(&self.instance);
+        let _ = self.process.link.send(
+            &ToApp::Close {
+                instance: self.instance,
+            },
+            &[],
+        );
+    }
+}
+
+impl Process {
+    fn spawn(origin: String, storage: OriginStorage) -> io::Result<Self> {
+        let (ours, theirs) = UnixStream::pair()?;
+        let child = Command::new(app_binary())
+            .stdin(Stdio::from(OwnedFd::from(theirs)))
+            .spawn()?;
+        let process = Self {
+            child: Mutex::new(child),
+            link: Arc::new(Link {
+                origin,
+                socket: Mutex::new(ours.try_clone()?),
+                apps: Mutex::default(),
+                alive: AtomicBool::new(true),
+                requests_in_flight: AtomicUsize::new(0),
+            }),
+        };
+        // The process cannot read files, so it is handed its origin's store.
+        process.link.send(&ToApp::Storage, &storage.encode())?;
+
+        let link = process.link.clone();
+        std::thread::Builder::new()
+            .name("app-process-reader".into())
+            .spawn(move || link.serve(ours, storage))?;
+        Ok(process)
+    }
+}
+
+impl Link {
+    fn send(&self, message: &ToApp, payload: &[u8]) -> io::Result<()> {
+        write_message(&mut *lock(&self.socket), message, payload)
+    }
+
+    /// Handles what the process sends until it goes. Everything read here
+    /// comes from a process that runs code from the web: it is decoded
+    /// strictly, and a process is taken at its word about nothing.
+    fn serve(self: Arc<Self>, mut reader: UnixStream, mut storage: OriginStorage) {
+        while let Ok((message, payload)) = read_message::<FromApp>(&mut reader) {
+            match message {
+                FromApp::Update { instance } => {
+                    let Some(update) = decode_update(&payload) else {
+                        break;
+                    };
+                    if let Some(app) = lock(&self.apps).get(&instance) {
+                        let _ = app.unbounded_send(update);
+                    }
+                }
+                FromApp::Fetch { instance, id } => {
+                    let Some(request) = decode_request(&payload) else {
+                        break;
+                    };
+                    self.clone().fetch(instance, id, request);
+                }
+                FromApp::StorageSet { key } => storage.set(key, payload),
+                FromApp::StorageRemove { key } => storage.remove(&key),
+            }
+        }
+        // The process has gone, or sent something that is not a message.
+        self.alive.store(false, Ordering::Relaxed);
+        let _ = lock(&self.socket).shutdown(std::net::Shutdown::Both);
+        for (_, app) in lock(&self.apps).drain() {
+            let _ = app.unbounded_send(AppUpdate::Stopped("The app's process exited.".into()));
+        }
+    }
+
+    /// Makes a request for one of the process's apps, off this thread, and
+    /// sends back the answer.
+    fn fetch(self: Arc<Self>, instance: InstanceId, id: u32, request: platform_host::Request) {
+        let answer = move |link: &Self, response: Result<platform_host::Response, String>| {
+            let _ = link.send(
+                &ToApp::Response { instance, id },
+                &encode_response(&response),
+            );
+        };
+        if !lock(&self.apps).contains_key(&instance) {
+            return;
+        }
+        if self.requests_in_flight.fetch_add(1, Ordering::Relaxed) >= MAX_REQUESTS_IN_FLIGHT {
+            self.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
+            return answer(&self, Err("too many requests at once".into()));
+        }
+        let link = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("app-fetch".into())
+            .spawn(move || {
+                let response = broker::fetch(&link.origin, request);
+                link.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
+                answer(&link, response);
+            });
+        if spawned.is_err() {
+            self.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
+            answer(&self, Err("the browser could not make the request".into()));
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Closing the socket ends the process; kill covers one that is stuck.
+        let _ = lock(&self.link.socket).shutdown(std::net::Shutdown::Both);
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Finds the app process's binary: an explicit override, then next to the
+/// shell's own executable, then the development build directory.
+fn app_binary() -> PathBuf {
+    const NAME: &str = "browser-app";
+    if let Some(path) = std::env::var_os("BROWSER_APP_BIN") {
+        return path.into();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        // Test executables live one directory below the binaries.
+        let beside = exe.with_file_name(NAME);
+        let above = exe
+            .parent()
+            .and_then(|deps| deps.parent())
+            .map(|bin| bin.join(NAME));
+        if let Some(found) = [Some(beside), above]
+            .into_iter()
+            .flatten()
+            .find(|path| path.exists())
+        {
+            return found;
+        }
+    }
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(profile)
+        .join(NAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::StreamExt as _;
+
+    use super::*;
+
+    fn next(updates: &mut UnboundedReceiver<AppUpdate>) -> AppUpdate {
+        futures::executor::block_on(updates.next()).expect("an update")
+    }
+
+    /// Whether the kernel is confining the process.
+    #[cfg(target_os = "macos")]
+    fn is_sandboxed(process_id: u32) -> bool {
+        unsafe extern "C" {
+            fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
+        }
+        // SAFETY: with no operation named, the call only reads whether the
+        // process has a sandbox.
+        unsafe { sandbox_check(process_id as i32, std::ptr::null(), 0) == 1 }
+    }
+
+    /// Builds an app crate (path relative to the repository) for WebAssembly.
+    fn build(directory: &str, artifact: &str) -> Vec<u8> {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(directory);
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .current_dir(&directory)
+            .status()
+            .expect("cargo should run");
+        assert!(status.success(), "building {} failed", directory.display());
+        std::fs::read(
+            directory
+                .join("target/wasm32-wasip2/release")
+                .join(artifact),
+        )
+        .unwrap()
+    }
+
+    /// The test app whose URL says what it should try.
+    fn hostile() -> Vec<u8> {
+        build("crates/platform-host/tests/guests/hostile", "hostile.wasm")
+    }
+
+    /// A web server that answers `/data` with `body`, `/leave` with a
+    /// redirect to `elsewhere`, and records the request lines it is sent.
+    fn serve(body: &'static str, elsewhere: String) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(read) if read > 0 => request.extend_from_slice(&buffer[..read]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let line = request.lines().next().unwrap_or("").to_owned();
+                let has_cookie = request.to_ascii_lowercase().contains("\r\ncookie:");
+                lock(&record).push(format!(
+                    "{line}{}",
+                    if has_cookie { " +cookie" } else { "" }
+                ));
+                let response = if line.starts_with("GET /data ") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nSet-Cookie: session=secret\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if line.starts_with("GET /leave ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (base, seen)
+    }
+
+    /// Runs the test app from `url` and returns the last text it shows:
+    /// what it shows once `settled` says so.
+    fn shown(processes: &mut AppProcesses, url: &str, settled: impl Fn(&str) -> bool) -> String {
+        let (_app, mut updates) = processes.start(&hostile(), url).unwrap();
+        let mut tree = platform_host::Tree::new();
+        loop {
+            match next(&mut updates) {
+                AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+                AppUpdate::Stopped(reason) => panic!("the app stopped: {reason}"),
+            }
+            let text = tree
+                .node(1)
+                .map(|node| node.text.clone())
+                .unwrap_or_default();
+            if settled(&text) {
+                return text;
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_can_ask_its_own_origin_and_no_other() {
+        let (foreign, foreign_saw) = serve("foreign secret", String::new());
+        let (own, own_saw) = serve("own data", format!("{foreign}/data"));
+        let mut processes = AppProcesses::new(None);
+        let answered = |text: &str| text.starts_with("7: ");
+        let run = |processes: &mut AppProcesses, target: &str| {
+            shown(
+                processes,
+                &format!("{own}/app.wasm?fetch={target}"),
+                answered,
+            )
+        };
+
+        assert_eq!(run(&mut processes, "/data"), "7: 200 own data");
+        assert_eq!(
+            run(&mut processes, &format!("{own}/data")),
+            "7: 200 own data"
+        );
+
+        // Another origin, however it is written: refused before any request.
+        let port = foreign.rsplit(':').next().unwrap();
+        for target in [
+            format!("{foreign}/data"),
+            format!("http://localhost:{port}/data"),
+            format!("//127.0.0.1:{port}/data"),
+            format!("http://127.0.0.1:{port}@127.0.0.1:{port}/data"),
+            "https://example.org/".to_owned(),
+            "file:///etc/passwd".to_owned(),
+        ] {
+            let text = run(&mut processes, &target);
+            assert!(text.starts_with("7: refused: "), "{target} gave {text}");
+            assert!(!text.contains("secret"), "{text}");
+        }
+
+        // A redirect that leaves the origin is handed back, not followed.
+        assert_eq!(run(&mut processes, "/leave"), "7: 302 ");
+        assert_eq!(
+            *lock(&foreign_saw),
+            [] as [&str; 0],
+            "the other origin was never contacted"
+        );
+        // The browser's requests for an app carry none of the user's cookies.
+        assert_eq!(
+            *lock(&own_saw),
+            [
+                "GET /data HTTP/1.1",
+                "GET /data HTTP/1.1",
+                "GET /leave HTTP/1.1"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_origins_store_outlives_its_process_and_is_closed_to_other_origins() {
+        let directory =
+            std::env::temp_dir().join(format!("browser-app-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let any = |text: &str| text != "started";
+        {
+            let mut processes = AppProcesses::new(Some(directory.clone()));
+            assert_eq!(
+                shown(
+                    &mut processes,
+                    "https://one.example/a.wasm?store=hello",
+                    any
+                ),
+                "Ok(())"
+            );
+            // Another app of the same origin, in the same process, sees it at once.
+            assert_eq!(
+                shown(&mut processes, "https://one.example/b.wasm?stored", any),
+                r#"Some("hello")"#
+            );
+            assert_eq!(processes.process_count(), 0);
+        }
+
+        // A new browser, a new process: the value was kept on disk by the
+        // browser, since the process itself cannot touch files.
+        let mut processes = AppProcesses::new(Some(directory.clone()));
+        assert_eq!(
+            shown(&mut processes, "https://one.example/a.wasm?stored", any),
+            r#"Some("hello")"#
+        );
+        assert_eq!(
+            shown(&mut processes, "https://two.example/a.wasm?stored", any),
+            "None"
+        );
+        assert_eq!(
+            shown(&mut processes, "http://one.example/a.wasm?stored", any),
+            "None"
+        );
+
+        assert_eq!(
+            shown(&mut processes, "https://one.example/a.wasm?forget", any),
+            "None"
+        );
+        let mut processes = AppProcesses::new(Some(directory.clone()));
+        assert_eq!(
+            shown(&mut processes, "https://one.example/a.wasm?stored", any),
+            "None"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn apps_share_a_process_by_origin_and_it_ends_with_the_last_of_them() {
+        let mut processes = AppProcesses::new(None);
+        // Not a component, which the process reports back: enough to show
+        // the process is there and answering.
+        let start = |processes: &mut AppProcesses, url: &str| {
+            let (app, mut updates) = processes.start(b"not a component", url).unwrap();
+            assert!(
+                matches!(next(&mut updates), AppUpdate::Stopped(reason) if reason.starts_with("This is not a valid app"))
+            );
+            app
+        };
+
+        let first = start(&mut processes, "https://one.example/a.wasm");
+        let same_origin = start(&mut processes, "https://one.example/b.wasm");
+        let other_origin = start(&mut processes, "https://two.example/a.wasm");
+        assert_eq!(first.process_id(), same_origin.process_id());
+        assert_ne!(first.process_id(), other_origin.process_id());
+        assert_eq!(processes.process_count(), 2);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_sandboxed(first.process_id()));
+            assert!(is_sandboxed(other_origin.process_id()));
+            assert!(!is_sandboxed(std::process::id()));
+        }
+
+        let process_id = first.process_id();
+        drop(first);
+        assert_eq!(processes.process_count(), 2);
+        drop(same_origin);
+        assert_eq!(processes.process_count(), 1);
+        // The process was waited for when its last app closed, so it is gone.
+        let gone = Command::new("/bin/kill")
+            .args(["-0", &process_id.to_string()])
+            .output()
+            .unwrap();
+        assert!(!gone.status.success());
+
+        // The origin gets a fresh process the next time it is needed.
+        let again = start(&mut processes, "https://one.example/a.wasm");
+        assert_ne!(again.process_id(), process_id);
+    }
+}

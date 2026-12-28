@@ -1,7 +1,7 @@
 //! A test app that misbehaves in the way its URL's query asks.
 
 use browser_ui::bindings::browser::ui::tree;
-use browser_ui::{Event, EventKind, NodeKind};
+use browser_ui::{Event, EventKind, NodeKind, Request, Response, storage};
 
 struct Hostile;
 
@@ -20,48 +20,88 @@ impl browser_ui::bindings::Guest for Hostile {
         tree::listen(1, EventKind::Click);
         tree::commit();
 
-        match url.split_once('?').map_or("", |(_, query)| query) {
+        let query = url.split_once('?').map_or("", |(_, query)| query);
+        // `fetch=<url>` shows the answer; `store=<text>` keeps a value and
+        // `stored` shows it.
+        if let Some(target) = query.strip_prefix("fetch=") {
+            browser_ui::bindings::browser::ui::http::fetch(7, &Request::get(target));
+            return;
+        }
+        if let Some(value) = query.strip_prefix("store=") {
+            let kept = storage::set("kept", value);
+            tree::set_text(1, &format!("{kept:?}"));
+            tree::commit();
+            return;
+        }
+        match query {
+            "stored" => {
+                tree::set_text(1, &format!("{:?}", storage::get_text("kept")));
+                tree::commit();
+            }
+            "forget" => {
+                storage::remove("kept");
+                tree::set_text(1, &format!("{:?}", storage::get_text("kept")));
+                tree::commit();
+            }
+            "fetch-flood" => {
+                for id in 0..1000 {
+                    browser_ui::bindings::browser::ui::http::fetch(id, &Request::get("/slow"));
+                }
+            }
             "spin" => loop {
                 std::hint::black_box(());
             },
             "read-file" => {
                 report(std::fs::read_to_string("/etc/passwd").is_ok());
-            },
+            }
             "list-directory" => {
                 report(std::fs::read_dir("/").is_ok());
-            },
+            }
             "write-file" => {
                 report(std::fs::write("/tmp/from-an-app", "x").is_ok());
-            },
+            }
             "read-environment" => {
                 report(std::env::vars().next().is_some());
-            },
+            }
             "read-clock" => {
                 let _ = std::hint::black_box(std::time::SystemTime::now());
-            },
+            }
             "connect" => {
                 let _ = std::hint::black_box(std::net::TcpStream::connect("127.0.0.1:80"));
-            },
+            }
             "use-all-memory" => {
                 let mut hoard = Vec::new();
                 loop {
                     hoard.push(vec![1u8; 1 << 20]);
                 }
-            },
+            }
             "unknown-node" => {
                 tree::set_text(42, "nobody");
                 tree::commit();
-            },
+            }
             "uncommitted" => {
                 tree::set_text(1, "never shown");
-            },
-            _ => {},
+            }
+            _ => {}
         }
     }
 
     fn on_event(_id: u32, _event: Event) {
         // A crash after start-up.
         panic!("clicked");
+    }
+
+    fn on_response(id: u32, response: Result<Response, String>) {
+        let shown = match response {
+            Ok(response) => format!(
+                "{id}: {} {}",
+                response.status,
+                response.text().unwrap_or("?")
+            ),
+            Err(error) => format!("{id}: refused: {error}"),
+        };
+        tree::set_text(1, &shown);
+        tree::commit();
     }
 }
 

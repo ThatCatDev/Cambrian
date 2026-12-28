@@ -247,7 +247,71 @@ fn bgra_pixels(format: PixelFormat, data: &[u8]) -> Option<Vec<u8>> {
     (!pixels.is_empty()).then_some(pixels)
 }
 
+/// Servo starts this program again, with these arguments, for each process
+/// that is to run a site's scripts and layout.
+fn content_process_token() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    (args.next()? == "--content-process")
+        .then(|| args.next())
+        .flatten()
+}
+
+/// Runs one of Servo's content processes: the scripts and layout of the pages
+/// of one site, apart from the engine process that has the network and the
+/// screen.
+fn run_content_process(token: String) -> Result<(), Box<dyn Error>> {
+    // Whatever the engine had open, such as GPU surfaces and its sockets, is
+    // none of this process's business. It reaches the engine by name.
+    sandbox::close_inherited_descriptors();
+    // This process inherited the engine's link to the shell as standard
+    // input. It has no business with it: swap it for nothing.
+    // SAFETY: nothing in this process has used descriptor 0 yet.
+    drop(unsafe { std::os::fd::OwnedFd::from_raw_fd(0) });
+    // Takes the lowest free descriptor, which is now 0.
+    let _nothing = std::fs::File::open("/dev/null");
+
+    // Killing the engine does not end this process, so it watches for that.
+    let engine = std::os::unix::process::parent_id();
+    let watch = move || {
+        while std::os::unix::process::parent_id() == engine {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        std::process::exit(0);
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("engine-watch".into())
+        .spawn(watch)
+    {
+        return Err(format!("could not watch the engine process: {error}").into());
+    }
+
+    // Confined before anything from a site is read. Pages are fetched and
+    // drawn by the engine process; this one only needs to reach it.
+    if std::env::var_os("BROWSER_NO_SANDBOX").is_none() {
+        let user_fonts = std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Library/Fonts"))
+            .filter(|fonts| fonts.is_dir());
+        let profile = sandbox::Profile::Page {
+            engine_service: token.clone(),
+            user_fonts,
+        };
+        match sandbox::enter(profile) {
+            Ok(()) => {}
+            Err(sandbox::Error::Unsupported) => {
+                eprintln!("browser-servo: no sandbox on this platform; pages are not confined");
+            }
+            Err(error) => return Err(error.to_string().into()),
+        }
+    }
+    servo::run_content_process(token);
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    if let Some(token) = content_process_token() {
+        return run_content_process(token);
+    }
+
     // SAFETY: The shell passes a connected Unix socket as file descriptor 0,
     // and nothing else in this process reads standard input.
     let shell = unsafe { UnixStream::from_raw_fd(0) };
@@ -288,7 +352,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .make_current()
         .map_err(|error| format!("could not make rendering context current: {error:?}"))?;
 
+    // Each site's scripts and layout run in a process of their own, so that
+    // one site's page cannot read another's memory or take the others down.
+    let servo_options = servo::Opts {
+        multiprocess: !options.single_process,
+        ..Default::default()
+    };
     let servo = ServoBuilder::default()
+        .opts(servo_options)
         .event_loop_waker(Box::new(Waker(events)))
         .build();
     servo.setup_logging();
@@ -420,15 +491,20 @@ struct Options {
     surface_service: Option<String>,
     /// Servo features that are off by default, to switch on by preference name.
     enabled_preferences: Vec<String>,
+    /// Run every site in the engine process, for debugging.
+    single_process: bool,
 }
 
 impl Options {
     fn from_args() -> Result<Self, Box<dyn Error>> {
-        const USAGE: &str =
-            "usage: browser-servo [--surface-service <name>] [--enable-pref <name>]...";
+        const USAGE: &str = "usage: browser-servo [--surface-service <name>] [--enable-pref <name>]... [--single-process]";
         let mut options = Self::default();
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
+            if flag == "--single-process" {
+                options.single_process = true;
+                continue;
+            }
             let value = args.next().ok_or(USAGE)?;
             match flag.as_str() {
                 "--surface-service" => options.surface_service = Some(value),

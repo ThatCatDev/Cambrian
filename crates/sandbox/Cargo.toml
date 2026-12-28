@@ -1,0 +1,10 @@
+[package]
+name = "sandbox"
+description = "Confines content processes with the operating system's sandbox."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+# No dependencies: this crate is compiled into both workspaces.
+[dependencies]

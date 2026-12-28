@@ -7,6 +7,7 @@ members = [
     "crates/platform-host",
     "crates/guest-sdk-rust",
     "crates/platform-render",
+    "crates/sandbox",
 ]
 # Servo lives in its own workspace (engines/servo) and runs as a separate
 # process: its pinned dependencies (ICU, freetype, unicode-properties) cannot
@@ -27,6 +28,7 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["fon
 engine-ipc = { path = "crates/engine-ipc" }
 platform-host = { path = "crates/platform-host" }
 platform-render = { path = "crates/platform-render" }
+sandbox = { path = "crates/sandbox" }
 ureq = "3"
 futures = "0.3"
 image = { version = "0.25", default-features = false }

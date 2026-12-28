@@ -21,6 +21,7 @@ url = "2.5"
 dpi = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 surface-share = { path = "../../crates/surface-share" }
+sandbox = { path = "../../crates/sandbox" }
 surfman = "0.14"
 gleam = "0.15"
 glow = "0.17"

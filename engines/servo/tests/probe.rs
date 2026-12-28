@@ -531,3 +531,121 @@ fn reports_a_link_that_leads_to_an_app() {
             && state.title.as_deref() == Some("Probe links to app")
     });
 }
+
+/// The processes `parent` has started.
+fn children_of(parent: u32) -> Vec<u32> {
+    let output = Command::new("/usr/bin/pgrep")
+        .args(["-P", &parent.to_string()])
+        .output()
+        .expect("pgrep should run");
+    let listed = String::from_utf8_lossy(&output.stdout);
+    listed
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+
+fn is_running(process: u32) -> bool {
+    let status = Command::new("/bin/kill")
+        .args(["-0", &process.to_string()])
+        .output();
+    status.is_ok_and(|output| output.status.success())
+}
+
+/// Whether the kernel is confining the process.
+#[cfg(target_os = "macos")]
+fn is_sandboxed(process: u32) -> bool {
+    unsafe extern "C" {
+        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
+    }
+    // SAFETY: with no operation named, the call only reads whether the
+    // process has a sandbox.
+    unsafe { sandbox_check(process as i32, std::ptr::null(), 0) == 1 }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(&[]);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/"),
+    });
+    engine.wait_until("the page to load", |state| {
+        state.top_left.is_some() && state.load_status == Some(LoadStatus::Complete)
+    });
+
+    // The page was loaded and painted, so its scripts and layout ran: in a
+    // process of their own, which the kernel confines.
+    let engine_process = engine.child.id();
+    let content = children_of(engine_process);
+    assert!(
+        !content.is_empty(),
+        "the page should have a process of its own"
+    );
+    for process in &content {
+        assert!(
+            is_sandboxed(*process),
+            "content process {process} is not confined"
+        );
+    }
+    // They keep nothing the engine had open: not its link to the shell (a
+    // socket), nor any file outside the system's own.
+    let open_files = |process: u32| {
+        let listed = Command::new("/usr/sbin/lsof")
+            .args(["-p", &process.to_string(), "-Ftn"])
+            .output()
+            .expect("lsof should run");
+        String::from_utf8_lossy(&listed.stdout).into_owned()
+    };
+    assert!(
+        open_files(engine_process).contains("tunix"),
+        "the check can see a socket"
+    );
+    for process in &content {
+        let open = open_files(*process);
+        assert!(
+            open.contains("browser-servo"),
+            "lsof should list the process:\n{open}"
+        );
+        assert!(
+            !open.contains("tunix"),
+            "content process {process} has a socket:\n{open}"
+        );
+        let home = std::env::var("HOME").unwrap();
+        let own_program = env!("CARGO_BIN_EXE_browser-servo");
+        let strays: Vec<&str> = open
+            .lines()
+            .filter_map(|line| line.strip_prefix('n'))
+            .filter(|name| name.starts_with(&home) || name.starts_with("/private/var/folders"))
+            .filter(|name| *name != own_program && *name != env!("CARGO_MANIFEST_DIR"))
+            .collect();
+        assert_eq!(
+            strays,
+            [] as [&str; 0],
+            "content process {process} has files open"
+        );
+    }
+
+    // The engine itself holds the network and the screen, and is not.
+    assert!(!is_sandboxed(engine_process));
+
+    // Killed outright, as the shell does when a tab closes, the engine takes
+    // its content processes with it.
+    engine.child.kill().unwrap();
+    engine.child.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while content.iter().any(|process| is_running(*process)) {
+        assert!(
+            Instant::now() < deadline,
+            "content processes outlived the engine"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
