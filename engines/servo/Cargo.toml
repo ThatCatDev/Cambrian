@@ -1,0 +1,22 @@
+# Separate workspace: Servo's exact dependency pins cannot coexist with GPUI's.
+[workspace]
+
+[package]
+name = "engine-servo"
+description = "Content process that renders the legacy web with Servo."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "browser-servo"
+path = "src/main.rs"
+
+[dependencies]
+servo = "=0.9.0"
+engine-ipc = { path = "../../crates/engine-ipc" }
+euclid = "0.22"
+url = "2.5"
+dpi = "0.1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/shell", "crates/engine-ipc"]
+# Servo lives in its own workspace (engines/servo) and runs as a separate
+# process: its pinned dependencies (ICU, freetype, unicode-properties) cannot
+# share a dependency graph with GPUI.
+exclude = ["engines/servo"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+# Both are pre-1.0 and break between releases: pin exactly, upgrade deliberately.
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+engine-ipc = { path = "crates/engine-ipc" }
+futures = "0.3"
+image = { version = "0.25", default-features = false }
+smallvec = "1"

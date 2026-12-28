@@ -1,0 +1,5 @@
+# Servo pins an exact Rust release; the whole workspace follows it.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-wasip2"]

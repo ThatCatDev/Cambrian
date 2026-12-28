@@ -1,0 +1,4 @@
+# GPUI compiles Metal shaders and Servo's build expects full Xcode. This points
+# build scripts at it without changing the system-wide `xcode-select` setting.
+[env]
+DEVELOPER_DIR = { value = "/Applications/Xcode.app/Contents/Developer", force = false }

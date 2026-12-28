@@ -1,0 +1,14 @@
+[package]
+name = "engine-ipc"
+description = "Wire protocol between the browser shell and content-engine processes."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+# Deliberately tiny: this crate is compiled into two separate workspaces (the
+# GPUI shell and the Servo engine) whose dependency graphs must not constrain
+# each other.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
