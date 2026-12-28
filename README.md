@@ -3,7 +3,7 @@
 A web browser with two content engines behind one address bar:
 
 - **Legacy web**: HTML, CSS and JS rendered by [Servo](https://servo.org), running in its own process.
-- **New platform** (not built yet): pages are WebAssembly components that drive a browser-owned UI tree over a typed API, rendered with [GPUI](https://gpui.rs).
+- **New platform**: pages are WebAssembly components that drive a browser-owned UI tree over a typed API, rendered with [GPUI](https://gpui.rs). A page that needs no code is a document: the same tree, written down as data.
 
 The shell (window, toolbar, tabs) is a GPUI app.
 
@@ -21,6 +21,8 @@ The shell (window, toolbar, tabs) is a GPUI app.
 | `crates/platform-render` | Draws an app's UI tree with GPUI and sends its events back. |
 | `crates/guest-sdk-rust` | `browser-ui`: write apps in Rust in the style of GPUI. |
 | `examples/counter-rs`, `examples/counter-go` | The same counter app in Rust (with the SDK) and Go (raw interface). |
+| `examples/sketch-rs` | A drawing pad: an app that draws in a surface. |
+| `examples/docs` | Documents: pages with no code. |
 
 ### Pages
 
@@ -32,7 +34,7 @@ On macOS the engine renders on the GPU into surfaces it hands to the shell as Ma
 
 A URL whose response is `application/wasm` is an app: a WebAssembly component built against `wit/ui.wit`. Which engine a URL gets is decided by that content type, not by its scheme or file name. For an address typed or opened in a new tab, the shell asks the server (a `HEAD` request) before choosing. For a link followed inside a page, Servo reports that it landed on an app and the shell takes over, after checking with the server itself.
 
-An app does not draw. It describes a tree of nodes (boxes, text, scroll areas, text inputs) with typed styles and accessibility information, and commits changes in batches. The browser owns the tree: layout, drawing, hover and pressed styles, text editing and the accessibility tree all happen in the browser without calling the app. The interface is write-only; the app hears back only through the events it asked for.
+An app describes a tree of nodes (boxes, text, scroll areas, text inputs, surfaces) with typed styles and accessibility information, and commits changes in batches. The browser owns the tree: layout, drawing, hover and pressed styles, text editing and the accessibility tree all happen in the browser without calling the app. The interface is write-only; the app hears back only through the events it asked for.
 
 Apps are confined by what they are given rather than by rules about what they may do. The UI interface, random numbers, elapsed time and two capabilities tied to the app's origin are all there is: no files, sockets, environment or time of day. Each app also has a memory limit (256 MiB) and a limit on how long one call into it may run.
 
@@ -48,6 +50,43 @@ cx.fetch(Request::get("/api/items"), |this: &mut Self, response, cx| {
 });
 storage::set("count", count.to_string())?;
 ```
+
+**Surfaces.** An app that needs to draw for itself (a chart, a game board, a drawing pad) uses a `surface` node. It is laid out like any other node, and the app gives it a list of rectangles, filled and stroked paths, and lines of text, which the browser draws and clips to the surface. The app still never touches pixels or the GPU. The browser tells the app the surface's size, since nothing can be read back, and what the pointer does in it.
+
+```rust
+surface(Drawing::new()
+        .rect(pt(0.0, 0.0), size.width, size.height, rgb(0xffffff))
+        .stroke(Path::through(points), 4.0, rgb(0x1f2328))
+        .text(pt(24.0, 24.0), "Press and drag to draw", 20.0, rgb(0x8b949e)))
+    .label("Drawing pad")
+    .on_resize(|this: &mut Self, size, cx| { this.size = Some(size); cx.notify(); })
+    .on_pointer(Self::on_pointer)
+```
+
+**Links.** Any node can be a link (`set-link`, or `.link("/next")` in the SDK). The browser follows it without calling the app, relative to the URL the app was loaded from, and only to `http` and `https`. What is at the other end decides which engine shows it.
+
+### Documents
+
+A response of type `application/vnd.browser.document+json` is a document: the tree an app would build, written as JSON. The browser reads it once and shows it. Nothing in it runs, so it can have no text fields or surfaces; it has boxes, text, styles, hover and pressed styles, roles and labels, and links. It is read in the origin's sandboxed app process, not in the browser.
+
+```json
+{
+  "document": 1,
+  "body": {
+    "kind": "column",
+    "style": { "gap": 12, "padding": 24, "max-width": 640 },
+    "children": [
+      { "kind": "text", "text": "A heading", "role": "heading",
+        "style": { "text-size": 28, "text-weight": 700 } },
+      "A paragraph is just a string.",
+      { "kind": "text", "text": "A link", "link": "/elsewhere",
+        "style": { "text-color": "#2f6fb5" } }
+    ]
+  }
+}
+```
+
+The format is described at the top of `crates/platform-host/src/document.rs`. A name it does not know is an error rather than ignored.
 
 The Rust SDK mirrors GPUI's way of writing interfaces. A view re-describes its interface after a change, and the SDK sends only the differences:
 
@@ -106,9 +145,11 @@ To try the example apps (the Go one needs [TinyGo](https://tinygo.org) and `wasm
 
 ```sh
 examples/build.sh
-python3 -m http.server --directory examples/dist 8000 &
-cargo run -p shell -- localhost:8000/counter-rs.wasm
+examples/serve.py &                 # serves examples/dist on localhost:8000 with the right media types
+cargo run -p shell -- localhost:8000/index.doc.json
 ```
+
+That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`) and a web page.
 
 Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward.
 
@@ -141,7 +182,11 @@ The sandbox tests run a probe program under each profile and check what it could
 
 App platform:
 
-- An app cannot set its tab's title; the tab shows the app's file name. Images, lists that only build what is visible, and app-drawn surfaces are not there yet.
+- An app or document cannot set its tab's title; the tab shows its file name. Images and lists that only build what is visible are not there yet.
+- A surface's drawing is replaced whole each time it changes, and is drawn again from its commands every frame it is on screen. There are no images, gradients, dashes, transforms or clipping shapes in a drawing, and text in it is one line at a time, unmeasured: an app cannot ask how wide a line will be. Surfaces hear the main pointer button only: no wheel, keys, touch or hover leaving. Raw GPU surfaces, the second stage, are not built.
+- Documents are JSON, which is tedious to write by hand; there is no friendlier source format or converter yet. They have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own.
+- A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
+- No find-in-page, zoom or text selection in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
 - Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
 - An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
 - An app that asks for a file or the environment finds nothing rather than failing to load, because language runtimes (Go's in particular) ask as they start. Sockets and the time of day stop the app.

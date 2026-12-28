@@ -22,7 +22,8 @@ type Node uint32
 //		box,
 //		text,
 //		scroll,
-//		text-input
+//		text-input,
+//		surface
 //	}
 type NodeKind uint8
 
@@ -39,13 +40,19 @@ const (
 	// A single-line text field. The browser does the editing and
 	// reports the new text in a `text-changed` event.
 	NodeKindTextInput
+
+	// An area the app draws in, with `set-drawing`. It has no children.
+	// Give it a label with `set-semantics`: what is drawn in it is
+	// invisible to assistive technology.
+	NodeKindSurface
 )
 
-var _NodeKindStrings = [4]string{
+var _NodeKindStrings = [5]string{
 	"box",
 	"text",
 	"scroll",
 	"text-input",
+	"surface",
 }
 
 // String implements [fmt.Stringer], returning the enum case name of e.
@@ -65,6 +72,33 @@ func (e *NodeKind) UnmarshalText(text []byte) error {
 }
 
 var _NodeKindUnmarshalCase = cm.CaseUnmarshaler[NodeKind](_NodeKindStrings[:])
+
+// Point represents the record "browser:ui/types@0.1.0#point".
+//
+// A position inside a surface, in device-independent pixels from its
+// top left corner.
+//
+//	record point {
+//		x: f32,
+//		y: f32,
+//	}
+type Point struct {
+	_ cm.HostLayout `json:"-"`
+	X float32       `json:"x"`
+	Y float32       `json:"y"`
+}
+
+// Size represents the record "browser:ui/types@0.1.0#size".
+//
+//	record size {
+//		width: f32,
+//		height: f32,
+//	}
+type Size struct {
+	_      cm.HostLayout `json:"-"`
+	Width  float32       `json:"width"`
+	Height float32       `json:"height"`
+}
 
 // Length represents the variant "browser:ui/types@0.1.0#length".
 //
@@ -153,6 +187,229 @@ type Edges struct {
 	Right  float32       `json:"right"`
 	Bottom float32       `json:"bottom"`
 	Left   float32       `json:"left"`
+}
+
+// PathSegment represents the variant "browser:ui/types@0.1.0#path-segment".
+//
+//	variant path-segment {
+//		move-to(point),
+//		line-to(point),
+//		quad-to(tuple<point, point>),
+//		cubic-to(tuple<point, point, point>),
+//		close,
+//	}
+type PathSegment cm.Variant[uint8, TuplePointPointPointShape, [3]Point]
+
+// PathSegmentMoveTo returns a [PathSegment] of case "move-to".
+//
+// Starts a new outline at this point.
+func PathSegmentMoveTo(data Point) PathSegment {
+	return cm.New[PathSegment](0, data)
+}
+
+// MoveTo returns a non-nil *[Point] if [PathSegment] represents the variant case "move-to".
+func (self *PathSegment) MoveTo() *Point {
+	return cm.Case[Point](self, 0)
+}
+
+// PathSegmentLineTo returns a [PathSegment] of case "line-to".
+func PathSegmentLineTo(data Point) PathSegment {
+	return cm.New[PathSegment](1, data)
+}
+
+// LineTo returns a non-nil *[Point] if [PathSegment] represents the variant case "line-to".
+func (self *PathSegment) LineTo() *Point {
+	return cm.Case[Point](self, 1)
+}
+
+// PathSegmentQuadTo returns a [PathSegment] of case "quad-to".
+//
+// A quadratic curve: the control point, then the end point.
+func PathSegmentQuadTo(data [2]Point) PathSegment {
+	return cm.New[PathSegment](2, data)
+}
+
+// QuadTo returns a non-nil *[[2]Point] if [PathSegment] represents the variant case "quad-to".
+func (self *PathSegment) QuadTo() *[2]Point {
+	return cm.Case[[2]Point](self, 2)
+}
+
+// PathSegmentCubicTo returns a [PathSegment] of case "cubic-to".
+//
+// A cubic curve: two control points, then the end point.
+func PathSegmentCubicTo(data [3]Point) PathSegment {
+	return cm.New[PathSegment](3, data)
+}
+
+// CubicTo returns a non-nil *[[3]Point] if [PathSegment] represents the variant case "cubic-to".
+func (self *PathSegment) CubicTo() *[3]Point {
+	return cm.Case[[3]Point](self, 3)
+}
+
+// PathSegmentClose returns a [PathSegment] of case "close".
+//
+// Joins the outline back to where it started.
+func PathSegmentClose() PathSegment {
+	var data struct{}
+	return cm.New[PathSegment](4, data)
+}
+
+// Close returns true if [PathSegment] represents the variant case "close".
+func (self *PathSegment) Close() bool {
+	return self.Tag() == 4
+}
+
+var _PathSegmentStrings = [5]string{
+	"move-to",
+	"line-to",
+	"quad-to",
+	"cubic-to",
+	"close",
+}
+
+// String implements [fmt.Stringer], returning the variant case name of v.
+func (v PathSegment) String() string {
+	return _PathSegmentStrings[v.Tag()]
+}
+
+// Rectangle represents the record "browser:ui/types@0.1.0#rectangle".
+//
+//	record rectangle {
+//		origin: point,
+//		size: size,
+//		corner-radius: f32,
+//		fill: option<color>,
+//		border: option<tuple<f32, color>>,
+//	}
+type Rectangle struct {
+	_            cm.HostLayout `json:"-"`
+	Origin       Point         `json:"origin"`
+	Size         Size          `json:"size"`
+	CornerRadius float32       `json:"corner-radius"`
+
+	// What it is filled with, if anything.
+	Fill cm.Option[Color] `json:"fill"`
+
+	// An outline drawn just inside its edge, if any: width and colour.
+	Border cm.Option[cm.Tuple[float32, Color]] `json:"border"`
+}
+
+// FilledPath represents the record "browser:ui/types@0.1.0#filled-path".
+//
+//	record filled-path {
+//		segments: list<path-segment>,
+//		color: color,
+//	}
+type FilledPath struct {
+	_        cm.HostLayout        `json:"-"`
+	Segments cm.List[PathSegment] `json:"segments"`
+	Color    Color                `json:"color"`
+}
+
+// StrokedPath represents the record "browser:ui/types@0.1.0#stroked-path".
+//
+//	record stroked-path {
+//		segments: list<path-segment>,
+//		width: f32,
+//		color: color,
+//	}
+type StrokedPath struct {
+	_        cm.HostLayout        `json:"-"`
+	Segments cm.List[PathSegment] `json:"segments"`
+
+	// The line's width in pixels.
+	Width float32 `json:"width"`
+	Color Color   `json:"color"`
+}
+
+// TextLine represents the record "browser:ui/types@0.1.0#text-line".
+//
+// One line of text. The browser chooses the glyphs and draws them.
+//
+//	record text-line {
+//		origin: point,
+//		text: string,
+//		size: f32,
+//		weight: u16,
+//		color: color,
+//	}
+type TextLine struct {
+	_ cm.HostLayout `json:"-"`
+	// The top left corner of the line.
+	Origin Point  `json:"origin"`
+	Text   string `json:"text"`
+
+	// Text size in pixels.
+	Size float32 `json:"size"`
+
+	// 100 to 900; 400 is regular and 700 is bold.
+	Weight uint16 `json:"weight"`
+	Color  Color  `json:"color"`
+}
+
+// DrawCommand represents the variant "browser:ui/types@0.1.0#draw-command".
+//
+// One thing drawn in a surface. Commands are drawn in order, later ones
+// over earlier ones, and nothing is drawn outside the surface.
+//
+//	variant draw-command {
+//		rectangle(rectangle),
+//		fill-path(filled-path),
+//		stroke-path(stroked-path),
+//		text(text-line),
+//	}
+type DrawCommand cm.Variant[uint8, RectangleShape, Rectangle]
+
+// DrawCommandRectangle returns a [DrawCommand] of case "rectangle".
+func DrawCommandRectangle(data Rectangle) DrawCommand {
+	return cm.New[DrawCommand](0, data)
+}
+
+// Rectangle returns a non-nil *[Rectangle] if [DrawCommand] represents the variant case "rectangle".
+func (self *DrawCommand) Rectangle() *Rectangle {
+	return cm.Case[Rectangle](self, 0)
+}
+
+// DrawCommandFillPath returns a [DrawCommand] of case "fill-path".
+func DrawCommandFillPath(data FilledPath) DrawCommand {
+	return cm.New[DrawCommand](1, data)
+}
+
+// FillPath returns a non-nil *[FilledPath] if [DrawCommand] represents the variant case "fill-path".
+func (self *DrawCommand) FillPath() *FilledPath {
+	return cm.Case[FilledPath](self, 1)
+}
+
+// DrawCommandStrokePath returns a [DrawCommand] of case "stroke-path".
+func DrawCommandStrokePath(data StrokedPath) DrawCommand {
+	return cm.New[DrawCommand](2, data)
+}
+
+// StrokePath returns a non-nil *[StrokedPath] if [DrawCommand] represents the variant case "stroke-path".
+func (self *DrawCommand) StrokePath() *StrokedPath {
+	return cm.Case[StrokedPath](self, 2)
+}
+
+// DrawCommandText returns a [DrawCommand] of case "text".
+func DrawCommandText(data TextLine) DrawCommand {
+	return cm.New[DrawCommand](3, data)
+}
+
+// Text returns a non-nil *[TextLine] if [DrawCommand] represents the variant case "text".
+func (self *DrawCommand) Text() *TextLine {
+	return cm.Case[TextLine](self, 3)
+}
+
+var _DrawCommandStrings = [4]string{
+	"rectangle",
+	"fill-path",
+	"stroke-path",
+	"text",
+}
+
+// String implements [fmt.Stringer], returning the variant case name of v.
+func (v DrawCommand) String() string {
+	return _DrawCommandStrings[v.Tag()]
 }
 
 // Direction represents the enum "browser:ui/types@0.1.0#direction".
@@ -730,7 +987,8 @@ var _InteractionStateUnmarshalCase = cm.CaseUnmarshaler[InteractionState](_Inter
 //		link,
 //		%list,
 //		list-item,
-//		group
+//		group,
+//		image
 //	}
 type Role uint8
 
@@ -743,9 +1001,10 @@ const (
 	RoleList
 	RoleListItem
 	RoleGroup
+	RoleImage
 )
 
-var _RoleStrings = [8]string{
+var _RoleStrings = [9]string{
 	"none",
 	"button",
 	"heading",
@@ -754,6 +1013,7 @@ var _RoleStrings = [8]string{
 	"list",
 	"list-item",
 	"group",
+	"image",
 }
 
 // String implements [fmt.Stringer], returning the enum case name of e.
@@ -794,18 +1054,29 @@ type Semantics struct {
 //
 //	enum event-kind {
 //		click,
-//		text-changed
+//		text-changed,
+//		resized,
+//		pointer
 //	}
 type EventKind uint8
 
 const (
 	EventKindClick EventKind = iota
 	EventKindTextChanged
+
+	// `resized` events. Only surfaces report their size so far.
+	EventKindResized
+
+	// `pointer-down`, `pointer-moved` and `pointer-up` events. Only
+	// surfaces report them so far.
+	EventKindPointer
 )
 
-var _EventKindStrings = [2]string{
+var _EventKindStrings = [4]string{
 	"click",
 	"text-changed",
+	"resized",
+	"pointer",
 }
 
 // String implements [fmt.Stringer], returning the enum case name of e.
@@ -831,6 +1102,10 @@ var _EventKindUnmarshalCase = cm.CaseUnmarshaler[EventKind](_EventKindStrings[:]
 //	variant event {
 //		click,
 //		text-changed(string),
+//		resized(size),
+//		pointer-down(point),
+//		pointer-moved(point),
+//		pointer-up(point),
 //	}
 type Event cm.Variant[uint8, string, string]
 
@@ -857,9 +1132,63 @@ func (self *Event) TextChanged() *string {
 	return cm.Case[string](self, 1)
 }
 
-var _EventStrings = [2]string{
+// EventResized returns a [Event] of case "resized".
+//
+// The node was laid out at this size: sent once after the app
+// starts listening, and again whenever the size changes. This is
+// how an app learns how much room a surface has to draw in.
+func EventResized(data Size) Event {
+	return cm.New[Event](2, data)
+}
+
+// Resized returns a non-nil *[Size] if [Event] represents the variant case "resized".
+func (self *Event) Resized() *Size {
+	return cm.Case[Size](self, 2)
+}
+
+// EventPointerDown returns a [Event] of case "pointer-down".
+//
+// The main button was pressed with the pointer here.
+func EventPointerDown(data Point) Event {
+	return cm.New[Event](3, data)
+}
+
+// PointerDown returns a non-nil *[Point] if [Event] represents the variant case "pointer-down".
+func (self *Event) PointerDown() *Point {
+	return cm.Case[Point](self, 3)
+}
+
+// EventPointerMoved returns a [Event] of case "pointer-moved".
+//
+// The pointer moved to here, pressed or not.
+func EventPointerMoved(data Point) Event {
+	return cm.New[Event](4, data)
+}
+
+// PointerMoved returns a non-nil *[Point] if [Event] represents the variant case "pointer-moved".
+func (self *Event) PointerMoved() *Point {
+	return cm.Case[Point](self, 4)
+}
+
+// EventPointerUp returns a [Event] of case "pointer-up".
+//
+// The main button was released with the pointer here.
+func EventPointerUp(data Point) Event {
+	return cm.New[Event](5, data)
+}
+
+// PointerUp returns a non-nil *[Point] if [Event] represents the variant case "pointer-up".
+func (self *Event) PointerUp() *Point {
+	return cm.Case[Point](self, 5)
+}
+
+var _EventStrings = [6]string{
 	"click",
 	"text-changed",
+	"resized",
+	"pointer-down",
+	"pointer-moved",
+	"pointer-up",
 }
 
 // String implements [fmt.Stringer], returning the variant case name of v.

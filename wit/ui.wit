@@ -16,6 +16,10 @@
 ///   applied by the browser without calling the app.
 /// - Every node can say what it is and what it is called, for assistive
 ///   technology.
+/// - An app that needs to draw for itself (a chart, a game board, a drawing
+///   pad) uses a `surface` node: it takes part in layout like any other
+///   node, and the app gives it a list of shapes and text that the browser
+///   draws. The app still never touches pixels or the GPU.
 ///
 /// Limits: an app may have 100,000 nodes; nodes nested more than 48 deep are
 /// not drawn; a call into the app that runs for more than a few seconds stops
@@ -48,6 +52,22 @@ interface types {
         /// A single-line text field. The browser does the editing and
         /// reports the new text in a `text-changed` event.
         text-input,
+        /// An area the app draws in, with `set-drawing`. It has no children.
+        /// Give it a label with `set-semantics`: what is drawn in it is
+        /// invisible to assistive technology.
+        surface,
+    }
+
+    /// A position inside a surface, in device-independent pixels from its
+    /// top left corner.
+    record point {
+        x: f32,
+        y: f32,
+    }
+
+    record size {
+        width: f32,
+        height: f32,
     }
 
     variant length {
@@ -71,6 +91,61 @@ interface types {
         right: f32,
         bottom: f32,
         left: f32,
+    }
+
+    variant path-segment {
+        /// Starts a new outline at this point.
+        move-to(point),
+        line-to(point),
+        /// A quadratic curve: the control point, then the end point.
+        quad-to(tuple<point, point>),
+        /// A cubic curve: two control points, then the end point.
+        cubic-to(tuple<point, point, point>),
+        /// Joins the outline back to where it started.
+        close,
+    }
+
+    record rectangle {
+        origin: point,
+        size: size,
+        corner-radius: f32,
+        /// What it is filled with, if anything.
+        fill: option<color>,
+        /// An outline drawn just inside its edge, if any: width and colour.
+        border: option<tuple<f32, color>>,
+    }
+
+    record filled-path {
+        segments: list<path-segment>,
+        color: color,
+    }
+
+    record stroked-path {
+        segments: list<path-segment>,
+        /// The line's width in pixels.
+        width: f32,
+        color: color,
+    }
+
+    /// One line of text. The browser chooses the glyphs and draws them.
+    record text-line {
+        /// The top left corner of the line.
+        origin: point,
+        text: string,
+        /// Text size in pixels.
+        size: f32,
+        /// 100 to 900; 400 is regular and 700 is bold.
+        weight: u16,
+        color: color,
+    }
+
+    /// One thing drawn in a surface. Commands are drawn in order, later ones
+    /// over earlier ones, and nothing is drawn outside the surface.
+    variant draw-command {
+        rectangle(rectangle),
+        fill-path(filled-path),
+        stroke-path(stroked-path),
+        text(text-line),
     }
 
     enum direction { row, column }
@@ -128,6 +203,7 @@ interface types {
         %list,
         list-item,
         group,
+        image,
     }
 
     /// What a node is, for assistive technology.
@@ -137,19 +213,37 @@ interface types {
         label: option<string>,
     }
 
-    enum event-kind { click, text-changed }
+    enum event-kind {
+        click,
+        text-changed,
+        /// `resized` events. Only surfaces report their size so far.
+        resized,
+        /// `pointer-down`, `pointer-moved` and `pointer-up` events. Only
+        /// surfaces report them so far.
+        pointer,
+    }
 
     variant event {
         click,
         /// The user edited a text input; this is its whole new text.
         text-changed(string),
+        /// The node was laid out at this size: sent once after the app
+        /// starts listening, and again whenever the size changes. This is
+        /// how an app learns how much room a surface has to draw in.
+        resized(size),
+        /// The main button was pressed with the pointer here.
+        pointer-down(point),
+        /// The pointer moved to here, pressed or not.
+        pointer-moved(point),
+        /// The main button was released with the pointer here.
+        pointer-up(point),
     }
 }
 
 /// Calls that change the tree. A call that names a node that does not exist,
 /// reuses a number, or would make a node its own ancestor stops the app.
 interface tree {
-    use types.{node, node-kind, style-prop, interaction-state, semantics, event-kind};
+    use types.{node, node-kind, style-prop, interaction-state, semantics, event-kind, draw-command};
 
     /// Creates a node that is not in the tree until it is given a parent.
     create-node: func(id: node, kind: node-kind);
@@ -160,6 +254,14 @@ interface tree {
     /// Replaces the properties layered over the node's style while it is in a state.
     set-state-style: func(id: node, state: interaction-state, style: list<style-prop>);
     set-semantics: func(id: node, semantics: semantics);
+    /// Makes the node a link, or an ordinary node again. A click on a link
+    /// takes the tab to the URL without calling the app, so a link works
+    /// like any other the browser knows about. The URL may be relative to
+    /// the one the app was loaded from; only `http` and `https` are followed.
+    set-link: func(id: node, url: option<string>);
+    /// Replaces everything drawn in a surface. At most 50,000 commands and
+    /// 500,000 path segments.
+    set-drawing: func(id: node, commands: list<draw-command>);
     /// Makes `child` the last child of `parent`, moving it if it is elsewhere.
     append-child: func(parent: node, child: node);
     /// Puts `child` in `parent` just before `before`, moving it if it is elsewhere.

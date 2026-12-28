@@ -79,6 +79,10 @@ impl browser_ui::bindings::Guest for Hostile {
                 tree::set_text(42, "nobody");
                 tree::commit();
             }
+            "draw-on-text" => {
+                tree::set_drawing(1, &[]);
+                tree::commit();
+            }
             "uncommitted" => {
                 tree::set_text(1, "never shown");
             }

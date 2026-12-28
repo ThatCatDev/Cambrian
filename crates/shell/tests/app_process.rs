@@ -69,6 +69,7 @@ impl AppProcess {
             ToApp::Start {
                 instance,
                 url: url.into(),
+                program: platform_host::ipc::Program::App,
             },
             bytes,
         );
@@ -244,6 +245,56 @@ fn an_app_that_misbehaves_stops_without_taking_the_process_down() {
     let mut tree = Tree::new();
     tree.apply(process.commit(2)).unwrap();
     assert_eq!(texts(&tree)[1], "0");
+}
+
+#[test]
+fn a_document_is_read_in_the_app_process_and_nothing_in_it_runs() {
+    use platform_host::ipc::Program;
+
+    let mut process = AppProcess::spawn();
+    let show = |process: &mut AppProcess, instance, document: &str| {
+        let start = ToApp::Start {
+            instance,
+            url: "http://localhost/page.json".into(),
+            program: Program::Document,
+        };
+        process.send(start, document.as_bytes());
+    };
+
+    show(
+        &mut process,
+        1,
+        r#"{"document": 1, "body": {"kind": "column", "children": [
+            "Hello", {"kind": "text", "text": "Next", "link": "next.json"}]}}"#,
+    );
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts(&tree), ["Hello", "Next"]);
+
+    // A component served as a document is not run, and a bad document is
+    // said to be one; neither stops the process showing the next.
+    show(&mut process, 2, &String::from_utf8_lossy(&counter()));
+    show(
+        &mut process,
+        3,
+        r#"{"document": 1, "body": {"kind": "script"}}"#,
+    );
+    for instance in [2, 3] {
+        match process.next_update() {
+            (from, AppUpdate::Stopped(reason)) if from == instance => {
+                assert!(
+                    reason.starts_with("This document cannot be shown"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+    // Nothing else came of them: the next thing said is the next document.
+    show(&mut process, 4, r#"{"document": 1, "body": "Still here"}"#);
+    let mut tree = Tree::new();
+    tree.apply(process.commit(4)).unwrap();
+    assert_eq!(texts(&tree), ["Still here"]);
 }
 
 #[test]

@@ -2,14 +2,17 @@
 
 use std::rc::Rc;
 
+use crate::draw::{Drawing, Pointer};
 use crate::reconcile::Context;
 use crate::{
-    Align, Color, Cursor, Direction, Edges, Justify, Length, NodeKind, Role, Semantics, StyleProp,
-    TextAlign,
+    Align, Color, Cursor, Direction, DrawCommand, Edges, Justify, Length, NodeKind, Role,
+    Semantics, Size, StyleProp, TextAlign,
 };
 
 pub(crate) type ClickHandler<V> = Rc<dyn Fn(&mut V, &mut Context)>;
 pub(crate) type TextHandler<V> = Rc<dyn Fn(&mut V, &str, &mut Context)>;
+pub(crate) type ResizeHandler<V> = Rc<dyn Fn(&mut V, Size, &mut Context)>;
+pub(crate) type PointerHandler<V> = Rc<dyn Fn(&mut V, Pointer, &mut Context)>;
 
 /// A description of one node and what is inside it, for a view of type `V`.
 pub struct Element<V> {
@@ -22,6 +25,10 @@ pub struct Element<V> {
     pub(crate) semantics: Option<Semantics>,
     pub(crate) on_click: Option<ClickHandler<V>>,
     pub(crate) on_text_changed: Option<TextHandler<V>>,
+    pub(crate) link: Option<String>,
+    pub(crate) drawing: Vec<DrawCommand>,
+    pub(crate) on_resize: Option<ResizeHandler<V>>,
+    pub(crate) on_pointer: Option<PointerHandler<V>>,
     pub(crate) children: Vec<Element<V>>,
 }
 
@@ -36,6 +43,10 @@ fn element<V>(kind: NodeKind, text: String) -> Element<V> {
         semantics: None,
         on_click: None,
         on_text_changed: None,
+        link: None,
+        drawing: Vec::new(),
+        on_resize: None,
+        on_pointer: None,
         children: Vec::new(),
     }
 }
@@ -62,8 +73,18 @@ pub fn text_input<V>(value: impl Into<String>) -> Element<V> {
     element(NodeKind::TextInput, value.into())
 }
 
+/// An area showing `drawing`. It is laid out like any other element, so give
+/// it a size (or let it grow); to draw to fit, keep the size
+/// [`Element::on_resize`] reports in the view. Give it a
+/// [`label`](Element::label): a drawing says nothing to assistive technology.
+pub fn surface<V>(drawing: Drawing) -> Element<V> {
+    let mut surface = element(NodeKind::Surface, String::new());
+    surface.drawing = drawing.commands;
+    surface
+}
+
 impl<V> Element<V> {
-    /// Adds a child. Text and text inputs cannot have children.
+    /// Adds a child. Text, text inputs and surfaces cannot have children.
     pub fn child(mut self, child: Element<V>) -> Self {
         self.children.push(child);
         self
@@ -111,6 +132,14 @@ impl<V> Element<V> {
         })
     }
 
+    /// Makes the element a link: a click takes the tab to `url`, which may be
+    /// relative to the URL the app was loaded from. The browser follows it
+    /// without calling the app.
+    pub fn link(mut self, url: impl Into<String>) -> Self {
+        self.link = Some(url.into());
+        self
+    }
+
     /// Runs `handler` when the element is clicked. Call [`Context::notify`]
     /// in it after changing the view, so the interface is described again.
     pub fn on_click(mut self, handler: impl Fn(&mut V, &mut Context) + 'static) -> Self {
@@ -124,6 +153,20 @@ impl<V> Element<V> {
         handler: impl Fn(&mut V, &str, &mut Context) + 'static,
     ) -> Self {
         self.on_text_changed = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs `handler` with a surface's size once it is laid out, and again
+    /// whenever its size changes.
+    pub fn on_resize(mut self, handler: impl Fn(&mut V, Size, &mut Context) + 'static) -> Self {
+        self.on_resize = Some(Rc::new(handler));
+        self
+    }
+
+    /// Runs `handler` when the pointer is pressed, moved or released in a
+    /// surface.
+    pub fn on_pointer(mut self, handler: impl Fn(&mut V, Pointer, &mut Context) + 'static) -> Self {
+        self.on_pointer = Some(Rc::new(handler));
         self
     }
 }

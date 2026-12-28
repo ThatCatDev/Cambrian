@@ -10,6 +10,7 @@
 //! app when called. Its changes arrive as batches of
 //! [`Mutation`]s, one batch per commit, to be applied to a [`Tree`].
 
+pub mod document;
 pub mod ipc;
 pub mod process;
 mod runtime;
@@ -17,12 +18,15 @@ pub mod storage;
 mod tree;
 
 pub use runtime::{AppHandle, AppHost, AppUpdate, start};
-pub use tree::{Mutation, Node, NodeId, ROOT, Tree, TreeError};
+pub use tree::{
+    MAX_DRAW_COMMANDS, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError,
+};
 
 pub use runtime::bindings::browser::ui::http::{Method, Request, Response};
 
 /// The types of `wit/ui.wit`.
 pub use runtime::bindings::browser::ui::types::{
-    Align, Color, Cursor, Direction, Edges, Event, EventKind, InteractionState, Justify, Length,
-    NodeKind, Role, Semantics, StyleProp, TextAlign,
+    Align, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
+    InteractionState, Justify, Length, NodeKind, PathSegment, Point, Rectangle, Role, Semantics,
+    Size, StrokedPath, StyleProp, TextAlign, TextLine,
 };

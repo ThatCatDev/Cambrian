@@ -4036,6 +4036,7 @@ dependencies = [
  "postcard",
  "sandbox",
  "serde",
+ "serde_json",
  "wasmtime",
 ]
 

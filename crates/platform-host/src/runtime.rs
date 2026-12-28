@@ -8,7 +8,7 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::tree::{Mutation, NodeId};
-use crate::{Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
+use crate::{DrawCommand, Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
 
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
@@ -437,6 +437,14 @@ impl tree::Host for State {
 
     fn set_semantics(&mut self, id: NodeId, semantics: Semantics) -> wasmtime::Result<()> {
         self.push(Mutation::SetSemantics { id, semantics })
+    }
+
+    fn set_link(&mut self, id: NodeId, url: Option<String>) -> wasmtime::Result<()> {
+        self.push(Mutation::SetLink { id, url })
+    }
+
+    fn set_drawing(&mut self, id: NodeId, commands: Vec<DrawCommand>) -> wasmtime::Result<()> {
+        self.push(Mutation::SetDrawing { id, commands })
     }
 
     fn append_child(&mut self, parent: NodeId, child: NodeId) -> wasmtime::Result<()> {

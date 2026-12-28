@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use platform_host::ipc::{
-    FromApp, InstanceId, ToApp, decode_request, decode_update, encode_response, read_message,
-    write_message,
+    FromApp, InstanceId, Program, ToApp, decode_request, decode_update, encode_response,
+    read_message, write_message,
 };
 use platform_host::{AppUpdate, Event, NodeId};
 
@@ -63,12 +63,14 @@ impl AppProcesses {
         }
     }
 
-    /// Starts the component in `bytes`, loaded from `url`, in the process
-    /// for the URL's origin. Returns the app and the updates it sends.
+    /// Starts the component in `bytes`, or shows the document in them,
+    /// loaded from `url`, in the process for the URL's origin. Returns the
+    /// app and the updates it sends.
     pub fn start(
         &mut self,
         bytes: &[u8],
         url: &str,
+        program: Program,
     ) -> io::Result<(RunningApp, UnboundedReceiver<AppUpdate>)> {
         self.by_origin
             .retain(|_, process| process.strong_count() > 0);
@@ -93,6 +95,7 @@ impl AppProcesses {
             &ToApp::Start {
                 instance,
                 url: url.to_owned(),
+                program,
             },
             bytes,
         )?;
@@ -376,7 +379,7 @@ mod tests {
     /// Runs the test app from `url` and returns the last text it shows:
     /// what it shows once `settled` says so.
     fn shown(processes: &mut AppProcesses, url: &str, settled: impl Fn(&str) -> bool) -> String {
-        let (_app, mut updates) = processes.start(&hostile(), url).unwrap();
+        let (_app, mut updates) = processes.start(&hostile(), url, Program::App).unwrap();
         let mut tree = platform_host::Tree::new();
         loop {
             match next(&mut updates) {
@@ -504,7 +507,9 @@ mod tests {
         // Not a component, which the process reports back: enough to show
         // the process is there and answering.
         let start = |processes: &mut AppProcesses, url: &str| {
-            let (app, mut updates) = processes.start(b"not a component", url).unwrap();
+            let (app, mut updates) = processes
+                .start(b"not a component", url, Program::App)
+                .unwrap();
             assert!(
                 matches!(next(&mut updates), AppUpdate::Stopped(reason) if reason.starts_with("This is not a valid app"))
             );

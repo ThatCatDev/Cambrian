@@ -7,6 +7,18 @@ import (
 	"unsafe"
 )
 
+// TuplePointPointPointShape is used for storage in variant or result types.
+type TuplePointPointPointShape struct {
+	_     cm.HostLayout
+	shape [unsafe.Sizeof([3]Point{})]byte
+}
+
+// RectangleShape is used for storage in variant or result types.
+type RectangleShape struct {
+	_     cm.HostLayout
+	shape [unsafe.Sizeof(Rectangle{})]byte
+}
+
 // EdgesShape is used for storage in variant or result types.
 type EdgesShape struct {
 	_     cm.HostLayout

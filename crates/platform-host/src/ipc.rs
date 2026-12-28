@@ -12,14 +12,28 @@ use crate::{AppUpdate, Event, NodeId, Request, Response};
 /// Identifies one running app within its process. The browser chooses these.
 pub type InstanceId = u64;
 
+/// What the bytes given to [`ToApp::Start`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Program {
+    /// A WebAssembly component, to run.
+    App,
+    /// A document ([`crate::document`]), to read. Nothing in it runs.
+    Document,
+}
+
 /// Browser to app process.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ToApp {
     /// The origin's store as it stands, sent once before any app starts.
     /// The payload is an encoded [`crate::storage::Storage`].
     Storage,
-    /// Starts an app loaded from `url`. The payload is its component.
-    Start { instance: InstanceId, url: String },
+    /// Starts an app or shows a document loaded from `url`. The payload is
+    /// the component or the document.
+    Start {
+        instance: InstanceId,
+        url: String,
+        program: Program,
+    },
     /// An event for an app, as it asked to hear.
     Event {
         instance: InstanceId,

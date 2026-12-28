@@ -4,17 +4,20 @@
 //! the view is drawn again; hover, pressed and focus styles, text editing and
 //! accessibility are handled here without calling the app.
 
+mod surface;
+
 use std::collections::HashMap;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, Rgba, SharedString,
-    Stateful, Styled, Window, div, prelude::*, px, relative,
+    AnyElement, Bounds, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, SharedString, Stateful, Styled,
+    Window, canvas, div, prelude::*, px, relative,
 };
 use platform_host::{
     Align, AppUpdate, Color, Cursor, Direction, Event, Justify, Length, Node, NodeId, NodeKind,
-    ROOT, Role, StyleProp, TextAlign, Tree,
+    Point, ROOT, Role, Size, StyleProp, TextAlign, Tree,
 };
 
 /// Nodes nested deeper than this are not drawn. GPUI lays out and paints by
@@ -24,6 +27,12 @@ const MAX_DRAWN_DEPTH: usize = 48;
 /// Sends an event to the app.
 pub type SendEvent = Box<dyn Fn(NodeId, Event)>;
 
+/// Emitted when a link is clicked, with the URL as the app or document wrote
+/// it: possibly relative, and not yet checked in any way.
+pub struct LinkFollowed(pub String);
+
+impl gpui::EventEmitter<LinkFollowed> for AppView {}
+
 pub struct AppView {
     tree: Tree,
     send_event: SendEvent,
@@ -31,6 +40,20 @@ pub struct AppView {
     stopped: Option<String>,
     /// Focus for each text input that has been drawn.
     input_focus: HashMap<NodeId, FocusHandle>,
+    /// Where each surface was last laid out, in the window.
+    surface_bounds: HashMap<NodeId, Bounds<Pixels>>,
+    /// The size each listening surface was last told it has.
+    surface_told: HashMap<NodeId, Size>,
+    /// The surface a press began in and has not yet been released from.
+    pressed_surface: Option<NodeId>,
+}
+
+/// What the pointer did in a surface.
+#[derive(Clone, Copy)]
+enum Pointer {
+    Down,
+    Moved,
+    Up,
 }
 
 impl AppView {
@@ -56,6 +79,9 @@ impl AppView {
             send_event,
             stopped: None,
             input_focus: HashMap::new(),
+            surface_bounds: HashMap::new(),
+            surface_told: HashMap::new(),
+            pressed_surface: None,
         }
     }
 
@@ -75,6 +101,18 @@ impl AppView {
                 }
                 self.input_focus
                     .retain(|id, _| self.tree.node(*id).is_some());
+                let is_surface = |tree: &Tree, id: NodeId| {
+                    tree.node(id)
+                        .is_some_and(|node| node.kind == NodeKind::Surface)
+                };
+                self.surface_bounds
+                    .retain(|id, _| is_surface(&self.tree, *id));
+                // A surface that stops listening and starts again is told its
+                // size again, as is a new node that reuses a number.
+                self.surface_told.retain(|id, _| {
+                    is_surface(&self.tree, *id)
+                        && self.tree.node(*id).is_some_and(|node| node.listens_resized)
+                });
             }
             AppUpdate::Stopped(reason) => self.stop(reason),
         }
@@ -87,6 +125,60 @@ impl AppView {
         self.send_event = Box::new(|_, _| {});
         self.tree = Tree::new();
         self.input_focus.clear();
+        self.surface_bounds.clear();
+        self.surface_told.clear();
+        self.pressed_surface = None;
+    }
+
+    /// Records where a surface was laid out and tells the app its size if
+    /// the app asked and does not know it.
+    fn surface_laid_out(&mut self, id: NodeId, bounds: Bounds<Pixels>) {
+        let Some(node) = self.tree.node(id) else {
+            return;
+        };
+        self.surface_bounds.insert(id, bounds);
+        if !node.listens_resized {
+            return;
+        }
+        let size = Size {
+            width: bounds.size.width.into(),
+            height: bounds.size.height.into(),
+        };
+        if self.surface_told.get(&id) != Some(&size) {
+            self.surface_told.insert(id, size);
+            (self.send_event)(id, Event::Resized(size));
+        }
+    }
+
+    /// Tells the app what the pointer did in a surface, in the surface's own
+    /// coordinates.
+    fn surface_pointer(&mut self, id: NodeId, what: Pointer, at: gpui::Point<Pixels>) {
+        match what {
+            Pointer::Down => self.pressed_surface = Some(id),
+            Pointer::Up if self.pressed_surface == Some(id) => self.pressed_surface = None,
+            // A release that did not begin here is someone else's.
+            Pointer::Up => return,
+            Pointer::Moved => {}
+        }
+        let (Some(node), Some(bounds)) = (self.tree.node(id), self.surface_bounds.get(&id)) else {
+            return;
+        };
+        if !node.listens_pointer {
+            return;
+        }
+        let at = at - bounds.origin;
+        let at = Point {
+            x: at.x.into(),
+            y: at.y.into(),
+        };
+        (self.send_event)(
+            id,
+            match what {
+                Pointer::Down => Event::PointerDown(at),
+                Pointer::Moved => Event::PointerMoved(at),
+                Pointer::Up => Event::PointerUp(at),
+            },
+        );
     }
 
     fn on_input_key(&mut self, id: NodeId, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -152,7 +244,19 @@ impl AppView {
         let kind = node.kind;
         let children = node.children.clone();
 
-        let mut element = div().id(("node", id as usize)).flex();
+        // Text is laid out as a block, so that it is given its parent's
+        // width and wraps to it; everything else is a flex container.
+        let mut element = div()
+            .id(("node", id as usize))
+            .when(kind != NodeKind::Text, |element| element.flex());
+        let link = node.link.clone();
+        if link.is_some() {
+            // Before the node's own style, which may choose another cursor.
+            element = element.cursor_pointer();
+            if node.semantics.is_none() {
+                element = element.role(gpui::Role::Link);
+            }
+        }
         if id == ROOT {
             // The root fills the page; a single child set to fill it does too.
             element = element.size_full().flex_col();
@@ -161,9 +265,17 @@ impl AppView {
             .hover(|style| styled(style, &node.hover_style))
             .active(|style| styled(style, &node.active_style));
         element = described(element, node);
-        if node.listens_click {
-            element = element.on_click(cx.listener(move |this, _, _, _| {
-                (this.send_event)(id, Event::Click);
+        if node.listens_click || link.is_some() {
+            let listens = node.listens_click;
+            element = element.on_click(cx.listener(move |this, _, _, cx| {
+                if listens {
+                    (this.send_event)(id, Event::Click);
+                }
+                if let Some(url) = &link {
+                    cx.emit(LinkFollowed(url.clone()));
+                    // The innermost link is the one followed.
+                    cx.stop_propagation();
+                }
             }));
         }
 
@@ -171,6 +283,65 @@ impl AppView {
             NodeKind::Box => element,
             NodeKind::Scroll => element.overflow_y_scroll(),
             NodeKind::Text => element.child(SharedString::from(node.text.clone())),
+            NodeKind::Surface => {
+                let drawing = node.drawing.clone();
+                let view = cx.weak_entity();
+                let pointer = |what| {
+                    move |this: &mut Self, at: gpui::Point<Pixels>| {
+                        this.surface_pointer(id, what, at);
+                    }
+                };
+                let (down, moved, up, up_outside) = (
+                    pointer(Pointer::Down),
+                    pointer(Pointer::Moved),
+                    pointer(Pointer::Up),
+                    pointer(Pointer::Up),
+                );
+                element
+                    .overflow_hidden()
+                    .when(node.listens_pointer, |element| {
+                        element
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                    down(this, event.position);
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                move |this, event: &MouseMoveEvent, _, _| {
+                                    moved(this, event.position);
+                                },
+                            ))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                                    up(this, event.position);
+                                }),
+                            )
+                            // A drag that ends outside the surface still ends.
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                                    up_outside(this, event.position);
+                                }),
+                            )
+                    })
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                let _ =
+                                    view.update(cx, |this, _| this.surface_laid_out(id, bounds));
+                            },
+                            move |bounds, (), window, cx| {
+                                surface::paint(&drawing, bounds, window, cx);
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+            }
             NodeKind::TextInput => {
                 let text = SharedString::from(node.text.clone());
                 let focus_style = node.focus_style.clone();
@@ -246,6 +417,7 @@ fn described(element: Stateful<Div>, node: &Node) -> Stateful<Div> {
         Role::List => Some(gpui::Role::List),
         Role::ListItem => Some(gpui::Role::ListItem),
         Role::Group => Some(gpui::Role::Group),
+        Role::Image => Some(gpui::Role::Image),
     };
     element
         .when_some(role, |element, role| element.role(role))
@@ -588,6 +760,252 @@ mod tests {
             harness.stopped().as_deref(),
             Some("The app stopped responding.")
         );
+    }
+
+    fn listen(id: NodeId, kind: EventKind) -> Mutation {
+        Mutation::Listen { id, kind }
+    }
+
+    #[gpui::test]
+    fn a_surface_is_told_its_size_when_it_asks_and_when_it_changes(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(filling(NodeKind::Surface));
+        assert_eq!(harness.events(), []);
+
+        harness.commit(vec![listen(1, EventKind::Resized)]);
+        let events = harness.events();
+        let [(1, Event::Resized(full))] = events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(full.width > 300.0 && full.height > 300.0, "{full:?}");
+
+        // Drawing again does not repeat it.
+        harness.commit(vec![Mutation::SetDrawing {
+            id: 1,
+            commands: Vec::new(),
+        }]);
+        assert_eq!(harness.events(), []);
+
+        harness.commit(vec![Mutation::SetStyle {
+            id: 1,
+            style: vec![
+                StyleProp::Width(Length::Px(120.0)),
+                StyleProp::Height(Length::Px(80.0)),
+            ],
+        }]);
+        let small = Size {
+            width: 120.0,
+            height: 80.0,
+        };
+        assert_eq!(harness.events(), [(1, Event::Resized(small))]);
+
+        // Asking again is answered again.
+        harness.commit(vec![Mutation::Unlisten {
+            id: 1,
+            kind: EventKind::Resized,
+        }]);
+        harness.commit(vec![listen(1, EventKind::Resized)]);
+        assert_eq!(harness.events(), [(1, Event::Resized(small))]);
+    }
+
+    #[gpui::test]
+    fn a_surface_hears_the_pointer_in_its_own_coordinates(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        // A surface 100 pixels in from the page's top left corner.
+        harness.commit(vec![
+            Mutation::CreateNode {
+                id: 1,
+                kind: NodeKind::Surface,
+            },
+            Mutation::SetStyle {
+                id: 1,
+                style: vec![
+                    StyleProp::Width(Length::Px(200.0)),
+                    StyleProp::Height(Length::Px(200.0)),
+                    StyleProp::Margin(platform_host::Edges {
+                        top: 100.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 100.0,
+                    }),
+                ],
+            },
+            Mutation::AppendChild {
+                parent: ROOT,
+                child: 1,
+            },
+        ]);
+        let none = Modifiers::default();
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let left = MouseButton::Left;
+
+        // Not listening: nothing is sent.
+        harness.cx.simulate_mouse_down(at(150.0, 160.0), left, none);
+        harness.cx.simulate_mouse_up(at(150.0, 160.0), left, none);
+        assert_eq!(harness.events(), []);
+
+        harness.commit(vec![listen(1, EventKind::Pointer)]);
+        harness.cx.simulate_mouse_down(at(150.0, 160.0), left, none);
+        harness.cx.simulate_mouse_move(at(170.0, 180.0), left, none);
+        // Dragged off the surface and released there: the drag still ends.
+        harness.cx.simulate_mouse_move(at(50.0, 50.0), left, none);
+        harness.cx.simulate_mouse_up(at(50.0, 50.0), left, none);
+        let to = |x, y| Point { x, y };
+        assert_eq!(
+            harness.events(),
+            [
+                (1, Event::PointerDown(to(50.0, 60.0))),
+                (1, Event::PointerMoved(to(70.0, 80.0))),
+                (1, Event::PointerUp(to(-50.0, -50.0))),
+            ]
+        );
+
+        // A press that began elsewhere is not this surface's to end.
+        harness.cx.simulate_mouse_down(at(20.0, 20.0), left, none);
+        harness.cx.simulate_mouse_up(at(150.0, 160.0), left, none);
+        harness.cx.simulate_mouse_up(at(20.0, 20.0), left, none);
+        assert_eq!(harness.events(), []);
+    }
+
+    #[gpui::test]
+    fn hostile_drawings_do_not_break_drawing(cx: &mut TestAppContext) {
+        use platform_host::{
+            DrawCommand, FilledPath, PathSegment, Rectangle, StrokedPath, TextLine,
+        };
+        let color = Color {
+            r: 200,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let wild = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+            -1.0,
+            0.0,
+            40.0,
+        ];
+        let mut commands = Vec::new();
+        for a in wild {
+            for b in wild {
+                let p = Point { x: a, y: b };
+                let q = Point { x: b, y: a };
+                let segments = vec![
+                    PathSegment::LineTo(p),
+                    PathSegment::Close,
+                    PathSegment::MoveTo(q),
+                    PathSegment::QuadTo((p, q)),
+                    PathSegment::CubicTo((q, p, q)),
+                    PathSegment::LineTo(p),
+                    PathSegment::Close,
+                    PathSegment::Close,
+                ];
+                commands.extend([
+                    DrawCommand::Rectangle(Rectangle {
+                        origin: p,
+                        size: Size {
+                            width: a,
+                            height: b,
+                        },
+                        corner_radius: b,
+                        fill: Some(color),
+                        border: Some((a, color)),
+                    }),
+                    DrawCommand::FillPath(FilledPath {
+                        segments: segments.clone(),
+                        color,
+                    }),
+                    DrawCommand::StrokePath(StrokedPath {
+                        segments,
+                        width: a,
+                        color,
+                    }),
+                    DrawCommand::Text(TextLine {
+                        origin: p,
+                        text: "line one\nline two\u{0}\t".repeat(600),
+                        size: b,
+                        weight: 0,
+                        color,
+                    }),
+                ]);
+            }
+        }
+        // Paths of nothing, and of nothing drawable.
+        commands.push(DrawCommand::FillPath(FilledPath {
+            segments: Vec::new(),
+            color,
+        }));
+        commands.push(DrawCommand::StrokePath(StrokedPath {
+            segments: vec![PathSegment::Close; 100],
+            width: 2.0,
+            color,
+        }));
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::Surface);
+        batch.push(Mutation::SetDrawing { id: 1, commands });
+        harness.commit(batch);
+        assert_eq!(harness.stopped(), None);
+        harness.click_middle();
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_link_is_announced_without_the_app_asking(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let record = followed.clone();
+        let view = harness.view.clone();
+        let subscription = harness.cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, link: &LinkFollowed, _| {
+                record.borrow_mut().push(link.0.clone());
+            })
+        });
+
+        // A link inside a link: the inner one is followed.
+        let mut batch = filling(NodeKind::Box);
+        batch.extend(
+            filling(NodeKind::Box)
+                .into_iter()
+                .map(|mutation| match mutation {
+                    Mutation::CreateNode { kind, .. } => Mutation::CreateNode { id: 2, kind },
+                    Mutation::SetStyle { style, .. } => Mutation::SetStyle { id: 2, style },
+                    _ => Mutation::AppendChild {
+                        parent: 1,
+                        child: 2,
+                    },
+                }),
+        );
+        batch.extend([
+            Mutation::SetLink {
+                id: 1,
+                url: Some("/outer".into()),
+            },
+            Mutation::SetLink {
+                id: 2,
+                url: Some("inner?x=1".into()),
+            },
+        ]);
+        harness.commit(batch);
+        harness.click_middle();
+        assert_eq!(harness.events(), []);
+        assert_eq!(followed.take(), ["inner?x=1"]);
+
+        // A link the app also listens to: both happen.
+        harness.commit(vec![listen(2, EventKind::Click)]);
+        harness.click_middle();
+        assert_eq!(harness.events(), [(2, Event::Click)]);
+        assert_eq!(followed.take(), ["inner?x=1"]);
+
+        // No longer a link.
+        harness.commit(vec![
+            Mutation::SetLink { id: 2, url: None },
+            Mutation::SetLink { id: 1, url: None },
+        ]);
+        harness.click_middle();
+        assert_eq!(followed.take(), [] as [&str; 0]);
+        drop(subscription);
     }
 
     #[gpui::test]

@@ -1,6 +1,7 @@
 //! Finds out what a URL serves, so the tab can pick the engine for it: an
-//! `application/wasm` response is an app for the app platform, anything else
-//! is a page for Servo.
+//! `application/wasm` response is an app for the app platform, a document
+//! (`platform_host::document`) is shown by the platform without running
+//! anything, and anything else is a page for Servo.
 
 use std::time::Duration;
 
@@ -13,6 +14,15 @@ pub enum Content {
     Page,
     /// The bytes of a WebAssembly component.
     App(Vec<u8>),
+    /// The bytes of a document.
+    Document(Vec<u8>),
+}
+
+/// What the app platform shows, going by a response's media type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Platform {
+    App,
+    Document,
 }
 
 /// Asks the server what `url` is and downloads it if it is an app. Blocks;
@@ -31,31 +41,44 @@ fn fetch_app(url: &str) -> Result<Content, ureq::Error> {
         .build()
         .into();
     // A HEAD request first, so that a page is not downloaded twice.
-    if !is_wasm(agent.head(url).call()?.headers()) {
+    if platform(agent.head(url).call()?.headers()).is_none() {
         return Ok(Content::Page);
     }
     let mut response = agent.get(url).call()?;
-    if !is_wasm(response.headers()) {
+    let Some(platform) = platform(response.headers()) else {
         return Ok(Content::Page);
-    }
+    };
+    let limit = match platform {
+        Platform::App => MAX_APP_SIZE,
+        Platform::Document => platform_host::document::MAX_SIZE as u64,
+    };
     let bytes = response
         .body_mut()
         .with_config()
-        .limit(MAX_APP_SIZE)
+        .limit(limit)
         .read_to_vec()?;
-    Ok(Content::App(bytes))
+    Ok(match platform {
+        Platform::App => Content::App(bytes),
+        Platform::Document => Content::Document(bytes),
+    })
 }
 
-fn is_wasm(headers: &ureq::http::HeaderMap) -> bool {
+fn platform(headers: &ureq::http::HeaderMap) -> Option<Platform> {
     headers
         .get("content-type")
         .and_then(|value| value.to_str().ok())
-        .is_some_and(is_wasm_media_type)
+        .and_then(platform_of_media_type)
 }
 
-fn is_wasm_media_type(content_type: &str) -> bool {
+fn platform_of_media_type(content_type: &str) -> Option<Platform> {
     let media_type = content_type.split(';').next().unwrap_or("").trim();
-    media_type.eq_ignore_ascii_case("application/wasm")
+    if media_type.eq_ignore_ascii_case("application/wasm") {
+        Some(Platform::App)
+    } else if media_type.eq_ignore_ascii_case(platform_host::document::MEDIA_TYPE) {
+        Some(Platform::Document)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -66,12 +89,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognises_the_wasm_media_type() {
-        assert!(is_wasm_media_type("application/wasm"));
-        assert!(is_wasm_media_type("Application/WASM; charset=binary"));
-        assert!(!is_wasm_media_type("text/html"));
-        assert!(!is_wasm_media_type("application/wasm-ish"));
-        assert!(!is_wasm_media_type(""));
+    fn recognises_the_platform_media_types() {
+        let of = platform_of_media_type;
+        assert_eq!(of("application/wasm"), Some(Platform::App));
+        assert_eq!(of("Application/WASM; charset=binary"), Some(Platform::App));
+        assert_eq!(
+            of("application/vnd.browser.document+json; charset=utf-8"),
+            Some(Platform::Document)
+        );
+        assert_eq!(of("text/html"), None);
+        assert_eq!(of("application/json"), None);
+        assert_eq!(of("application/wasm-ish"), None);
+        assert_eq!(of(""), None);
     }
 
     /// Serves `/app` as wasm and everything else as HTML; returns its base URL.
@@ -93,6 +122,7 @@ mod tests {
                 let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
                 let (content_type, body): (&str, &[u8]) = match path {
                     "/app" => ("application/wasm", b"\0asm-ish"),
+                    "/document" => ("application/vnd.browser.document+json", b"{}"),
                     "/missing" => ("application/wasm", b""),
                     _ => ("text/html", b"<p>page"),
                 };
@@ -119,6 +149,9 @@ mod tests {
         let base = serve();
         assert!(
             matches!(fetch(&format!("{base}/app")), Content::App(bytes) if bytes == b"\0asm-ish")
+        );
+        assert!(
+            matches!(fetch(&format!("{base}/document")), Content::Document(bytes) if bytes == b"{}")
         );
         assert!(matches!(fetch(&format!("{base}/page")), Content::Page));
         // An error response is Servo's to show, whatever type it claims.

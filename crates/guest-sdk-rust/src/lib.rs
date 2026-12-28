@@ -38,6 +38,7 @@
 //! Children are matched to the previous description by position, so a list
 //! that changes in the middle re-sends what follows the change.
 
+mod draw;
 mod element;
 mod reconcile;
 
@@ -54,11 +55,13 @@ pub mod bindings {
 
 pub use bindings::browser::ui::http::{Method, Request, Response};
 pub use bindings::browser::ui::types::{
-    Align, Color, Cursor, Direction, Edges, Event, EventKind, InteractionState, Justify, Length,
-    NodeKind, Role, Semantics, StyleProp, TextAlign,
+    Align, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
+    InteractionState, Justify, Length, NodeKind, PathSegment, Point, Rectangle, Role, Semantics,
+    Size, StrokedPath, StyleProp, TextAlign, TextLine,
 };
+pub use draw::{Drawing, Path, Pointer, pt};
 pub use element::{
-    Element, Style, Styled, auto, div, fraction, rgb, rgba, scroll, text, text_input,
+    Element, Style, Styled, auto, div, fraction, rgb, rgba, scroll, surface, text, text_input,
 };
 pub use reconcile::{Context, Render};
 
@@ -122,8 +125,8 @@ pub mod storage {
 
 pub mod prelude {
     pub use crate::{
-        Context, Element, Render, Request, Response, Role, Styled, auto, div, fraction, rgb, rgba,
-        scroll, text, text_input,
+        Context, Drawing, Element, Path, Point, Pointer, Render, Request, Response, Role, Size,
+        Styled, auto, div, fraction, pt, rgb, rgba, scroll, surface, text, text_input,
     };
 }
 
@@ -219,6 +222,14 @@ impl Sink for Browser {
 
     fn set_semantics(&mut self, id: u32, semantics: &Semantics) {
         tree::set_semantics(id, semantics);
+    }
+
+    fn set_drawing(&mut self, id: u32, commands: &[DrawCommand]) {
+        tree::set_drawing(id, commands);
+    }
+
+    fn set_link(&mut self, id: u32, url: Option<&str>) {
+        tree::set_link(id, url);
     }
 
     fn append_child(&mut self, parent: u32, child: u32) {

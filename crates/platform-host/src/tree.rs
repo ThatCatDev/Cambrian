@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
-use crate::{EventKind, InteractionState, NodeKind, Semantics, StyleProp};
+use crate::{DrawCommand, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
 
 pub type NodeId = u32;
 
@@ -18,6 +19,12 @@ const MAX_DEPTH: usize = 256;
 const MAX_TEXT: usize = 1 << 20;
 /// The most properties in one style.
 const MAX_STYLE_PROPS: usize = 256;
+/// The longest URL a link may have, in bytes.
+const MAX_URL: usize = 8192;
+/// The most commands in one surface's drawing.
+pub const MAX_DRAW_COMMANDS: usize = 50_000;
+/// The most path segments in one surface's drawing, over all its paths.
+pub const MAX_PATH_SEGMENTS: usize = 500_000;
 
 /// One change to the tree. These mirror the calls of the `tree` interface.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -42,6 +49,14 @@ pub enum Mutation {
     SetSemantics {
         id: NodeId,
         semantics: Semantics,
+    },
+    SetDrawing {
+        id: NodeId,
+        commands: Vec<DrawCommand>,
+    },
+    SetLink {
+        id: NodeId,
+        url: Option<String>,
     },
     AppendChild {
         parent: NodeId,
@@ -74,9 +89,15 @@ pub struct Node {
     pub active_style: Vec<StyleProp>,
     pub focus_style: Vec<StyleProp>,
     pub semantics: Option<Semantics>,
+    /// Where a click on the node takes the tab, as the app wrote it.
+    pub link: Option<String>,
+    /// What a surface draws. Shared, so drawing a frame does not copy it.
+    pub drawing: Arc<[DrawCommand]>,
     pub children: Vec<NodeId>,
     pub listens_click: bool,
     pub listens_text_changed: bool,
+    pub listens_resized: bool,
+    pub listens_pointer: bool,
     parent: Option<NodeId>,
 }
 
@@ -90,9 +111,13 @@ impl Node {
             active_style: Vec::new(),
             focus_style: Vec::new(),
             semantics: None,
+            link: None,
+            drawing: Arc::default(),
             children: Vec::new(),
             listens_click: false,
             listens_text_changed: false,
+            listens_resized: false,
+            listens_pointer: false,
             parent: None,
         }
     }
@@ -117,6 +142,8 @@ pub enum TreeError {
     CannotHaveChildren(NodeId),
     /// Only text nodes and text inputs have text.
     CannotHaveText(NodeId),
+    /// Only surfaces are drawn in.
+    CannotBeDrawnIn(NodeId),
     /// `insert-before` named a node that is not a child of the parent.
     NotAChild {
         parent: NodeId,
@@ -136,10 +163,14 @@ impl fmt::Display for TreeError {
             Self::TooManyNodes => write!(f, "more than {MAX_NODES} nodes"),
             Self::CannotHaveChildren(id) => write!(f, "node {id} cannot have children"),
             Self::CannotHaveText(id) => write!(f, "node {id} cannot have text"),
+            Self::CannotBeDrawnIn(id) => write!(f, "node {id} is not a surface"),
             Self::NotAChild { parent, node } => {
                 write!(f, "node {node} is not a child of node {parent}")
             }
-            Self::TooLarge(id) => write!(f, "the text or style given to node {id} is too large"),
+            Self::TooLarge(id) => write!(
+                f,
+                "the text, style, link or drawing given to node {id} is too large"
+            ),
         }
     }
 }
@@ -240,6 +271,22 @@ impl Tree {
                 }
                 self.node_mut(id)?.semantics = Some(semantics);
             }
+            Mutation::SetLink { id, url } => {
+                if url.as_ref().is_some_and(|url| url.len() > MAX_URL) {
+                    return Err(TreeError::TooLarge(id));
+                }
+                self.node_mut(id)?.link = url;
+            }
+            Mutation::SetDrawing { id, commands } => {
+                let node = self.node_mut(id)?;
+                if node.kind != NodeKind::Surface {
+                    return Err(TreeError::CannotBeDrawnIn(id));
+                }
+                if !drawing_fits(&commands) {
+                    return Err(TreeError::TooLarge(id));
+                }
+                node.drawing = commands.into();
+            }
             Mutation::AppendChild { parent, child } => {
                 self.check_can_adopt(parent, child)?;
                 self.detach(child);
@@ -296,6 +343,8 @@ impl Tree {
         match kind {
             EventKind::Click => node.listens_click = on,
             EventKind::TextChanged => node.listens_text_changed = on,
+            EventKind::Resized => node.listens_resized = on,
+            EventKind::Pointer => node.listens_pointer = on,
         }
         Ok(())
     }
@@ -331,6 +380,24 @@ impl Tree {
             parent.children.retain(|&child| child != id);
         }
     }
+}
+
+/// Whether a drawing is within what one surface may hold.
+fn drawing_fits(commands: &[DrawCommand]) -> bool {
+    if commands.len() > MAX_DRAW_COMMANDS {
+        return false;
+    }
+    let mut segments = 0;
+    let mut text = 0;
+    for command in commands {
+        match command {
+            DrawCommand::Rectangle(_) => {}
+            DrawCommand::FillPath(path) => segments += path.segments.len(),
+            DrawCommand::StrokePath(path) => segments += path.segments.len(),
+            DrawCommand::Text(line) => text += line.text.len(),
+        }
+    }
+    segments <= MAX_PATH_SEGMENTS && text <= MAX_TEXT
 }
 
 fn checked_style(id: NodeId, style: Vec<StyleProp>) -> Result<Vec<StyleProp>, TreeError> {
@@ -396,7 +463,7 @@ mod tests {
             append(1, 3),
         ]);
         tree.apply(vec![append(2, 3)]).unwrap();
-        assert_eq!(children(&tree, 1), []);
+        assert_eq!(children(&tree, 1), [] as [NodeId; 0]);
         assert_eq!(children(&tree, 2), [3]);
         // Appending to the same parent again moves it to the end.
         tree.apply(vec![append(ROOT, 1)]).unwrap();
@@ -415,7 +482,7 @@ mod tests {
         ]);
         tree.apply(vec![Mutation::Remove { id: 1 }]).unwrap();
         assert_eq!(tree.len(), 1);
-        assert_eq!(children(&tree, ROOT), []);
+        assert_eq!(children(&tree, ROOT), [] as [NodeId; 0]);
         tree.apply(vec![create(3, NodeKind::Box)]).unwrap();
     }
 
@@ -469,6 +536,62 @@ mod tests {
                 text: "x".into()
             }),
             TreeError::CannotHaveText(1)
+        );
+    }
+
+    #[test]
+    fn only_surfaces_are_drawn_in_and_drawings_are_bounded() {
+        use crate::{Color, Point, Rectangle, Size, StrokedPath};
+        let black = Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let square = DrawCommand::Rectangle(Rectangle {
+            origin: Point { x: 0.0, y: 0.0 },
+            size: Size {
+                width: 10.0,
+                height: 10.0,
+            },
+            corner_radius: 0.0,
+            fill: Some(black),
+            border: None,
+        });
+        let draw = |id, commands| Mutation::SetDrawing { id, commands };
+        let mut tree = tree_with(vec![
+            create(1, NodeKind::Surface),
+            create(2, NodeKind::Box),
+            create(3, NodeKind::Text),
+            append(ROOT, 1),
+        ]);
+
+        tree.apply(vec![draw(1, vec![square.clone(); 3])]).unwrap();
+        assert_eq!(tree.node(1).unwrap().drawing.len(), 3);
+        // A new drawing replaces the old one.
+        tree.apply(vec![draw(1, vec![square.clone()])]).unwrap();
+        assert_eq!(tree.node(1).unwrap().drawing.len(), 1);
+
+        assert_eq!(
+            tree.apply(vec![draw(2, vec![square.clone()])]),
+            Err(TreeError::CannotBeDrawnIn(2))
+        );
+        assert_eq!(
+            tree.apply(vec![append(1, 3)]),
+            Err(TreeError::CannotHaveChildren(1))
+        );
+        assert_eq!(
+            tree.apply(vec![draw(1, vec![square; MAX_DRAW_COMMANDS + 1])]),
+            Err(TreeError::TooLarge(1))
+        );
+        let long = DrawCommand::StrokePath(StrokedPath {
+            segments: vec![crate::PathSegment::Close; MAX_PATH_SEGMENTS / 2 + 1],
+            width: 1.0,
+            color: black,
+        });
+        assert_eq!(
+            tree.apply(vec![draw(1, vec![long.clone(), long])]),
+            Err(TreeError::TooLarge(1))
         );
     }
 

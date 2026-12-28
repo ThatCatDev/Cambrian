@@ -24,6 +24,10 @@ func wasmimport_SetStateStyle(id0 uint32, state0 uint32, style0 *StyleProp, styl
 //go:noescape
 func wasmimport_SetSemantics(id0 uint32, semantics0 uint32, semantics1 uint32, semantics2 *uint8, semantics3 uint32)
 
+//go:wasmimport browser:ui/tree@0.1.0 set-drawing
+//go:noescape
+func wasmimport_SetDrawing(id0 uint32, commands0 *DrawCommand, commands1 uint32)
+
 //go:wasmimport browser:ui/tree@0.1.0 append-child
 //go:noescape
 func wasmimport_AppendChild(parent0 uint32, child0 uint32)

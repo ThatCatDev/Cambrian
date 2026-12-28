@@ -25,7 +25,8 @@ use gpui_platform::application;
 use crate::engine::{Engine, EngineEvent};
 use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
-use platform_render::AppView;
+use platform_host::ipc::Program;
+use platform_render::{AppView, LinkFollowed};
 
 const HOME_URL: &str = "https://servo.org/";
 const NEW_TAB_URL: &str = "about:blank";
@@ -53,8 +54,9 @@ type EngineSpawner = Box<dyn Fn() -> io::Result<(Engine, UnboundedReceiver<Engin
 /// Finds out whether a URL is a page or an app. Runs off the main thread.
 type Fetcher = Arc<dyn Fn(&str) -> Content + Send + Sync>;
 
-/// Starts an app from its component's bytes and the URL it came from.
-type AppStarter = Box<dyn Fn(Vec<u8>, String, &mut Context<AppView>) -> AppView>;
+/// Starts an app from its component's bytes, or shows a document from its
+/// bytes, given the URL they came from.
+type AppStarter = Box<dyn Fn(Vec<u8>, String, Program, &mut Context<AppView>) -> AppView>;
 
 #[derive(Clone, Copy)]
 enum Travel {
@@ -68,8 +70,8 @@ fn start_apps_in_processes() -> AppStarter {
     let processes = std::cell::RefCell::new(app_process::AppProcesses::new(
         broker::default_storage_directory(),
     ));
-    Box::new(
-        move |bytes, url, cx| match processes.borrow_mut().start(&bytes, &url) {
+    Box::new(move |bytes, url, program, cx| {
+        match processes.borrow_mut().start(&bytes, &url, program) {
             Ok((app, updates)) => AppView::new(
                 updates,
                 Box::new(move |node, event| app.send_event(node, event)),
@@ -81,8 +83,8 @@ fn start_apps_in_processes() -> AppStarter {
                 let _ = sender.unbounded_send(platform_host::AppUpdate::Stopped(reason));
                 AppView::new(updates, Box::new(|_, _| {}), cx)
             }
-        },
-    )
+        }
+    })
 }
 
 /// The address bar's text while the user is editing it.
@@ -196,6 +198,23 @@ impl Browser {
         self.navigate(index, url, false, window, cx);
     }
 
+    /// A link was clicked in an app or document: takes its tab there, if the
+    /// link leads somewhere a tab may go.
+    fn follow_link(
+        &mut self,
+        view: &gpui::Entity<AppView>,
+        link: &LinkFollowed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.app() == Some(view)) else {
+            return;
+        };
+        if let Some(url) = broker::resolve_link(self.tabs[index].display_url(), &link.0) {
+            self.navigate(index, url, false, window, cx);
+        }
+    }
+
     /// Takes a tab to `url`: finds out off the main thread whether it is a
     /// page or an app, then hands it to the engine for that.
     ///
@@ -227,13 +246,22 @@ impl Browser {
                 if !this.tabs[index].is_current_navigation(navigation) {
                     return;
                 }
-                match content {
-                    Content::Page if engine_is_there => this.tabs[index].cancel_navigation(),
-                    Content::Page => this.tabs[index].load_page(url),
-                    Content::App(bytes) => {
-                        let view = cx.new(|cx| (this.start_app)(bytes, url.clone(), cx));
-                        this.tabs[index].show_app(url, view, engine_is_there);
+                let (bytes, program) = match content {
+                    Content::Page if engine_is_there => {
+                        this.tabs[index].cancel_navigation();
+                        (None, Program::App)
                     }
+                    Content::Page => {
+                        this.tabs[index].load_page(url.clone());
+                        (None, Program::App)
+                    }
+                    Content::App(bytes) => (Some(bytes), Program::App),
+                    Content::Document(bytes) => (Some(bytes), Program::Document),
+                };
+                if let Some(bytes) = bytes {
+                    let view = cx.new(|cx| (this.start_app)(bytes, url.clone(), program, cx));
+                    cx.subscribe_in(&view, window, Self::follow_link).detach();
+                    this.tabs[index].show_app(url, view, engine_is_there);
                 }
                 window.set_window_title(this.active_tab().label());
                 cx.notify();
@@ -1044,7 +1072,7 @@ mod tests {
             });
             // Apps here are views with nothing running behind them: a real
             // app runs on its own thread, outside the test's control.
-            let start_app: AppStarter = Box::new(|_, _, cx| {
+            let start_app: AppStarter = Box::new(|_, _, _, cx| {
                 let (_, updates) = unbounded();
                 AppView::new(updates, Box::new(|_, _| {}), cx)
             });
@@ -1460,6 +1488,55 @@ mod tests {
             .browser
             .read_with(harness.cx, |browser, _| browser.active_tab().can_go_back());
         assert!(!can_go_back);
+    }
+
+    #[gpui::test]
+    fn a_link_in_an_app_takes_its_tab_there_if_it_leads_to_the_web(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.engine_says(
+            0,
+            FromEngine::OpenTab {
+                url: "https://apps.example/docs/a.wasm".into(),
+            },
+        );
+        harness.engine_says(1, FromEngine::Ready);
+        harness.sent(1);
+        let follow = |harness: &mut Harness, link: &str| {
+            let view = harness.browser.read_with(harness.cx, |browser, _| {
+                browser.active_tab().app().expect("an app").clone()
+            });
+            view.update(harness.cx, |_, cx| cx.emit(LinkFollowed(link.into())));
+            harness.cx.run_until_parked();
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.active_tab().display_url().to_owned()
+            })
+        };
+
+        // Links that lead nowhere a tab may go leave it where it is.
+        for nowhere in ["javascript:alert(1)", "file:///etc/passwd", "#top", ""] {
+            assert_eq!(
+                follow(&mut harness, nowhere),
+                "https://apps.example/docs/a.wasm"
+            );
+        }
+        // To another app, relative to this one.
+        assert_eq!(
+            follow(&mut harness, "b.wasm"),
+            "https://apps.example/docs/b.wasm"
+        );
+        // And out to a page, which the tab's engine loads.
+        assert_eq!(
+            follow(&mut harness, "https://example.org/page"),
+            "https://example.org/page"
+        );
+        let sent = harness.sent(1);
+        assert!(
+            sent.iter().any(|command| matches!(
+                command,
+                ToEngine::Navigate { url } if url == "https://example.org/page"
+            )),
+            "{sent:?}"
+        );
     }
 
     #[gpui::test]

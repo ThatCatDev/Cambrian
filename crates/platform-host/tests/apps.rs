@@ -139,6 +139,83 @@ fn the_rust_counter_counts() {
     assert_eq!(counter.tree.len(), nodes_before);
 }
 
+#[test]
+fn the_sketch_pad_draws_what_the_pointer_does() {
+    use platform_host::{DrawCommand, Point, Size};
+
+    let bytes = build("examples/sketch-rs", "sketch_rs.wasm");
+    let mut sketch = Running::start(bytes, "http://localhost/sketch-rs.wasm");
+    sketch.commit();
+    let pad = sketch.node_labelled("Drawing pad with 0 strokes");
+    let surface = sketch.tree.node(pad).unwrap();
+    assert_eq!(surface.kind, platform_host::NodeKind::Surface);
+    assert_eq!(surface.semantics.as_ref().unwrap().role, Role::Image);
+    assert!(surface.listens_resized && surface.listens_pointer);
+    // It does not know its size yet, so it has drawn nothing.
+    assert!(surface.drawing.is_empty());
+
+    let size = Size {
+        width: 240.0,
+        height: 120.0,
+    };
+    sketch.app.send_event(pad, Event::Resized(size));
+    sketch.commit();
+    let strokes = |sketch: &Running| {
+        let drawing = &sketch.tree.node(pad).unwrap().drawing;
+        let stroked = |command: &&DrawCommand| matches!(command, DrawCommand::StrokePath(_));
+        drawing.iter().filter(stroked).count()
+    };
+    let drawing = sketch.tree.node(pad).unwrap().drawing.clone();
+    // The paper is drawn to fit, with a hint on it.
+    let DrawCommand::Rectangle(paper) = &drawing[0] else {
+        panic!("{:?}", drawing[0]);
+    };
+    assert_eq!(paper.size, size);
+    assert!(matches!(drawing.last(), Some(DrawCommand::Text(_))));
+    assert_eq!(strokes(&sketch), 0);
+
+    let at = |x, y| Point { x, y };
+    // Moving without pressing draws nothing and sends nothing.
+    sketch
+        .app
+        .send_event(pad, Event::PointerMoved(at(5.0, 5.0)));
+    for event in [
+        Event::PointerDown(at(10.0, 10.0)),
+        Event::PointerMoved(at(40.0, 30.0)),
+        Event::PointerMoved(at(80.0, 20.0)),
+    ] {
+        sketch.app.send_event(pad, event);
+        sketch.commit();
+    }
+    sketch.app.send_event(pad, Event::PointerUp(at(80.0, 20.0)));
+    sketch
+        .app
+        .send_event(pad, Event::PointerMoved(at(90.0, 90.0)));
+    assert_eq!(strokes(&sketch), 1);
+    let drawing = sketch.tree.node(pad).unwrap().drawing.clone();
+    let Some(DrawCommand::StrokePath(stroke)) = drawing.last() else {
+        panic!("{:?}", drawing.last());
+    };
+    assert_eq!(stroke.segments.len(), 3);
+    assert_eq!(sketch.texts(), ["1 stroke", "Clear"]);
+
+    let clear = sketch
+        .nodes()
+        .into_iter()
+        .find(|id| {
+            let node = sketch.tree.node(*id).unwrap();
+            node.listens_click
+                && node.children.len() == 1
+                && node.semantics.is_some()
+                && node.semantics.as_ref().unwrap().label.is_none()
+        })
+        .expect("the Clear button");
+    sketch.app.send_event(clear, Event::Click);
+    sketch.commit();
+    assert_eq!(strokes(&sketch), 0);
+    assert_eq!(sketch.texts(), ["0 strokes", "Clear"]);
+}
+
 fn hostile_bytes() -> Vec<u8> {
     build("crates/platform-host/tests/guests/hostile", "hostile.wasm")
 }
@@ -229,6 +306,18 @@ fn a_change_to_a_node_that_does_not_exist_is_refused() {
     assert_eq!(
         app.tree.apply(batch),
         Err(platform_host::TreeError::UnknownNode(42))
+    );
+}
+
+#[test]
+fn drawing_in_a_node_that_is_not_a_surface_is_refused() {
+    let mut app = hostile("draw-on-text");
+    let AppUpdate::Commit(batch) = app.next_update() else {
+        panic!("expected the bad commit");
+    };
+    assert_eq!(
+        app.tree.apply(batch),
+        Err(platform_host::TreeError::CannotBeDrawnIn(1))
     );
 }
 

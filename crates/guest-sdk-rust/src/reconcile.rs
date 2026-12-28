@@ -4,8 +4,9 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use crate::element::{ClickHandler, Element, TextHandler};
-use crate::{Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
+use crate::draw::Pointer;
+use crate::element::{ClickHandler, Element, PointerHandler, ResizeHandler, TextHandler};
+use crate::{DrawCommand, Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
 use crate::{Request, Response};
 
 /// A view: state that can describe its interface.
@@ -55,6 +56,8 @@ pub(crate) trait Sink {
     fn set_style(&mut self, id: u32, style: &[StyleProp]);
     fn set_state_style(&mut self, id: u32, state: InteractionState, style: &[StyleProp]);
     fn set_semantics(&mut self, id: u32, semantics: &Semantics);
+    fn set_drawing(&mut self, id: u32, commands: &[DrawCommand]);
+    fn set_link(&mut self, id: u32, url: Option<&str>);
     fn append_child(&mut self, parent: u32, child: u32);
     fn insert_before(&mut self, parent: u32, child: u32, before: u32);
     fn remove(&mut self, id: u32);
@@ -78,6 +81,10 @@ struct Mounted<V> {
     semantics: Option<Semantics>,
     on_click: Option<ClickHandler<V>>,
     on_text_changed: Option<TextHandler<V>>,
+    link: Option<String>,
+    drawing: Vec<DrawCommand>,
+    on_resize: Option<ResizeHandler<V>>,
+    on_pointer: Option<PointerHandler<V>>,
     children: Vec<Mounted<V>>,
 }
 
@@ -143,6 +150,18 @@ impl<S: Sink> Ids<S> {
         if element.on_text_changed.is_some() {
             self.sink.listen(id, EventKind::TextChanged);
         }
+        if !element.drawing.is_empty() {
+            self.sink.set_drawing(id, &element.drawing);
+        }
+        if let Some(url) = &element.link {
+            self.sink.set_link(id, Some(url));
+        }
+        if element.on_resize.is_some() {
+            self.sink.listen(id, EventKind::Resized);
+        }
+        if element.on_pointer.is_some() {
+            self.sink.listen(id, EventKind::Pointer);
+        }
         let children = element
             .children
             .into_iter()
@@ -163,6 +182,10 @@ impl<S: Sink> Ids<S> {
             semantics: element.semantics,
             on_click: element.on_click,
             on_text_changed: element.on_text_changed,
+            link: element.link,
+            drawing: element.drawing,
+            on_resize: element.on_resize,
+            on_pointer: element.on_pointer,
             children,
         }
     }
@@ -209,6 +232,16 @@ impl<S: Sink> Ids<S> {
                 node.on_text_changed.is_some(),
                 element.on_text_changed.is_some(),
             ),
+            (
+                EventKind::Resized,
+                node.on_resize.is_some(),
+                element.on_resize.is_some(),
+            ),
+            (
+                EventKind::Pointer,
+                node.on_pointer.is_some(),
+                element.on_pointer.is_some(),
+            ),
         ] {
             match (was, is) {
                 (false, true) => self.sink.listen(id, kind),
@@ -218,6 +251,16 @@ impl<S: Sink> Ids<S> {
         }
         node.on_click = element.on_click;
         node.on_text_changed = element.on_text_changed;
+        node.on_resize = element.on_resize;
+        node.on_pointer = element.on_pointer;
+        if node.link != element.link {
+            self.sink.set_link(id, element.link.as_deref());
+            node.link = element.link;
+        }
+        if node.drawing != element.drawing {
+            self.sink.set_drawing(id, &element.drawing);
+            node.drawing = element.drawing;
+        }
         self.reconcile(id, &mut node.children, element.children);
     }
 
@@ -329,6 +372,21 @@ impl<V: Render, S: Sink> Runtime<V, S> {
                 // Described again even without a notify, for the same reason.
                 cx.notified = true;
             }
+            Event::Resized(size) => {
+                if let Some(handler) = node.on_resize.clone() {
+                    handler(&mut self.view, size, &mut cx);
+                }
+            }
+            Event::PointerDown(at) | Event::PointerMoved(at) | Event::PointerUp(at) => {
+                let pointer = match event {
+                    Event::PointerDown(_) => Pointer::Down(at),
+                    Event::PointerUp(_) => Pointer::Up(at),
+                    _ => Pointer::Moved(at),
+                };
+                if let Some(handler) = node.on_pointer.clone() {
+                    handler(&mut self.view, pointer, &mut cx);
+                }
+            }
         }
         self.finish(cx);
     }
@@ -373,6 +431,21 @@ mod tests {
                 "semantics {id} {:?} {:?}",
                 semantics.role, semantics.label
             ));
+        }
+        fn set_drawing(&mut self, id: u32, commands: &[DrawCommand]) {
+            let kinds: Vec<&str> = commands
+                .iter()
+                .map(|command| match command {
+                    DrawCommand::Rectangle(_) => "rectangle",
+                    DrawCommand::FillPath(_) => "fill",
+                    DrawCommand::StrokePath(_) => "stroke",
+                    DrawCommand::Text(_) => "text",
+                })
+                .collect();
+            self.0.push(format!("drawing {id} {kinds:?}"));
+        }
+        fn set_link(&mut self, id: u32, url: Option<&str>) {
+            self.0.push(format!("link {id} {url:?}"));
         }
         fn append_child(&mut self, parent: u32, child: u32) {
             self.0.push(format!("append {parent} {child}"));
@@ -642,6 +715,119 @@ mod tests {
             .contains(&&*reused[0]),
             "{reused:?}"
         );
+    }
+
+    /// A surface that draws a dot where it was last pressed, on a background
+    /// that fits its size.
+    struct Pad {
+        size: Option<Size>,
+        dot: Option<Point>,
+        moves: u32,
+    }
+
+    impl Render for Pad {
+        fn render(&mut self) -> Element<Self> {
+            let mut drawing = Drawing::new();
+            if let Some(size) = self.size {
+                drawing = drawing.rect(pt(0.0, 0.0), size.width, size.height, rgb(0xffffff));
+            }
+            if let Some(dot) = self.dot {
+                drawing = drawing.circle(dot, 4.0, rgb(0x000000));
+            }
+            surface(drawing)
+                .label("Pad")
+                .on_resize(|this: &mut Self, size, cx| {
+                    this.size = Some(size);
+                    cx.notify();
+                })
+                .on_pointer(|this: &mut Self, pointer, cx| match pointer {
+                    Pointer::Down(at) => {
+                        this.dot = Some(at);
+                        cx.notify();
+                    }
+                    Pointer::Moved(_) => this.moves += 1,
+                    Pointer::Up(_) => {}
+                })
+        }
+    }
+
+    #[test]
+    fn a_surface_sends_its_drawing_only_when_it_changes() {
+        let pad = Pad {
+            size: None,
+            dot: None,
+            moves: 0,
+        };
+        let mut runtime = Runtime::new(pad, Recorder::default());
+        runtime.render();
+        assert_eq!(
+            changes(&mut runtime),
+            [
+                "create 1 NodeKind::Surface",
+                "semantics 1 Role::None Some(\"Pad\")",
+                "listen 1 EventKind::Resized",
+                "listen 1 EventKind::Pointer",
+                "append 0 1",
+                "commit",
+            ]
+        );
+
+        let size = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        runtime.dispatch(1, Event::Resized(size));
+        assert_eq!(
+            changes(&mut runtime),
+            ["drawing 1 [\"rectangle\"]", "commit"]
+        );
+
+        runtime.dispatch(1, Event::PointerDown(pt(10.0, 20.0)));
+        assert_eq!(runtime.view.dot, Some(pt(10.0, 20.0)));
+        assert_eq!(
+            changes(&mut runtime),
+            ["drawing 1 [\"rectangle\", \"fill\"]", "commit"]
+        );
+
+        // Pressing the same place describes the same drawing: nothing to send
+        // but the commit. A move the view only counts sends nothing at all.
+        runtime.dispatch(1, Event::PointerDown(pt(10.0, 20.0)));
+        assert_eq!(changes(&mut runtime), ["commit"]);
+        runtime.dispatch(1, Event::PointerMoved(pt(11.0, 20.0)));
+        runtime.dispatch(1, Event::PointerUp(pt(11.0, 20.0)));
+        assert_eq!(runtime.view.moves, 1);
+        assert_eq!(changes(&mut runtime), [] as [&str; 0]);
+    }
+
+    struct Menu {
+        signed_in: bool,
+    }
+
+    impl Render for Menu {
+        fn render(&mut self) -> Element<Self> {
+            let account = text("Account");
+            if self.signed_in {
+                account.link("/account")
+            } else {
+                account
+            }
+        }
+    }
+
+    #[test]
+    fn links_are_set_changed_and_taken_away() {
+        let mut runtime = Runtime::new(Menu { signed_in: true }, Recorder::default());
+        runtime.render();
+        let sent = changes(&mut runtime);
+        assert!(
+            sent.contains(&"link 1 Some(\"/account\")".to_owned()),
+            "{sent:?}"
+        );
+        runtime.render();
+        assert_eq!(changes(&mut runtime), ["commit"]);
+        runtime.view.signed_in = false;
+        runtime.render();
+        assert_eq!(changes(&mut runtime), ["link 1 None", "commit"]);
     }
 
     struct Form {

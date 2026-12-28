@@ -41,6 +41,11 @@ type Semantics = types.Semantics
 // See [types.EventKind] for more information.
 type EventKind = types.EventKind
 
+// DrawCommand represents the type alias "browser:ui/tree@0.1.0#draw-command".
+//
+// See [types.DrawCommand] for more information.
+type DrawCommand = types.DrawCommand
+
 // CreateNode represents the imported function "create-node".
 //
 // Creates a node that is not in the tree until it is given a parent.
@@ -107,6 +112,21 @@ func SetSemantics(id Node, semantics Semantics) {
 	id0 := (uint32)(id)
 	semantics0, semantics1, semantics2, semantics3 := lower_Semantics(semantics)
 	wasmimport_SetSemantics((uint32)(id0), (uint32)(semantics0), (uint32)(semantics1), (*uint8)(semantics2), (uint32)(semantics3))
+	return
+}
+
+// SetDrawing represents the imported function "set-drawing".
+//
+// Replaces everything drawn in a surface. At most 50,000 commands and
+// 500,000 path segments.
+//
+//	set-drawing: func(id: node, commands: list<draw-command>)
+//
+//go:nosplit
+func SetDrawing(id Node, commands cm.List[DrawCommand]) {
+	id0 := (uint32)(id)
+	commands0, commands1 := cm.LowerList(commands)
+	wasmimport_SetDrawing((uint32)(id0), (*DrawCommand)(commands0), (uint32)(commands1))
 	return
 }
 

@@ -10,12 +10,32 @@ import (
 	"unsafe"
 )
 
-func lift_Event(f0 uint32, f1 *uint8, f2 uint32) (v types.Event) {
+func lift_Size(f0 float32, f1 float32) (v types.Size) {
+	v.Width = (float32)(f0)
+	v.Height = (float32)(f1)
+	return
+}
+
+func lift_Point(f0 float32, f1 float32) (v types.Point) {
+	v.X = (float32)(f0)
+	v.Y = (float32)(f1)
+	return
+}
+
+func lift_Event(f0 uint32, f1 uint32, f2 uint32) (v types.Event) {
 	switch f0 {
 	case 0:
 		return cm.New[types.Event](0, struct{}{})
 	case 1:
-		return cm.New[types.Event](1, cm.LiftString[string]((*uint8)(f1), (uint32)(f2)))
+		return cm.New[types.Event](1, cm.LiftString[string](cm.U32ToPointer[uint8](f1), (uint32)(f2)))
+	case 2:
+		return cm.New[types.Event](2, lift_Size((float32)(cm.U32ToF32(f1)), (float32)(cm.U32ToF32(f2))))
+	case 3:
+		return cm.New[types.Event](3, lift_Point((float32)(cm.U32ToF32(f1)), (float32)(cm.U32ToF32(f2))))
+	case 4:
+		return cm.New[types.Event](4, lift_Point((float32)(cm.U32ToF32(f1)), (float32)(cm.U32ToF32(f2))))
+	case 5:
+		return cm.New[types.Event](5, lift_Point((float32)(cm.U32ToF32(f1)), (float32)(cm.U32ToF32(f2))))
 	}
 	panic("lift variant: unknown case: " + strconv.Itoa(int(f0)))
 }

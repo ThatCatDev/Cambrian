@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use crate::ipc::{
-    FromApp, InstanceId, ToApp, decode_response, encode_request, encode_update, read_message,
-    write_message,
+    FromApp, InstanceId, Program, ToApp, decode_response, encode_request, encode_update,
+    read_message, write_message,
 };
 use crate::storage::Storage;
 use crate::{AppHandle, AppHost, AppUpdate, Request, start};
@@ -130,13 +130,31 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     *lock(&storage) = stored;
                 }
             }
-            ToApp::Start { instance, url } => {
+            ToApp::Start {
+                instance,
+                url,
+                program,
+            } => {
                 let host = Host {
                     instance,
                     browser: browser.clone(),
                     storage: storage.clone(),
                 };
-                apps.insert(instance, start(payload, url, host));
+                match program {
+                    Program::App => {
+                        apps.insert(instance, start(payload, url, host));
+                    }
+                    // Read here, where a flaw in the reading could reach
+                    // nothing. A document is one commit and then silence.
+                    Program::Document => {
+                        host.update(match crate::document::to_mutations(&payload) {
+                            Ok(batch) => AppUpdate::Commit(batch),
+                            Err(error) => AppUpdate::Stopped(format!(
+                                "This document cannot be shown: {error}."
+                            )),
+                        })
+                    }
+                }
             }
             ToApp::Event {
                 instance,
