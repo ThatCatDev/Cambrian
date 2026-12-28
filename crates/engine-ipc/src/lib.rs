@@ -24,11 +24,20 @@ const MAX_PAYLOAD_LEN: u32 = 256 << 20;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToEngine {
     /// Load a URL in the engine's view.
-    Navigate { url: String },
+    Navigate {
+        url: String,
+    },
     /// The content area changed size. Sizes are in device pixels.
-    Resize { width: u32, height: u32, scale: f32 },
+    Resize {
+        width: u32,
+        height: u32,
+        scale: f32,
+    },
     /// Pointer moved. Coordinates are device pixels relative to the view.
-    MouseMove { x: f32, y: f32 },
+    MouseMove {
+        x: f32,
+        y: f32,
+    },
     /// Pointer left the view.
     MouseLeft,
     MouseButton {
@@ -38,11 +47,29 @@ pub enum ToEngine {
         down: bool,
     },
     /// Scroll by a pixel delta at a point.
-    Wheel { x: f32, y: f32, dx: f64, dy: f64 },
-    Key { key: Key, down: bool, modifiers: Modifiers },
+    Wheel {
+        x: f32,
+        y: f32,
+        dx: f64,
+        dy: f64,
+    },
+    Key {
+        key: Key,
+        down: bool,
+        modifiers: Modifiers,
+    },
     GoBack,
     GoForward,
     Reload,
+    /// Whether the view is on screen. A hidden view stops painting.
+    SetVisible {
+        visible: bool,
+    },
+    /// The user's answer to a [`FromEngine::PermissionRequest`].
+    PermissionResponse {
+        id: u64,
+        allow: bool,
+    },
     Shutdown,
 }
 
@@ -53,12 +80,54 @@ pub enum FromEngine {
     Ready,
     /// A painted frame. The payload is `width * height * 4` bytes of BGRA,
     /// top row first, premultiplied alpha.
-    Frame { width: u32, height: u32 },
-    UrlChanged { url: String },
-    TitleChanged { title: Option<String> },
-    LoadStatus { status: LoadStatus },
-    HistoryChanged { can_go_back: bool, can_go_forward: bool },
-    Crashed { reason: String },
+    Frame {
+        width: u32,
+        height: u32,
+    },
+    UrlChanged {
+        url: String,
+    },
+    TitleChanged {
+        title: Option<String>,
+    },
+    LoadStatus {
+        status: LoadStatus,
+    },
+    HistoryChanged {
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    /// The page's icon. The payload is `width * height * 4` bytes of BGRA,
+    /// top row first; an empty payload means the page has no icon.
+    Favicon {
+        width: u32,
+        height: u32,
+    },
+    /// The page asked to open a URL in a new view, for example through a link
+    /// with `target="_blank"` or `window.open`.
+    OpenTab {
+        url: String,
+    },
+    /// The page wants to use a feature that needs the user's consent. Until a
+    /// [`ToEngine::PermissionResponse`] with the same `id` arrives, it waits.
+    PermissionRequest {
+        id: u64,
+        feature: Permission,
+    },
+    Crashed {
+        reason: String,
+    },
+}
+
+/// A feature a page needs the user's permission for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Permission {
+    Location,
+    Notifications,
+    Camera,
+    Microphone,
+    /// Anything without its own wording in the shell yet.
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,8 +235,13 @@ mod tests {
     #[test]
     fn round_trips_messages_with_and_without_payload() {
         let mut buffer = Vec::new();
-        let navigate = ToEngine::Navigate { url: "https://example.org/".into() };
-        let frame = FromEngine::Frame { width: 2, height: 1 };
+        let navigate = ToEngine::Navigate {
+            url: "https://example.org/".into(),
+        };
+        let frame = FromEngine::Frame {
+            width: 2,
+            height: 1,
+        };
         let pixels = [1, 2, 3, 4, 5, 6, 7, 8];
         write_message(&mut buffer, &navigate, &[]).unwrap();
         write_message(&mut buffer, &frame, &pixels).unwrap();

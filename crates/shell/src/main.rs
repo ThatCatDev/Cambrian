@@ -1,172 +1,237 @@
-//! The browser shell: window, toolbar and the page view.
+//! The browser shell: window, tab strip, toolbar and the page view.
 
 mod engine;
+#[cfg(target_os = "macos")]
+mod page_layer;
+mod tab;
 
 use std::io;
-use std::sync::Arc;
 
-use engine_ipc::{FromEngine, LoadStatus, ToEngine};
+use engine_ipc::{Permission, ToEngine};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    RenderImage, ScrollEvent, Window, WindowBounds, WindowOptions, actions, canvas, div, img,
-    prelude::*, px, rgb, size,
+    ScrollEvent, Window, WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px,
+    rgb, size,
 };
 use gpui_platform::application;
-use image::{Frame, RgbaImage};
 
-use crate::engine::{Engine, EngineMessage};
+use crate::engine::{Engine, EngineEvent};
+use crate::tab::{Tab, TabId, TabRequest};
 
 const HOME_URL: &str = "https://servo.org/";
+const NEW_TAB_URL: &str = "about:blank";
+/// A page can ask for new tabs; this bounds how many it can pile up.
+const MAX_TABS: usize = 100;
 
-actions!(browser, [FocusAddressBar, Reload, GoBack, GoForward, Quit]);
+actions!(
+    browser,
+    [
+        FocusAddressBar,
+        Reload,
+        GoBack,
+        GoForward,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        Quit
+    ]
+);
+
+/// Starts an engine process for a tab and returns it with its event stream.
+type EngineSpawner = Box<dyn Fn() -> io::Result<(Engine, UnboundedReceiver<EngineEvent>)>>;
+
+/// The address bar's text while the user is editing it.
+struct AddressDraft {
+    text: String,
+    /// Set when the bar is first focused: the next edit replaces everything,
+    /// as with a selection.
+    all_selected: bool,
+}
 
 struct Browser {
-    /// `None` when the engine failed to start or has exited.
-    engine: Option<Engine>,
-    /// The most recent frame painted by the engine.
-    frame: Option<Arc<RenderImage>>,
-    /// Where the page is shown, in window coordinates, and the size last sent
-    /// to the engine in device pixels.
+    /// Never empty while the window is open.
+    tabs: Vec<Tab>,
+    active: usize,
+    next_tab_id: TabId,
+    spawn_engine: EngineSpawner,
+    /// Where the page is shown, in window coordinates.
     page_bounds: Bounds<Pixels>,
-    sent_size: Option<(u32, u32, f32)>,
-    /// Text in the address bar. Follows the page's URL unless being edited.
-    address: String,
-    title: Option<String>,
-    loading: bool,
-    can_go_back: bool,
-    can_go_forward: bool,
-    /// Shown in place of the page when the engine cannot run.
-    engine_error: Option<String>,
+    /// `Some` while the address bar is being edited.
+    address_draft: Option<AddressDraft>,
     address_focus: FocusHandle,
     page_focus: FocusHandle,
 }
 
 impl Browser {
-    /// `engine` is the engine process and its message stream, or why it could
-    /// not be started.
-    fn new(
-        engine: io::Result<(Engine, UnboundedReceiver<EngineMessage>)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(spawn_engine: EngineSpawner, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut browser = Self {
-            engine: None,
-            frame: None,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab_id: 0,
+            spawn_engine,
             page_bounds: Bounds::default(),
-            sent_size: None,
-            address: HOME_URL.into(),
-            title: None,
-            loading: false,
-            can_go_back: false,
-            can_go_forward: false,
-            engine_error: None,
+            address_draft: None,
             address_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
         };
-
-        match engine {
-            Ok((engine, mut messages)) => {
-                browser.engine = Some(engine);
-                cx.spawn_in(window, async move |this, cx| {
-                    while let Some(message) = messages.next().await {
-                        let updated = this.update_in(cx, |this, window, cx| {
-                            this.handle_engine_message(message, window, cx)
-                        });
-                        if updated.is_err() {
-                            return;
-                        }
-                    }
-                    // The stream ends when the engine process goes away.
-                    let _ = this.update(cx, |this, cx| {
-                        this.engine = None;
-                        this.engine_error
-                            .get_or_insert_with(|| "The page's engine process exited.".into());
-                        cx.notify();
-                    });
-                })
-                .detach();
-            },
-            Err(error) => {
-                browser.engine_error = Some(format!("Could not start the Servo engine: {error}"));
-            },
-        }
-
+        browser.open_tab(HOME_URL.into(), window, cx);
         window.focus(&browser.page_focus, cx);
         browser
     }
 
-    fn send(&mut self, command: ToEngine) {
-        if let Some(engine) = &mut self.engine {
-            engine.send(command);
-        }
+    fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active]
     }
 
-    fn handle_engine_message(
-        &mut self,
-        (message, payload): EngineMessage,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match message {
-            FromEngine::Ready => {
-                // Size first, so the first layout is already at the right width.
-                self.sent_size = None;
-                self.sync_page_size(window);
-                self.send(ToEngine::Navigate { url: self.address.clone() });
-            },
-            FromEngine::Frame { width, height } => {
-                let Some(pixels) = RgbaImage::from_raw(width, height, payload) else {
-                    return;
-                };
-                let frame = Arc::new(RenderImage::new([Frame::new(pixels)]));
-                if let Some(old) = self.frame.replace(frame) {
-                    // Frees the previous frame's texture; nothing else does.
-                    cx.drop_image(old, Some(window));
-                }
-            },
-            FromEngine::UrlChanged { url } => {
-                if !self.address_focus.is_focused(window) {
-                    self.address = url;
-                }
-            },
-            FromEngine::TitleChanged { title } => {
-                window.set_window_title(title.as_deref().unwrap_or("Browser"));
-                self.title = title;
-            },
-            FromEngine::LoadStatus { status } => {
-                self.loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
-            },
-            FromEngine::HistoryChanged { can_go_back, can_go_forward } => {
-                self.can_go_back = can_go_back;
-                self.can_go_forward = can_go_forward;
-            },
-            FromEngine::Crashed { reason } => {
-                self.engine_error = Some(format!("The page crashed: {reason}"));
-            },
+    fn active_tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    fn tab_index(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    /// Sends a command to the active tab's engine.
+    fn send(&mut self, command: ToEngine) {
+        self.active_tab_mut().send(command);
+    }
+
+    /// Opens a tab after the active one, with its own engine process, and
+    /// makes it the active tab.
+    fn open_tab(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() >= MAX_TABS {
+            return;
         }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+
+        let (engine, events) = match (self.spawn_engine)() {
+            Ok((engine, events)) => (Ok(engine), Some(events)),
+            Err(error) => (Err(error), None),
+        };
+        if let Some(mut events) = events {
+            cx.spawn_in(window, async move |this, cx| {
+                while let Some(event) = events.next().await {
+                    let updated = this.update_in(cx, |this, window, cx| {
+                        this.handle_engine_event(id, event, window, cx)
+                    });
+                    if updated.is_err() {
+                        return;
+                    }
+                }
+                // The stream ends when the engine process goes away.
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(index) = this.tab_index(id) {
+                        this.tabs[index].engine_exited();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+
+        let index = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.tabs.insert(index, Tab::new(id, url, engine));
+        self.activate_tab(index, window, cx);
+    }
+
+    fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = index;
+        self.address_draft = None;
+        let (bounds, scale) = (self.page_bounds, window.scale_factor());
+        for (position, tab) in self.tabs.iter_mut().enumerate() {
+            tab.set_visible(position == index);
+        }
+        // The window may have been resized while this tab was in the background.
+        self.active_tab_mut().sync_size(bounds, scale);
+        window.set_window_title(self.active_tab().label());
+        window.focus(&self.page_focus, cx);
         cx.notify();
     }
 
-    /// Records where the page is laid out and tells the engine when its size
-    /// in device pixels changes.
-    fn set_page_bounds(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
-        self.page_bounds = bounds;
-        self.sync_page_size(window);
-    }
-
-    fn sync_page_size(&mut self, window: &mut Window) {
-        let scale = window.scale_factor();
-        let width = (f32::from(self.page_bounds.size.width) * scale).round() as u32;
-        let height = (f32::from(self.page_bounds.size.height) * scale).round() as u32;
-        let size = (width, height, scale);
-        if width == 0 || height == 0 || self.sent_size == Some(size) {
+    /// Closes a tab and its engine. Closing the last tab closes the window.
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
             return;
         }
-        self.sent_size = Some(size);
-        self.send(ToEngine::Resize { width, height, scale });
+        if self.tabs.len() == 1 {
+            self.tabs[0].release_images(window, cx);
+            window.remove_window();
+            return;
+        }
+        let mut tab = self.tabs.remove(index);
+        tab.release_images(window, cx);
+        drop(tab);
+        // Keep the same tab active if it survives, else its right-hand neighbour.
+        let active = match index.cmp(&self.active) {
+            std::cmp::Ordering::Less => self.active - 1,
+            _ => self.active.min(self.tabs.len() - 1),
+        };
+        self.activate_tab(active, window, cx);
+    }
+
+    fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        let index = if forward {
+            self.active + 1
+        } else {
+            self.active + count - 1
+        } % count;
+        self.activate_tab(index, window, cx);
+    }
+
+    fn handle_engine_event(
+        &mut self,
+        id: TabId,
+        event: EngineEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Events for a tab that has been closed are dropped.
+        let Some(index) = self.tab_index(id) else {
+            return;
+        };
+        let is_active = index == self.active;
+        match event {
+            EngineEvent::Message(message, payload) => {
+                let bounds = self.page_bounds;
+                let request = self.tabs[index]
+                    .handle_message(message, payload, bounds, is_active, window, cx);
+                match request {
+                    Some(TabRequest::OpenTab(url)) => self.open_tab(url, window, cx),
+                    None => {}
+                }
+                if is_active {
+                    window.set_window_title(self.active_tab().label());
+                }
+                cx.notify();
+            }
+            #[cfg(target_os = "macos")]
+            EngineEvent::Surface(surface) => {
+                if self.tabs[index].show_surface(surface, window, cx) {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Records where the page is laid out and tells the active tab's engine
+    /// when its size in device pixels changes.
+    fn set_page_bounds(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        self.page_bounds = bounds;
+        let scale = window.scale_factor();
+        self.active_tab_mut().sync_size(bounds, scale);
     }
 
     /// Converts a window position to device pixels relative to the page.
@@ -176,38 +241,72 @@ impl Browser {
         (f32::from(local.x) * scale, f32::from(local.y) * scale)
     }
 
-    fn navigate_to_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = normalize_address(&self.address);
-        self.address = url.clone();
-        self.send(ToEngine::Navigate { url });
+    /// Whether the address bar is showing the user's draft rather than the page's URL.
+    fn editing_address(&self, window: &Window) -> bool {
+        self.address_draft.is_some() && self.address_focus.is_focused(window)
+    }
+
+    fn focus_address_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = &self.active_tab().url;
+        let text = if url == NEW_TAB_URL {
+            String::new()
+        } else {
+            url.clone()
+        };
+        self.address_draft = Some(AddressDraft {
+            text,
+            all_selected: true,
+        });
+        window.focus(&self.address_focus, cx);
+        cx.notify();
+    }
+
+    fn stop_editing_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_draft = None;
         window.focus(&self.page_focus, cx);
         cx.notify();
     }
 
-    fn on_address_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_address_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keystroke = &event.keystroke;
+        let command = keystroke.modifiers.platform;
+        let Some(draft) = &mut self.address_draft else {
+            return;
+        };
         match keystroke.key.as_str() {
-            "enter" => return self.navigate_to_address(window, cx),
-            "escape" => window.focus(&self.page_focus, cx),
+            "enter" => {
+                let url = normalize_address(&draft.text);
+                if !url.is_empty() {
+                    self.active_tab_mut().navigate(url);
+                }
+                self.stop_editing_address(window, cx);
+            }
+            "escape" => self.stop_editing_address(window, cx),
             "backspace" => {
-                if keystroke.modifiers.platform {
-                    self.address.clear();
+                if command || draft.all_selected {
+                    draft.text.clear();
                 } else {
-                    self.address.pop();
+                    draft.text.pop();
                 }
-            },
-            "v" if keystroke.modifiers.platform => {
+                draft.all_selected = false;
+            }
+            "a" if command => draft.all_selected = true,
+            "v" if command => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.address.push_str(text.trim());
+                    draft.insert(text.trim());
                 }
-            },
-            "a" if keystroke.modifiers.platform => self.address.clear(),
-            _ => {
-                let modified = keystroke.modifiers.platform || keystroke.modifiers.control;
-                match &keystroke.key_char {
-                    Some(text) if !modified => self.address.push_str(text),
-                    _ => return,
-                }
+            }
+            // Moving the caret ends the selection; there is only an end-of-text caret so far.
+            "left" | "right" | "home" | "end" => draft.all_selected = false,
+            _ => match &keystroke.key_char {
+                Some(text) if !command && !keystroke.modifiers.control => draft.insert(text),
+                // Anything else, such as a shortcut, is not the address bar's to handle.
+                _ => return,
             },
         }
         cx.stop_propagation();
@@ -228,7 +327,11 @@ impl Browser {
             alt: keystroke.modifiers.alt,
             meta: keystroke.modifiers.platform,
         };
-        self.send(ToEngine::Key { key, down, modifiers });
+        self.send(ToEngine::Key {
+            key,
+            down,
+            modifiers,
+        });
         cx.stop_propagation();
     }
 
@@ -241,7 +344,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         if down {
+            self.address_draft = None;
             window.focus(&self.page_focus, cx);
+            cx.notify();
         }
         let button = match button {
             MouseButton::Left => engine_ipc::MouseButton::Primary,
@@ -251,6 +356,105 @@ impl Browser {
         };
         let (x, y) = self.page_point(position, window);
         self.send(ToEngine::MouseButton { x, y, button, down });
+    }
+
+    fn answer_permission_request(&mut self, allow: bool, cx: &mut Context<Self>) {
+        self.active_tab_mut().answer_permission_request(allow);
+        cx.notify();
+    }
+
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
+            let active = index == self.active;
+            div()
+                .id(("tab", tab.id as usize))
+                .group("tab")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(220.0))
+                .h_7()
+                .px_2()
+                .gap_2()
+                .items_center()
+                .rounded_md()
+                .text_sm()
+                .text_color(rgb(if active { 0xf0f0f0 } else { 0xa0a0a0 }))
+                .when(active, |tab| tab.bg(rgb(0x3a3a3a)))
+                .when(!active, |tab| tab.hover(|style| style.bg(rgb(0x2c2c2c))))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_tab(index, window, cx);
+                }))
+                .child(match (&tab.favicon, tab.loading) {
+                    (_, true) => div()
+                        .flex_none()
+                        .size_2()
+                        .mx_1()
+                        .rounded_full()
+                        .bg(rgb(0x4a90d9))
+                        .into_any_element(),
+                    (Some(icon), false) => {
+                        img(icon.clone()).flex_none().size_4().into_any_element()
+                    }
+                    (None, false) => div().flex_none().size_4().into_any_element(),
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(tab.label().to_owned()),
+                )
+                .child(
+                    div()
+                        .id(("close-tab", tab.id as usize))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size_5()
+                        .rounded_sm()
+                        .text_color(rgb(0xa0a0a0))
+                        .hover(|style| style.bg(rgb(0x555555)).text_color(rgb(0xffffff)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // Closing must not also activate the tab underneath.
+                            cx.stop_propagation();
+                            this.close_tab(index, window, cx);
+                        }))
+                        .child("×"),
+                )
+        });
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .h_9()
+            // Leaves room for the window's close, minimise and zoom buttons.
+            .pl(px(78.0))
+            .pr_2()
+            .bg(rgb(0x1e1e1e))
+            .children(tabs)
+            .child(
+                div()
+                    .id("new-tab")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size_7()
+                    .rounded_md()
+                    .text_color(rgb(0xdddddd))
+                    .hover(|style| style.bg(rgb(0x3a3a3a)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
+                    .child("+"),
+            )
+    }
+
+    fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(NEW_TAB_URL.into(), window, cx);
+        self.focus_address_bar(window, cx);
     }
 
     fn toolbar_button(
@@ -277,14 +481,17 @@ impl Browser {
             })
             .child(label)
     }
-}
 
-impl Render for Browser {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editing = self.address_focus.is_focused(window);
-        let weak = cx.weak_entity();
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.active_tab();
+        let editing = self.editing_address(window);
+        let (address, all_selected) = match &self.address_draft {
+            Some(draft) if editing => (draft.text.clone(), draft.all_selected),
+            _ if tab.url == NEW_TAB_URL => (String::new(), false),
+            _ => (tab.url.clone(), false),
+        };
 
-        let toolbar = div()
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -294,11 +501,11 @@ impl Render for Browser {
             .bg(rgb(0x262626))
             .border_b_1()
             .border_color(rgb(0x3a3a3a))
-            .child(self.toolbar_button("back", "‹", self.can_go_back, || ToEngine::GoBack, cx))
+            .child(self.toolbar_button("back", "‹", tab.can_go_back, || ToEngine::GoBack, cx))
             .child(self.toolbar_button(
                 "forward",
                 "›",
-                self.can_go_forward,
+                tab.can_go_forward,
                 || ToEngine::GoForward,
                 cx,
             ))
@@ -309,8 +516,9 @@ impl Render for Browser {
                     .track_focus(&self.address_focus)
                     .on_key_down(cx.listener(Self::on_address_key))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        window.focus(&this.address_focus, cx);
-                        cx.notify();
+                        if !this.editing_address(window) {
+                            this.focus_address_bar(window, cx);
+                        }
                     }))
                     .flex_1()
                     .min_w_0()
@@ -325,34 +533,84 @@ impl Render for Browser {
                     .text_sm()
                     .text_color(rgb(0xe6e6e6))
                     .overflow_hidden()
-                    .child(if editing {
-                        format!("{}▏", self.address)
-                    } else {
-                        self.address.clone()
+                    .child(
+                        div()
+                            .when(all_selected && !address.is_empty(), |text| {
+                                text.bg(rgb(0x264f78))
+                            })
+                            .child(address),
+                    )
+                    // A caret at the end of the text, where typing goes.
+                    .when(editing && !all_selected, |bar| {
+                        bar.child(div().w(px(1.0)).h_4().bg(rgb(0xe6e6e6)))
                     }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w_16()
-                    .text_xs()
-                    .text_color(rgb(0x888888))
-                    .child(if self.loading { "Loading…" } else { "" }),
-            );
+    }
 
-        let page = div()
-            .id("page")
-            .track_focus(&self.page_focus)
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .bg(rgb(0xffffff))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                this.on_page_key(&event.keystroke, true, cx)
-            }))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                this.on_page_key(&event.keystroke, false, cx)
-            }))
+    /// A bar asking the user to answer the active tab's oldest permission request.
+    fn render_permission_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let tab = self.active_tab();
+        let (_, permission) = tab.permission_requests.front()?;
+        let wants = match permission {
+            Permission::Location => "know your location",
+            Permission::Notifications => "show notifications",
+            Permission::Camera => "use your camera",
+            Permission::Microphone => "use your microphone",
+            Permission::Other => "use a feature that needs your permission",
+        };
+        let button =
+            |id: &'static str, label: &'static str, allow: bool, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(if allow { 0x2f6fb5 } else { 0x444444 }))
+                    .hover(|style| style.bg(rgb(if allow { 0x3b82d0 } else { 0x555555 })))
+                    .text_color(rgb(0xffffff))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_permission_request(allow, cx);
+                    }))
+                    .child(label)
+            };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(0x2d2d2d))
+                .border_b_1()
+                .border_color(rgb(0x3a3a3a))
+                .text_sm()
+                .text_color(rgb(0xe6e6e6))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(format!("{} wants to {wants}.", tab.site())),
+                )
+                .child(button("permission-block", "Block", false, cx))
+                .child(button("permission-allow", "Allow", true, cx)),
+        )
+    }
+
+    fn render_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.active_tab();
+        let weak = cx.weak_entity();
+
+        // Mouse input is taken by an overlay painted above the page content.
+        // A native view receives the mouse itself unless something above it
+        // blocks it, and the overlay does, so input takes the same route
+        // whether frames arrive as surfaces or as pixels.
+        let input = div()
+            .id("page-input")
+            .absolute()
+            .size_full()
+            .occlude()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
                 let (x, y) = this.page_point(event.position, window);
                 this.send(ToEngine::MouseMove { x, y });
@@ -373,22 +631,46 @@ impl Render for Browser {
                     dy: f64::from(f32::from(delta.y) * scale),
                 });
             }));
-        let page = [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+        let input = [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
             .into_iter()
-            .fold(page, |page, button| {
-                page.on_mouse_down(
-                    button,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        this.on_page_mouse_button(event.position, button, true, window, cx)
-                    }),
-                )
-                .on_mouse_up(
-                    button,
-                    cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                        this.on_page_mouse_button(event.position, button, false, window, cx)
-                    }),
-                )
-            })
+            .fold(input, |input, button| {
+                input
+                    .on_mouse_down(
+                        button,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.on_page_mouse_button(event.position, button, true, window, cx)
+                        }),
+                    )
+                    .on_mouse_up(
+                        button,
+                        cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                            this.on_page_mouse_button(event.position, button, false, window, cx)
+                        }),
+                    )
+            });
+
+        #[cfg(target_os = "macos")]
+        let surface_view = match &tab.surface_view {
+            tab::SurfaceView::Showing { view, .. } => Some(view.clone()),
+            _ => None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let surface_view: Option<gpui::Empty> = None;
+
+        div()
+            // Keyed by tab, so one tab's element state never carries over to another.
+            .id(("page", tab.id as usize))
+            .track_focus(&self.page_focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .bg(rgb(0xffffff))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.on_page_key(&event.keystroke, true, cx)
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.on_page_key(&event.keystroke, false, cx)
+            }))
             // Reports the page's laid-out bounds, which decide the size the engine renders at.
             .child(
                 canvas(
@@ -400,10 +682,19 @@ impl Render for Browser {
                 .absolute()
                 .size_full(),
             )
-            .when_some(self.frame.clone(), |page, frame| {
-                page.child(img(frame).absolute().size_full().object_fit(ObjectFit::Fill))
+            .when_some(tab.frame.clone(), |page, frame| {
+                page.child(
+                    img(frame)
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
             })
-            .when_some(self.engine_error.clone(), |page, error| {
+            .when_some(surface_view, |page, view| {
+                page.child(div().absolute().size_full().child(view))
+            })
+            .child(input)
+            .when_some(tab.error.clone(), |page, error| {
                 page.child(
                     div()
                         .absolute()
@@ -415,29 +706,57 @@ impl Render for Browser {
                         .text_color(rgb(0xe6e6e6))
                         .child(error),
                 )
-            });
+            })
+    }
+}
 
+impl AddressDraft {
+    /// Types text at the caret, replacing everything if all of it is selected.
+    fn insert(&mut self, text: &str) {
+        if std::mem::take(&mut self.all_selected) {
+            self.text.clear();
+        }
+        self.text.push_str(text);
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(0x1e1e1e))
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
-                window.focus(&this.address_focus, cx);
-                cx.notify();
+                this.focus_address_bar(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Reload, _, _| this.send(ToEngine::Reload)))
             .on_action(cx.listener(|this, _: &GoBack, _, _| this.send(ToEngine::GoBack)))
             .on_action(cx.listener(|this, _: &GoForward, _, _| this.send(ToEngine::GoForward)))
-            .child(toolbar)
-            .child(page)
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.active, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.step_tab(false, window, cx);
+            }))
+            .child(self.render_tab_strip(cx))
+            .child(self.render_toolbar(window, cx))
+            .children(self.render_permission_prompt(cx))
+            .child(self.render_page(cx))
     }
 }
 
-/// Turns what was typed in the address bar into a URL to load.
+/// Turns what was typed in the address bar into a URL to load. Empty input
+/// gives an empty string.
 fn normalize_address(input: &str) -> String {
     let input = input.trim();
-    if input.contains("://") || input.starts_with("about:") || input.starts_with("data:") {
+    if input.is_empty()
+        || input.contains("://")
+        || input.starts_with("about:")
+        || input.starts_with("data:")
+    {
         input.to_owned()
     } else if input.starts_with("localhost") || input.starts_with("127.0.0.1") {
         format!("http://{input}")
@@ -475,6 +794,12 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-r", Reload, None),
         KeyBinding::new("cmd-[", GoBack, None),
         KeyBinding::new("cmd-]", GoForward, None),
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
 }
@@ -483,14 +808,27 @@ fn main() {
     application().run(|cx: &mut App| {
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        // The browser is a single window; closing it ends the app.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let bounds = Bounds::centered(None, size(px(1100.0), px(750.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    // The tab strip sits in the title bar's place.
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(12.0), px(11.0))),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Browser::new(Engine::spawn_servo(), window, cx)),
+            |window, cx| cx.new(|cx| Browser::new(Box::new(Engine::spawn_servo), window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -499,61 +837,102 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::mpsc::Receiver;
 
+    use engine_ipc::FromEngine;
     use futures::channel::mpsc::{UnboundedSender, unbounded};
-    use gpui::{Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, ScrollDelta, TestAppContext, VisualTestContext, point};
 
     use super::*;
 
     #[test]
     fn address_gets_a_scheme_when_it_has_none() {
         assert_eq!(normalize_address(" servo.org "), "https://servo.org");
-        assert_eq!(normalize_address("localhost:8000/x"), "http://localhost:8000/x");
-        assert_eq!(normalize_address("http://example.org/"), "http://example.org/");
+        assert_eq!(
+            normalize_address("localhost:8000/x"),
+            "http://localhost:8000/x"
+        );
+        assert_eq!(
+            normalize_address("http://example.org/"),
+            "http://example.org/"
+        );
         assert_eq!(normalize_address("about:blank"), "about:blank");
+        assert_eq!(normalize_address("   "), "");
     }
 
-    /// A browser window wired to a fake engine.
+    /// The shell's ends of one fake engine.
+    struct FakeEngine {
+        commands: Receiver<ToEngine>,
+        events: UnboundedSender<EngineEvent>,
+    }
+
+    /// A browser window whose tabs get fake engines, in the order the tabs were opened.
     struct Harness<'a> {
         browser: Entity<Browser>,
         cx: &'a mut VisualTestContext,
-        commands: Receiver<ToEngine>,
-        from_engine: UnboundedSender<EngineMessage>,
+        engines: Rc<RefCell<Vec<FakeEngine>>>,
     }
 
     impl<'a> Harness<'a> {
+        /// Opens the window; its first tab's engine has said it is ready.
         fn new(cx: &'a mut TestAppContext) -> Self {
             cx.update(bind_keys);
-            let (engine, commands) = Engine::fake();
-            let (from_engine, messages) = unbounded();
-            let (browser, cx) =
-                cx.add_window_view(|window, cx| Browser::new(Ok((engine, messages)), window, cx));
-            let mut harness = Self { browser, cx, commands, from_engine };
-            harness.engine_says(FromEngine::Ready);
+            let engines = Rc::new(RefCell::new(Vec::new()));
+            let spawner: EngineSpawner = Box::new({
+                let engines = engines.clone();
+                move || {
+                    let (engine, commands) = Engine::fake();
+                    let (events, receiver) = unbounded();
+                    engines.borrow_mut().push(FakeEngine { commands, events });
+                    Ok((engine, receiver))
+                }
+            });
+            let (browser, cx) = cx.add_window_view(|window, cx| Browser::new(spawner, window, cx));
+            let mut harness = Self {
+                browser,
+                cx,
+                engines,
+            };
+            harness.engine_says(0, FromEngine::Ready);
             harness
         }
 
-        fn engine_says(&mut self, message: FromEngine) {
-            self.from_engine.unbounded_send((message, Vec::new())).unwrap();
+        fn engine_says(&mut self, engine: usize, message: FromEngine) {
+            self.engines.borrow()[engine]
+                .events
+                .unbounded_send(EngineEvent::Message(message, Vec::new()))
+                .unwrap();
             self.cx.run_until_parked();
         }
 
-        /// Commands sent to the engine since the last call.
-        fn sent(&mut self) -> Vec<ToEngine> {
+        /// Commands sent to an engine since the last call.
+        fn sent(&mut self, engine: usize) -> Vec<ToEngine> {
             self.cx.run_until_parked();
-            self.commands.try_iter().collect()
+            self.engines.borrow()[engine].commands.try_iter().collect()
         }
 
         fn page_bounds(&mut self) -> Bounds<Pixels> {
-            self.browser.read_with(self.cx, |browser, _| browser.page_bounds)
+            self.browser
+                .read_with(self.cx, |browser, _| browser.page_bounds)
+        }
+
+        /// The URLs of the open tabs in strip order, and which one is active.
+        fn tabs(&mut self) -> (Vec<String>, usize) {
+            self.browser.read_with(self.cx, |browser, _| {
+                (
+                    browser.tabs.iter().map(|tab| tab.url.clone()).collect(),
+                    browser.active,
+                )
+            })
         }
     }
 
     #[gpui::test]
     fn sizes_the_engine_to_the_page_area_and_loads_the_home_page(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
-        let sent = harness.sent();
+        let sent = harness.sent(0);
         let page = harness.page_bounds();
         let scale = harness.cx.update(|window, _| window.scale_factor());
 
@@ -563,13 +942,16 @@ mod tests {
             height: (f32::from(page.size.height) * scale).round() as u32,
             scale,
         }));
-        assert!(sent.contains(&ToEngine::Navigate { url: HOME_URL.into() }));
+        assert!(sent.contains(&ToEngine::SetVisible { visible: true }));
+        assert!(sent.contains(&ToEngine::Navigate {
+            url: HOME_URL.into()
+        }));
     }
 
     #[gpui::test]
     fn forwards_page_input_in_device_pixels_relative_to_the_page(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
-        harness.sent();
+        harness.sent(0);
         let page = harness.page_bounds();
         let scale = harness.cx.update(|window, _| window.scale_factor());
         let position = page.origin + point(px(10.0), px(20.0));
@@ -581,17 +963,32 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            harness.sent(),
-            [ToEngine::Wheel { x, y, dx: 0.0, dy: f64::from(-30.0 * scale) }]
+            harness.sent(0),
+            [ToEngine::Wheel {
+                x,
+                y,
+                dx: 0.0,
+                dy: f64::from(-30.0 * scale)
+            }]
         );
 
         harness.cx.simulate_click(position, Modifiers::default());
         let button = engine_ipc::MouseButton::Primary;
         assert_eq!(
-            harness.sent(),
+            harness.sent(0),
             [
-                ToEngine::MouseButton { x, y, button, down: true },
-                ToEngine::MouseButton { x, y, button, down: false },
+                ToEngine::MouseButton {
+                    x,
+                    y,
+                    button,
+                    down: true
+                },
+                ToEngine::MouseButton {
+                    x,
+                    y,
+                    button,
+                    down: false
+                },
             ]
         );
     }
@@ -599,38 +996,225 @@ mod tests {
     #[gpui::test]
     fn toolbar_clicks_do_not_reach_the_page(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
-        harness.sent();
+        harness.sent(0);
         let page = harness.page_bounds();
-        let in_toolbar = point(page.origin.x + page.size.width / 2.0, page.origin.y - px(10.0));
+        // The far right of the toolbar's row, past the address bar's text.
+        let in_toolbar = point(
+            page.origin.x + page.size.width - px(4.0),
+            page.origin.y - px(4.0),
+        );
 
         harness.cx.simulate_click(in_toolbar, Modifiers::default());
-        assert_eq!(harness.sent(), []);
+        assert_eq!(harness.sent(0), []);
     }
 
     #[gpui::test]
-    fn typing_in_the_address_bar_navigates_and_page_keys_go_to_the_engine(
-        cx: &mut TestAppContext,
-    ) {
+    fn typing_in_the_address_bar_navigates_and_page_keys_go_to_the_engine(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
-        harness.sent();
+        harness.sent(0);
 
         // With the page focused, keys go to the engine. (The test window only
         // simulates the key going down.)
         harness.cx.simulate_keystrokes("down");
         let key = engine_ipc::Key::Named(engine_ipc::NamedKey::ArrowDown);
         let modifiers = engine_ipc::Modifiers::default();
-        assert_eq!(harness.sent(), [ToEngine::Key { key, down: true, modifiers }]);
+        assert_eq!(
+            harness.sent(0),
+            [ToEngine::Key {
+                key,
+                down: true,
+                modifiers
+            }]
+        );
 
-        // In the address bar they edit the address instead.
-        harness.cx.simulate_keystrokes("cmd-l cmd-a");
+        // Focusing the address bar selects the URL, so typing replaces it.
+        harness.cx.simulate_keystrokes("cmd-l");
         harness.cx.simulate_input("example.org");
-        assert_eq!(harness.sent(), []);
+        assert_eq!(harness.sent(0), []);
         harness.cx.simulate_keystrokes("enter");
-        assert_eq!(harness.sent(), [ToEngine::Navigate { url: "https://example.org".into() }]);
+        assert_eq!(
+            harness.sent(0),
+            [ToEngine::Navigate {
+                url: "https://example.org".into()
+            }]
+        );
 
-        // The address follows the page once editing is over.
-        harness.engine_says(FromEngine::UrlChanged { url: "https://example.org/".into() });
-        let address = harness.browser.read_with(harness.cx, |browser, _| browser.address.clone());
-        assert_eq!(address, "https://example.org/");
+        // The tab follows the page from there.
+        harness.engine_says(
+            0,
+            FromEngine::UrlChanged {
+                url: "https://example.org/".into(),
+            },
+        );
+        assert_eq!(harness.tabs(), (vec!["https://example.org/".to_owned()], 0));
+    }
+
+    #[gpui::test]
+    fn escape_abandons_an_address_edit(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("elsewhere.example");
+        harness.cx.simulate_keystrokes("escape");
+        // Focus is back on the page: a key goes to the engine, and nothing navigated.
+        harness.cx.simulate_keystrokes("down");
+        let sent = harness.sent(0);
+        assert!(matches!(sent[..], [ToEngine::Key { .. }]), "{sent:?}");
+        assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
+    }
+
+    #[gpui::test]
+    fn each_tab_has_its_own_engine_and_only_the_active_one_is_visible(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+
+        // A new tab opens next to the active one, becomes active and hides the first.
+        harness.cx.dispatch_action(NewTab);
+        assert_eq!(
+            harness.tabs(),
+            (vec![HOME_URL.to_owned(), NEW_TAB_URL.to_owned()], 1)
+        );
+        assert_eq!(harness.sent(0), [ToEngine::SetVisible { visible: false }]);
+        harness.engine_says(1, FromEngine::Ready);
+        let sent = harness.sent(1);
+        assert!(
+            sent.contains(&ToEngine::SetVisible { visible: true }),
+            "{sent:?}"
+        );
+        assert!(
+            sent.contains(&ToEngine::Navigate {
+                url: NEW_TAB_URL.into()
+            }),
+            "{sent:?}"
+        );
+
+        // A new tab starts in the address bar, and what is typed loads in that tab only.
+        harness.cx.simulate_input("example.org");
+        harness.cx.simulate_keystrokes("enter");
+        assert_eq!(
+            harness.sent(1),
+            [ToEngine::Navigate {
+                url: "https://example.org".into()
+            }]
+        );
+        assert_eq!(harness.sent(0), []);
+
+        // Switching back swaps which engine is visible and which gets input.
+        harness.cx.dispatch_action(PreviousTab);
+        assert_eq!(harness.sent(0), [ToEngine::SetVisible { visible: true }]);
+        assert_eq!(harness.sent(1), [ToEngine::SetVisible { visible: false }]);
+        harness.cx.dispatch_action(Reload);
+        assert_eq!(harness.sent(0), [ToEngine::Reload]);
+        assert_eq!(harness.sent(1), []);
+
+        // A background tab's page state does not leak into the active tab.
+        harness.engine_says(
+            1,
+            FromEngine::UrlChanged {
+                url: "https://example.org/".into(),
+            },
+        );
+        assert_eq!(
+            harness.tabs(),
+            (
+                vec![HOME_URL.to_owned(), "https://example.org/".to_owned()],
+                0
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_shuts_its_engine_down_and_activates_a_neighbour(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.cx.dispatch_action(NewTab);
+        harness.engine_says(1, FromEngine::Ready);
+        harness.sent(0);
+        harness.sent(1);
+
+        harness.cx.dispatch_action(CloseTab);
+        assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
+        assert_eq!(harness.sent(1), [ToEngine::Shutdown]);
+        assert_eq!(harness.sent(0), [ToEngine::SetVisible { visible: true }]);
+
+        // Late messages from the closed tab's engine are ignored.
+        harness.engine_says(
+            1,
+            FromEngine::UrlChanged {
+                url: "https://late.example/".into(),
+            },
+        );
+        assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
+    }
+
+    #[gpui::test]
+    fn a_page_asking_for_a_new_view_gets_a_new_tab(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+
+        harness.engine_says(
+            0,
+            FromEngine::OpenTab {
+                url: "https://popup.example/".into(),
+            },
+        );
+        assert_eq!(
+            harness.tabs(),
+            (
+                vec![HOME_URL.to_owned(), "https://popup.example/".to_owned()],
+                1
+            )
+        );
+        harness.engine_says(1, FromEngine::Ready);
+        assert!(harness.sent(1).contains(&ToEngine::Navigate {
+            url: "https://popup.example/".into()
+        }));
+    }
+
+    #[gpui::test]
+    fn permission_requests_wait_for_the_user_and_are_answered_in_order(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+
+        harness.engine_says(
+            0,
+            FromEngine::PermissionRequest {
+                id: 7,
+                feature: Permission::Camera,
+            },
+        );
+        harness.engine_says(
+            0,
+            FromEngine::PermissionRequest {
+                id: 8,
+                feature: Permission::Location,
+            },
+        );
+        // Nothing is answered until the user chooses. (The prompt takes room
+        // from the page, so the engine does hear about its new size.)
+        let sent = harness.sent(0);
+        assert!(
+            sent.iter()
+                .all(|command| matches!(command, ToEngine::Resize { .. })),
+            "{sent:?}"
+        );
+
+        harness.browser.update(harness.cx, |browser, cx| {
+            browser.answer_permission_request(false, cx)
+        });
+        assert_eq!(
+            harness.sent(0),
+            [ToEngine::PermissionResponse {
+                id: 7,
+                allow: false
+            }]
+        );
+        harness.browser.update(harness.cx, |browser, cx| {
+            browser.answer_permission_request(true, cx)
+        });
+        let sent = harness.sent(0);
+        assert_eq!(sent[0], ToEngine::PermissionResponse { id: 8, allow: true });
+        // With the prompt gone the page gets its room back.
+        assert!(matches!(sent[1..], [ToEngine::Resize { .. }]), "{sent:?}");
     }
 }

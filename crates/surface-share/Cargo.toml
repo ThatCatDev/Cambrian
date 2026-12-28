@@ -1,0 +1,13 @@
+[package]
+name = "surface-share"
+description = "Passes GPU surfaces from a content-engine process to the shell (macOS: IOSurface over a Mach port)."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+# Like engine-ipc, this is compiled into both the shell and the Servo engine
+# workspaces, so it talks to the system through raw FFI and depends on nothing
+# either of them pins.
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.6"

@@ -32,7 +32,28 @@ struct State {
     can_go_back: bool,
     /// Blue, green and red of the latest full-size frame's top-left pixel.
     top_left: Option<[u8; 3]>,
+    /// Frames received as pixels over the socket.
+    frames: usize,
+    /// Size and byte count of the latest icon.
+    favicon: Option<(u32, u32, usize)>,
+    opened_tabs: Vec<String>,
+    permission_requests: Vec<(u64, engine_ipc::Permission)>,
 }
+
+/// Repaints the whole page on every animation frame.
+const ANIMATED: &str = r#"<!doctype html><title>Probe animated</title>
+<style>body{margin:0}</style><body>
+<script>let n = 0; (function step() { document.body.style.background = n++ % 2 ? 'red' : 'blue'; requestAnimationFrame(step); })();</script>"#;
+
+/// A link that opens in a new view, and an icon.
+const EXTRAS: &str = r#"<!doctype html><title>Probe extras</title>
+<link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==">
+<style>body{margin:0} a{display:block;height:100px;background:red}</style>
+<a target="_blank" href="/second">new view</a>"#;
+
+/// Asks for a permission and shows the answer in the title.
+const ASKS: &str = r#"<!doctype html><title>Probe asking</title><body>
+<script>Notification.requestPermission().then(answer => { document.title = "answer: " + answer; });</script>"#;
 
 struct Engine {
     child: Child,
@@ -42,9 +63,10 @@ struct Engine {
 }
 
 impl Engine {
-    fn spawn() -> Self {
+    fn spawn(arguments: &[&str]) -> Self {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_browser-servo"))
+            .args(arguments)
             .stdin(Stdio::from(OwnedFd::from(theirs)))
             .spawn()
             .unwrap();
@@ -57,7 +79,12 @@ impl Engine {
                 }
             }
         });
-        Self { child, socket: ours, messages, state: State::default() }
+        Self {
+            child,
+            socket: ours,
+            messages,
+            state: State::default(),
+        }
     }
 
     fn send(&mut self, command: ToEngine) {
@@ -74,16 +101,27 @@ impl Engine {
             };
             match message {
                 FromEngine::Ready => self.state.ready = true,
-                FromEngine::Frame { width: WIDTH, height: HEIGHT } => {
+                FromEngine::Frame {
+                    width: WIDTH,
+                    height: HEIGHT,
+                } => {
                     self.state.top_left = Some([payload[0], payload[1], payload[2]]);
-                },
-                FromEngine::Frame { .. } => {},
+                    self.state.frames += 1;
+                }
+                FromEngine::Frame { .. } => self.state.frames += 1,
                 FromEngine::UrlChanged { url } => self.state.url = url,
                 FromEngine::TitleChanged { title } => self.state.title = title,
                 FromEngine::LoadStatus { status } => self.state.load_status = Some(status),
                 FromEngine::HistoryChanged { can_go_back, .. } => {
                     self.state.can_go_back = can_go_back;
-                },
+                }
+                FromEngine::Favicon { width, height } => {
+                    self.state.favicon = Some((width, height, payload.len()));
+                }
+                FromEngine::OpenTab { url } => self.state.opened_tabs.push(url),
+                FromEngine::PermissionRequest { id, feature } => {
+                    self.state.permission_requests.push((id, feature));
+                }
                 FromEngine::Crashed { reason } => panic!("engine reported a crash: {reason}"),
             }
         }
@@ -123,9 +161,16 @@ fn respond(mut stream: TcpStream) {
     let body = match request_line.split_whitespace().nth(1) {
         Some("/") => INDEX,
         Some("/second") => SECOND,
+        Some("/animated") => ANIMATED,
+        Some("/extras") => EXTRAS,
+        Some("/asks") => ASKS,
         _ => "",
     };
-    let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+    let status = if body.is_empty() {
+        "404 Not Found"
+    } else {
+        "200 OK"
+    };
     let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -142,11 +187,15 @@ fn paints_scrolls_follows_links_and_goes_back() {
     let base = serve_pages();
     let index = format!("{base}/");
     let second = format!("{base}/second");
-    let mut engine = Engine::spawn();
+    let mut engine = Engine::spawn(&[]);
     engine.wait_until("the engine to be ready", |state| state.ready);
 
     // Navigating immediately after startup must not be dropped.
-    engine.send(ToEngine::Resize { width: WIDTH, height: HEIGHT, scale: 1.0 });
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
     engine.send(ToEngine::Navigate { url: index.clone() });
     engine.wait_until("the index page to load and paint its link", |state| {
         state.url == index
@@ -156,15 +205,37 @@ fn paints_scrolls_follows_links_and_goes_back() {
     });
 
     // Scrolling down by more than the link's height brings the blue band to the top.
-    engine.send(ToEngine::Wheel { x: 200.0, y: 150.0, dx: 0.0, dy: -500.0 });
+    engine.send(ToEngine::Wheel {
+        x: 200.0,
+        y: 150.0,
+        dx: 0.0,
+        dy: -500.0,
+    });
     engine.wait_until("the page to scroll", |state| state.top_left == Some(BLUE));
-    engine.send(ToEngine::Wheel { x: 200.0, y: 150.0, dx: 0.0, dy: 5000.0 });
-    engine.wait_until("the page to scroll back", |state| state.top_left == Some(RED));
+    engine.send(ToEngine::Wheel {
+        x: 200.0,
+        y: 150.0,
+        dx: 0.0,
+        dy: 5000.0,
+    });
+    engine.wait_until("the page to scroll back", |state| {
+        state.top_left == Some(RED)
+    });
 
     // Clicking the link navigates.
     engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
-    engine.send(ToEngine::MouseButton { x: 200.0, y: 50.0, button: MouseButton::Primary, down: true });
-    engine.send(ToEngine::MouseButton { x: 200.0, y: 50.0, button: MouseButton::Primary, down: false });
+    engine.send(ToEngine::MouseButton {
+        x: 200.0,
+        y: 50.0,
+        button: MouseButton::Primary,
+        down: true,
+    });
+    engine.send(ToEngine::MouseButton {
+        x: 200.0,
+        y: 50.0,
+        button: MouseButton::Primary,
+        down: false,
+    });
     engine.wait_until("the clicked link to load and paint", |state| {
         state.url == second
             && state.title.as_deref() == Some("Probe second")
@@ -176,4 +247,226 @@ fn paints_scrolls_follows_links_and_goes_back() {
     engine.wait_until("the index page after going back", |state| {
         state.url == index && state.top_left == Some(RED) && !state.can_go_back
     });
+}
+
+/// With a surface service, frames arrive as shared GPU surfaces from the
+/// engine's own process instead of as pixels over the socket.
+#[cfg(target_os = "macos")]
+#[test]
+fn shares_gpu_surfaces_with_the_shell() {
+    use surface_share::{SharedSurface, SurfaceReceiver};
+
+    // Blue, green, red, alpha: the order of a surface's bytes.
+    const RED: [u8; 4] = [0, 0, 255, 255];
+    const BLUE: [u8; 4] = [255, 0, 0, 255];
+
+    /// Reads a pixel by its position on the page. Surfaces hold the bottom
+    /// row first, as OpenGL draws them.
+    fn page_pixel(surface: &SharedSurface, x: usize, y: usize) -> Option<[u8; 4]> {
+        surface.read_pixel(x, surface.height().checked_sub(y + 1)?)
+    }
+
+    /// Waits for a full-size surface whose top-left pixel is `colour`.
+    fn wait_for_top_left(
+        receiver: &mut SurfaceReceiver,
+        what: &str,
+        colour: [u8; 4],
+    ) -> SharedSurface {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut last = None;
+        while Instant::now() < deadline {
+            let Some(surface) = receiver.receive(Duration::from_millis(250)).unwrap() else {
+                continue;
+            };
+            if (surface.width(), surface.height()) != (WIDTH as usize, HEIGHT as usize) {
+                continue;
+            }
+            last = page_pixel(&surface, 0, 0);
+            if last == Some(colour) {
+                return surface;
+            }
+        }
+        panic!("timed out waiting for {what}; last top-left pixel: {last:?}");
+    }
+
+    let base = serve_pages();
+    let (mut receiver, service) = SurfaceReceiver::new().unwrap();
+    let mut engine = Engine::spawn(&["--surface-service", &service]);
+    receiver.accept_only(engine.child.id());
+    engine.wait_until("the engine to be ready", |state| state.ready);
+
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/"),
+    });
+    let first = wait_for_top_left(&mut receiver, "the index page's link at the top", RED);
+    // The link is 100 pixels tall, so the row below it starts the blue band.
+    assert_eq!(page_pixel(&first, 0, 99), Some(RED));
+    assert_eq!(page_pixel(&first, 0, 100), Some(BLUE));
+
+    engine.send(ToEngine::Wheel {
+        x: 200.0,
+        y: 150.0,
+        dx: 0.0,
+        dy: -500.0,
+    });
+    let scrolled = wait_for_top_left(&mut receiver, "the scrolled page", BLUE);
+
+    // A frame the shell still holds is never drawn over by a later one.
+    assert_ne!(first.id(), scrolled.id());
+    assert_eq!(page_pixel(&first, 0, 0), Some(RED));
+
+    // No pixels travel over the socket in this mode.
+    engine.wait_until("the page to finish loading", |state| {
+        state.load_status == Some(LoadStatus::Complete)
+    });
+    assert_eq!(engine.state.top_left, None);
+}
+
+/// Not a pass/fail test: prints how many frames per second each delivery path
+/// manages for a full-page animation at a typical window size.
+/// Run with `cargo test --test probe -- --ignored --nocapture`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "benchmark"]
+fn measures_frame_rate() {
+    const SIZE: (u32, u32) = (2200, 1420);
+    const WARM_UP: Duration = Duration::from_secs(2);
+    const MEASURE: Duration = Duration::from_secs(4);
+
+    let base = serve_pages();
+    let start = |engine: &mut Engine| {
+        engine.wait_until("the engine to be ready", |state| state.ready);
+        engine.send(ToEngine::Resize {
+            width: SIZE.0,
+            height: SIZE.1,
+            scale: 2.0,
+        });
+        engine.send(ToEngine::Navigate {
+            url: format!("{base}/animated"),
+        });
+    };
+
+    // Pixels over the socket.
+    let mut engine = Engine::spawn(&[]);
+    start(&mut engine);
+    let count_for = |engine: &mut Engine, duration: Duration| {
+        let before = engine.state.frames;
+        let until = Instant::now() + duration;
+        while Instant::now() < until {
+            // Applies whatever arrives; the timeout just bounds each wait.
+            if let Ok((FromEngine::Frame { .. }, _)) =
+                engine.messages.recv_timeout(Duration::from_millis(50))
+            {
+                engine.state.frames += 1;
+            }
+        }
+        engine.state.frames - before
+    };
+    count_for(&mut engine, WARM_UP);
+    let pixel_frames = count_for(&mut engine, MEASURE);
+    drop(engine);
+
+    // Shared GPU surfaces.
+    let (mut receiver, service) = surface_share::SurfaceReceiver::new().unwrap();
+    let mut engine = Engine::spawn(&["--surface-service", &service]);
+    receiver.accept_only(engine.child.id());
+    start(&mut engine);
+    let mut count_surfaces = |duration: Duration| {
+        let until = Instant::now() + duration;
+        let mut count = 0;
+        while Instant::now() < until {
+            if receiver
+                .receive(Duration::from_millis(50))
+                .unwrap()
+                .is_some()
+            {
+                count += 1;
+            }
+        }
+        count
+    };
+    count_surfaces(WARM_UP);
+    let surface_frames = count_surfaces(MEASURE);
+
+    let per_second = |frames: usize| frames as f64 / MEASURE.as_secs_f64();
+    println!("frame rate at {}x{}:", SIZE.0, SIZE.1);
+    println!(
+        "  pixels over the socket: {:.1} fps",
+        per_second(pixel_frames)
+    );
+    println!(
+        "  shared GPU surfaces:    {:.1} fps",
+        per_second(surface_frames)
+    );
+}
+
+#[test]
+fn reports_the_icon_and_hands_new_views_to_the_shell() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(&[]);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/extras"),
+    });
+
+    engine.wait_until("the page's icon", |state| state.favicon.is_some());
+    let (width, height, bytes) = engine.state.favicon.unwrap();
+    assert!(width > 0 && height > 0);
+    assert_eq!(bytes, (width * height * 4) as usize);
+
+    // A link that opens a new view becomes a request for a new tab, and the
+    // page that asked stays where it is.
+    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
+    engine.send(ToEngine::MouseButton {
+        x: 200.0,
+        y: 50.0,
+        button: MouseButton::Primary,
+        down: true,
+    });
+    engine.send(ToEngine::MouseButton {
+        x: 200.0,
+        y: 50.0,
+        button: MouseButton::Primary,
+        down: false,
+    });
+    engine.wait_until("a new tab request", |state| !state.opened_tabs.is_empty());
+    assert_eq!(engine.state.opened_tabs, [format!("{base}/second")]);
+    assert_eq!(engine.state.url, format!("{base}/extras"));
+}
+
+#[test]
+fn asks_the_shell_before_granting_a_permission() {
+    let base = serve_pages();
+    for (allow, answer) in [(true, "answer: granted"), (false, "answer: denied")] {
+        // Servo ships every permission-gated feature switched off.
+        let mut engine = Engine::spawn(&["--enable-pref", "dom_notification_enabled"]);
+        engine.wait_until("the engine to be ready", |state| state.ready);
+        engine.send(ToEngine::Navigate {
+            url: format!("{base}/asks"),
+        });
+
+        engine.wait_until("a permission request", |state| {
+            !state.permission_requests.is_empty()
+        });
+        let (id, feature) = engine.state.permission_requests[0];
+        assert_eq!(feature, engine_ipc::Permission::Notifications);
+        // The page is still waiting.
+        assert_eq!(engine.state.title.as_deref(), Some("Probe asking"));
+
+        engine.send(ToEngine::PermissionResponse { id, allow });
+        engine.wait_until("the page to get the answer", |state| {
+            state.title.as_deref() == Some(answer)
+        });
+    }
 }

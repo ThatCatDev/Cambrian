@@ -5,11 +5,22 @@
 //! frames and page state go back on it as [`FromEngine`] messages. Standard
 //! output and error stay free for logging.
 //!
+//! Frames reach the shell one of two ways. Started with
+//! `--surface-service <name>` (macOS), the engine renders on the GPU into
+//! surfaces it shares with the shell. Otherwise it renders in software and
+//! sends each frame's pixels over the socket.
+//!
+//! `--enable-pref <name>` switches on a Servo feature that is off by default.
+//!
 //! Servo is single-threaded from the embedder's side, so everything that
 //! touches it runs on the main thread. A reader thread turns socket input into
 //! events, and Servo's own waker posts to the same queue.
 
+#[cfg(target_os = "macos")]
+mod shared_surface_context;
+
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::error::Error;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
@@ -20,9 +31,10 @@ use dpi::PhysicalSize;
 use engine_ipc::{FromEngine, ToEngine, read_message, write_message};
 use euclid::{Box2D, Point2D, Scale};
 use servo::{
-    DevicePoint, EventLoopWaker, InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, Modifiers,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
-    NamedKey, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebView,
+    CreateNewWebViewRequest, DevicePoint, EventLoopWaker, InputEvent, Key, KeyState, KeyboardEvent,
+    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, PermissionFeature, PermissionRequest,
+    PixelFormat, PrefValue, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebView,
     WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
@@ -58,6 +70,14 @@ struct Delegate {
     frame_ready: Cell<bool>,
     /// Set once a write to the shell fails, so the main loop can exit.
     disconnected: Cell<bool>,
+    rendering_context: Rc<dyn RenderingContext>,
+    /// Permission requests waiting for the user's answer, by the ID sent to the shell.
+    pending_permissions: RefCell<HashMap<u64, PermissionRequest>>,
+    next_permission_id: Cell<u64>,
+    /// Views opened by the page that have not said where they are going yet.
+    new_views: RefCell<Vec<WebView>>,
+    /// The page's own view once it exists; delegates of new views report to it.
+    this: RefCell<std::rc::Weak<Delegate>>,
 }
 
 impl Delegate {
@@ -104,6 +124,104 @@ impl WebViewDelegate for Delegate {
     fn notify_crashed(&self, _: WebView, reason: String, _: Option<String>) {
         self.send(FromEngine::Crashed { reason }, &[]);
     }
+
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let icon = webview.favicon().and_then(|image| {
+            let pixels = bgra_pixels(image.format, image.data())?;
+            Some((image.width, image.height, pixels))
+        });
+        match icon {
+            Some((width, height, pixels)) => {
+                self.send(FromEngine::Favicon { width, height }, &pixels)
+            }
+            None => self.send(
+                FromEngine::Favicon {
+                    width: 0,
+                    height: 0,
+                },
+                &[],
+            ),
+        }
+    }
+
+    fn request_permission(&self, _: WebView, request: PermissionRequest) {
+        let feature = match request.feature() {
+            PermissionFeature::Geolocation => engine_ipc::Permission::Location,
+            PermissionFeature::Notifications => engine_ipc::Permission::Notifications,
+            PermissionFeature::Camera => engine_ipc::Permission::Camera,
+            PermissionFeature::Microphone => engine_ipc::Permission::Microphone,
+            _ => engine_ipc::Permission::Other,
+        };
+        let id = self.next_permission_id.get();
+        self.next_permission_id.set(id + 1);
+        // Held until the shell answers. Dropping a request denies it, which
+        // is what happens to any still waiting when the page goes away.
+        self.pending_permissions.borrow_mut().insert(id, request);
+        self.send(FromEngine::PermissionRequest { id, feature }, &[]);
+    }
+
+    /// Each view lives in its own engine process, so a view the page opens is
+    /// handed to the shell as a URL for a new tab. The view created here only
+    /// exists to learn that URL: Servo does not say where a new view is going
+    /// until the view has been built and starts to load.
+    fn request_create_new(&self, _: WebView, request: CreateNewWebViewRequest) {
+        let Some(this) = self.this.borrow().upgrade() else {
+            return;
+        };
+        let view = request
+            .builder(self.rendering_context.clone())
+            .delegate(Rc::new(NewViewDelegate { opener: this }))
+            .build();
+        view.hide();
+        self.new_views.borrow_mut().push(view);
+    }
+}
+
+/// Delegate of a view the page opened: reports its first real URL to the
+/// shell as a new tab, after which the view is discarded.
+struct NewViewDelegate {
+    opener: Rc<Delegate>,
+}
+
+impl WebViewDelegate for NewViewDelegate {
+    fn notify_url_changed(&self, webview: WebView, url: Url) {
+        if url.as_str() == "about:blank" {
+            return;
+        }
+        self.opener
+            .send(FromEngine::OpenTab { url: url.into() }, &[]);
+        self.opener
+            .new_views
+            .borrow_mut()
+            .retain(|view| view.id() != webview.id());
+    }
+}
+
+/// Converts an image's pixels to BGRA, or `None` for a malformed buffer.
+fn bgra_pixels(format: PixelFormat, data: &[u8]) -> Option<Vec<u8>> {
+    let pixels: Vec<u8> = match format {
+        PixelFormat::BGRA8 => data.to_vec(),
+        PixelFormat::RGBA8 => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, a]| [b, g, r, a])
+            .collect(),
+        PixelFormat::RGB8 => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [b, g, r, 255])
+            .collect(),
+        PixelFormat::KA8 => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[k, a]| [k, k, k, a])
+            .collect(),
+        PixelFormat::K8 => data.iter().flat_map(|&k| [k, k, k, 255]).collect(),
+    };
+    (!pixels.is_empty()).then_some(pixels)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -132,19 +250,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                         if reader_events.send(Event::Command(command)).is_err() {
                             return;
                         }
-                    },
+                    }
                     Err(_) => {
                         let _ = reader_events.send(Event::Disconnected);
                         return;
-                    },
+                    }
                 }
             }
         })?;
 
-    let rendering_context = Rc::new(
-        SoftwareRenderingContext::new(INITIAL_SIZE)
-            .map_err(|error| format!("could not create rendering context: {error:?}"))?,
-    );
+    let options = Options::from_args()?;
+    let (rendering_context, frames) = create_rendering_context(&options)?;
     rendering_context
         .make_current()
         .map_err(|error| format!("could not make rendering context current: {error:?}"))?;
@@ -153,12 +269,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         .event_loop_waker(Box::new(Waker(events)))
         .build();
     servo.setup_logging();
+    for name in &options.enabled_preferences {
+        servo.set_preference(name, PrefValue::Bool(true));
+    }
 
     let delegate = Rc::new(Delegate {
         shell: RefCell::new(shell),
         frame_ready: Cell::new(false),
         disconnected: Cell::new(false),
+        rendering_context: rendering_context.clone(),
+        pending_permissions: RefCell::default(),
+        next_permission_id: Cell::new(0),
+        new_views: RefCell::default(),
+        this: RefCell::default(),
     });
+    *delegate.this.borrow_mut() = Rc::downgrade(&delegate);
 
     delegate.send(FromEngine::Ready, &[]);
 
@@ -167,12 +292,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     // the navigation is dropped.
     let mut webview: Option<WebView> = None;
     let mut scale = 1.0;
+    let mut visible = true;
 
     for event in queue {
         match event {
-            Event::Wake => {},
+            Event::Wake => {}
             Event::Disconnected | Event::Command(ToEngine::Shutdown) => break,
-            Event::Command(ToEngine::Resize { width, height, scale: new_scale }) => {
+            Event::Command(ToEngine::Resize {
+                width,
+                height,
+                scale: new_scale,
+            }) => {
                 if width > 0 && height > 0 {
                     scale = new_scale;
                     let size = PhysicalSize::new(width, height);
@@ -180,11 +310,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                         Some(webview) => {
                             webview.set_hidpi_scale_factor(Scale::new(scale));
                             webview.resize(size);
-                        },
+                        }
                         None => rendering_context.resize(size),
                     }
                 }
-            },
+            }
             Event::Command(ToEngine::Navigate { url }) => match (Url::parse(&url), &webview) {
                 (Ok(url), Some(webview)) => webview.load(url),
                 (Ok(url), None) => {
@@ -194,22 +324,55 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .delegate(delegate.clone())
                         .build();
                     new_webview.set_focused(true);
+                    if !visible {
+                        new_webview.hide();
+                    }
                     webview = Some(new_webview);
-                },
+                }
                 (Err(error), _) => eprintln!("ignoring unparsable URL {url:?}: {error}"),
             },
+            Event::Command(ToEngine::SetVisible {
+                visible: now_visible,
+            }) => {
+                visible = now_visible;
+                match &webview {
+                    Some(webview) if visible => webview.show(),
+                    Some(webview) => webview.hide(),
+                    None => {}
+                }
+            }
+            Event::Command(ToEngine::PermissionResponse { id, allow }) => {
+                // An unknown ID is a request that has already been answered or dropped.
+                if let Some(request) = delegate.pending_permissions.borrow_mut().remove(&id) {
+                    if allow {
+                        request.allow()
+                    } else {
+                        request.deny()
+                    }
+                }
+            }
             Event::Command(command) => {
                 if let Some(webview) = &webview {
                     handle_input(webview, command);
                 }
-            },
+            }
         }
         servo.spin_event_loop();
 
         if delegate.frame_ready.replace(false)
+            && visible
             && let Some(webview) = &webview
         {
-            send_frame(webview, rendering_context.as_ref(), &delegate);
+            match frames {
+                FrameDelivery::SharedSurface => {
+                    webview.paint();
+                    // Presenting hands the frame's surface to the shell.
+                    rendering_context.present();
+                }
+                FrameDelivery::Pixels => {
+                    send_frame_pixels(webview, rendering_context.as_ref(), &delegate)
+                }
+            }
         }
         if delegate.disconnected.get() {
             break;
@@ -218,23 +381,88 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// How painted frames get to the shell.
+#[derive(Clone, Copy)]
+enum FrameDelivery {
+    /// The rendering context shares each frame's GPU surface when it presents.
+    SharedSurface,
+    /// Pixels are read back and sent over the socket.
+    Pixels,
+}
+
+/// What the shell asked for on the command line.
+#[derive(Default)]
+struct Options {
+    /// Name of the shell's surface service, for sharing GPU surfaces.
+    surface_service: Option<String>,
+    /// Servo features that are off by default, to switch on by preference name.
+    enabled_preferences: Vec<String>,
+}
+
+impl Options {
+    fn from_args() -> Result<Self, Box<dyn Error>> {
+        const USAGE: &str =
+            "usage: browser-servo [--surface-service <name>] [--enable-pref <name>]...";
+        let mut options = Self::default();
+        let mut args = std::env::args().skip(1);
+        while let Some(flag) = args.next() {
+            let value = args.next().ok_or(USAGE)?;
+            match flag.as_str() {
+                "--surface-service" => options.surface_service = Some(value),
+                "--enable-pref" => options.enabled_preferences.push(value),
+                _ => return Err(USAGE.into()),
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// Shared GPU surfaces when the shell offered a surface service, software
+/// rendering otherwise.
+fn create_rendering_context(
+    options: &Options,
+) -> Result<(Rc<dyn RenderingContext>, FrameDelivery), Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = &options.surface_service {
+        let sender = surface_share::SurfaceSender::connect(name)?;
+        let context = shared_surface_context::SharedSurfaceContext::new(INITIAL_SIZE, sender)
+            .map_err(|error| format!("could not create a GPU rendering context: {error:?}"))?;
+        return Ok((Rc::new(context), FrameDelivery::SharedSurface));
+    }
+    #[cfg(not(target_os = "macos"))]
+    if options.surface_service.is_some() {
+        return Err("sharing GPU surfaces is not supported on this platform".into());
+    }
+    let context = SoftwareRenderingContext::new(INITIAL_SIZE)
+        .map_err(|error| format!("could not create rendering context: {error:?}"))?;
+    Ok((Rc::new(context), FrameDelivery::Pixels))
+}
+
 /// Applies an input or history command to the view.
 fn handle_input(webview: &WebView, command: ToEngine) {
     match command {
         // Handled by the main loop, which owns the view's creation and size.
-        ToEngine::Navigate { .. } | ToEngine::Resize { .. } | ToEngine::Shutdown => {},
+        ToEngine::Navigate { .. }
+        | ToEngine::Resize { .. }
+        | ToEngine::SetVisible { .. }
+        | ToEngine::PermissionResponse { .. }
+        | ToEngine::Shutdown => {}
         ToEngine::MouseMove { x, y } => {
             webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
                 device_point(x, y).into(),
             )));
-        },
+        }
         ToEngine::MouseLeft => {
             webview.notify_input_event(InputEvent::MouseLeftViewport(
                 MouseLeftViewportEvent::default(),
             ));
-        },
+        }
         ToEngine::MouseButton { x, y, button, down } => {
-            let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
+            let action = if down {
+                MouseButtonAction::Down
+            } else {
+                MouseButtonAction::Up
+            };
             let button = match button {
                 engine_ipc::MouseButton::Primary => MouseButton::Primary,
                 engine_ipc::MouseButton::Auxiliary => MouseButton::Auxiliary,
@@ -247,31 +475,40 @@ fn handle_input(webview: &WebView, command: ToEngine) {
                 button,
                 device_point(x, y).into(),
             )));
-        },
+        }
         ToEngine::Wheel { x, y, dx, dy } => {
-            let delta = WheelDelta { x: dx, y: dy, z: 0.0, mode: WheelMode::DeltaPixel };
+            let delta = WheelDelta {
+                x: dx,
+                y: dy,
+                z: 0.0,
+                mode: WheelMode::DeltaPixel,
+            };
             webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(
                 delta,
                 device_point(x, y).into(),
                 Modifiers::empty(),
             )));
-        },
-        ToEngine::Key { key, down, modifiers } => {
+        }
+        ToEngine::Key {
+            key,
+            down,
+            modifiers,
+        } => {
             let state = if down { KeyState::Down } else { KeyState::Up };
             let mut event = KeyboardEvent::from_state_and_key(state, servo_key(key));
             event.event.modifiers = servo_modifiers(modifiers);
             webview.notify_input_event(InputEvent::Keyboard(event));
-        },
+        }
         ToEngine::GoBack => {
             if webview.can_go_back() {
                 webview.go_back(1);
             }
-        },
+        }
         ToEngine::GoForward => {
             if webview.can_go_forward() {
                 webview.go_forward(1);
             }
-        },
+        }
         ToEngine::Reload => webview.reload(),
     }
 }
@@ -313,9 +550,13 @@ fn servo_modifiers(modifiers: engine_ipc::Modifiers) -> Modifiers {
 
 /// Paints the view, reads the pixels back and sends them to the shell.
 ///
-/// This is the slow, simple path: a CPU readback and a copy over the socket
-/// per frame. It is replaced by a shared GPU surface once the plumbing works.
-fn send_frame(webview: &WebView, rendering_context: &dyn RenderingContext, delegate: &Delegate) {
+/// This is the slow path, used where surfaces cannot be shared: a CPU
+/// readback and a copy over the socket per frame.
+fn send_frame_pixels(
+    webview: &WebView,
+    rendering_context: &dyn RenderingContext,
+    delegate: &Delegate,
+) {
     webview.paint();
     let size = rendering_context.size();
     let rectangle = Box2D::new(

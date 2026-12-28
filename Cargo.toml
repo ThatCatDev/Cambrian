@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/shell", "crates/engine-ipc"]
+members = ["crates/shell", "crates/engine-ipc", "crates/surface-share"]
 # Servo lives in its own workspace (engines/servo) and runs as a separate
 # process: its pinned dependencies (ICU, freetype, unicode-properties) cannot
 # share a dependency graph with GPUI.
@@ -20,3 +20,6 @@ engine-ipc = { path = "crates/engine-ipc" }
 futures = "0.3"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+surface-share = { path = "crates/surface-share" }
+objc2 = "0.6"
+objc2-core-foundation = "0.3"

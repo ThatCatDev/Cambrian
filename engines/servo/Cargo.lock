@@ -1324,8 +1324,12 @@ dependencies = [
  "dpi",
  "engine-ipc",
  "euclid",
+ "gleam",
+ "glow",
  "rustls",
  "servo",
+ "surface-share",
+ "surfman",
  "url",
 ]
 
@@ -3081,6 +3085,12 @@ checksum = "0fae87c125b03c1d2c0150c90365d7d6bcc53fb73a9acaef207d2d065860f062"
 dependencies = [
  "imgref",
 ]
+
+[[package]]
+name = "mach2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "mach2"
@@ -5056,7 +5066,7 @@ dependencies = [
  "ipc-channel",
  "libc",
  "log",
- "mach2",
+ "mach2 0.7.0",
  "malloc_size_of_derive",
  "parking_lot",
  "rayon",
@@ -6034,7 +6044,7 @@ checksum = "50eafabe917e77aaca946b6b7cb8f893b759723003b1382b26ffa10bbf84259c"
 dependencies = [
  "libc",
  "log",
- "mach2",
+ "mach2 0.7.0",
  "regex",
  "serde",
  "serde_json",
@@ -6856,6 +6866,13 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "surface-share"
+version = "0.0.1"
+dependencies = [
+ "mach2 0.6.0",
+]
 
 [[package]]
 name = "surfman"
