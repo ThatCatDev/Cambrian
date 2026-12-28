@@ -26,7 +26,7 @@ use crate::engine::{Engine, EngineEvent};
 use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
 use platform_host::ipc::Program;
-use platform_render::{AppView, FindStatus, LinkFollowed};
+use platform_render::{AppView, DevTools, FindStatus, LinkFollowed};
 
 const HOME_URL: &str = "https://servo.org/";
 const NEW_TAB_URL: &str = "about:blank";
@@ -50,6 +50,7 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
+        ToggleDevTools,
         Quit
     ]
 );
@@ -140,6 +141,10 @@ struct Browser {
     /// The find bar, while it is open.
     find: Option<FindBar>,
     find_focus: FocusHandle,
+    /// Whether the developer tools are showing.
+    devtools_open: bool,
+    /// The tools for the app the active tab shows, while they are open.
+    devtools: Option<gpui::Entity<DevTools>>,
 }
 
 impl Browser {
@@ -164,6 +169,8 @@ impl Browser {
             page_focus: cx.focus_handle(),
             find: None,
             find_focus: cx.focus_handle(),
+            devtools_open: false,
+            devtools: None,
         };
         browser.open_tab(start_url, window, cx);
         window.focus(&browser.page_focus, cx);
@@ -243,6 +250,53 @@ impl Browser {
             app.update(cx, |app, cx| app.set_zoom(zoom, cx));
         }
         cx.notify();
+    }
+
+    fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
+        self.devtools_open = !self.devtools_open;
+        cx.notify();
+    }
+
+    /// Points the developer tools at the app the active tab shows now, and
+    /// takes them off the one they were on.
+    fn sync_devtools(&mut self, cx: &mut Context<Self>) {
+        let wanted = match self.devtools_open {
+            true => self.active_tab().app().cloned(),
+            false => None,
+        };
+        let current = self
+            .devtools
+            .as_ref()
+            .map(|tools| tools.read(cx).app().clone());
+        if current == wanted {
+            return;
+        }
+        if let Some(app) = current {
+            app.update(cx, |app, cx| app.end_inspection(cx));
+        }
+        self.devtools = wanted.map(|app| cx.new(|cx| DevTools::new(app, cx)));
+    }
+
+    fn render_devtools(&self) -> Option<impl IntoElement> {
+        if !self.devtools_open {
+            return None;
+        }
+        let panel = div()
+            .flex_none()
+            .h(px(300.0))
+            .border_t_1()
+            .border_color(rgb(0x3a3a3a))
+            .bg(rgb(0x1e1e1e));
+        Some(match &self.devtools {
+            Some(tools) => panel.child(tools.clone()),
+            None => panel
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(rgb(0x8a8a8a))
+                .child("Developer tools work for apps and documents so far, not for web pages."),
+        })
     }
 
     /// Opens the find bar, or returns to it.
@@ -1063,6 +1117,7 @@ impl AddressDraft {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_devtools(cx);
         div()
             .flex()
             .flex_col()
@@ -1085,6 +1140,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleDevTools, _, cx| this.toggle_devtools(cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find(Some(true), cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find(Some(false), cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -1099,6 +1155,7 @@ impl Render for Browser {
             .children(self.render_find_bar(window, cx))
             .children(self.render_permission_prompt(cx))
             .child(self.render_page(cx))
+            .children(self.render_devtools())
     }
 }
 
@@ -1161,6 +1218,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new("cmd-alt-i", ToggleDevTools, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
 }
@@ -1191,15 +1249,21 @@ fn main() {
             },
             |window, cx| {
                 let fetch: Fetcher = Arc::new(fetch::fetch);
-                // An address on the command line opens instead of the home page.
-                let start_url = std::env::args().nth(1).map_or_else(
-                    || HOME_URL.to_owned(),
-                    |address| normalize_address(&address),
-                );
+                // An address on the command line opens instead of the home
+                // page, and `--devtools` starts with the developer tools open.
+                let (flags, addresses): (Vec<String>, Vec<String>) = std::env::args()
+                    .skip(1)
+                    .partition(|argument| argument.starts_with("--"));
+                let start_url = addresses
+                    .first()
+                    .map_or_else(|| HOME_URL.to_owned(), |address| normalize_address(address));
                 cx.new(|cx| {
                     let spawn_engine = Box::new(Engine::spawn_servo);
                     let start_app = start_apps_in_processes();
-                    Browser::new(spawn_engine, fetch, start_app, start_url, window, cx)
+                    let mut browser =
+                        Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
+                    browser.devtools_open = flags.iter().any(|flag| flag == "--devtools");
+                    browser
                 })
             },
         )
@@ -1772,6 +1836,47 @@ mod tests {
         harness.cx.dispatch_action(ZoomReset);
         assert_eq!(zooms(&mut harness, 0), [1.0]);
         assert_eq!(zooms(&mut harness, 1), [] as [f32; 0]);
+    }
+
+    #[gpui::test]
+    fn developer_tools_follow_the_app_the_active_tab_shows(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let looking_at = |harness: &mut Harness| {
+            harness.cx.run_until_parked();
+            harness.browser.read_with(harness.cx, |browser, cx| {
+                let tools = browser.devtools.as_ref()?;
+                Some(tools.read(cx).app().entity_id())
+            })
+        };
+        let active_app = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.active_tab().app().map(|app| app.entity_id())
+            })
+        };
+
+        // Open on a web page: nothing to look at yet.
+        harness.cx.dispatch_action(ToggleDevTools);
+        assert_eq!(looking_at(&mut harness), None);
+
+        // A tab with an app: the tools look at it.
+        harness.engine_says(
+            0,
+            FromEngine::OpenTab {
+                url: "https://apps.example/a.wasm".into(),
+            },
+        );
+        harness.engine_says(1, FromEngine::Ready);
+        let app = active_app(&mut harness);
+        assert!(app.is_some());
+        assert_eq!(looking_at(&mut harness), app);
+
+        // Back on the page they let go of it, and closing them does too.
+        harness.cx.dispatch_action(PreviousTab);
+        assert_eq!(looking_at(&mut harness), None);
+        harness.cx.dispatch_action(NextTab);
+        assert_eq!(looking_at(&mut harness), app);
+        harness.cx.dispatch_action(ToggleDevTools);
+        assert_eq!(looking_at(&mut harness), None);
     }
 
     #[gpui::test]

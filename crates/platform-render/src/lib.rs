@@ -4,10 +4,13 @@
 //! the view is drawn again; hover, pressed and focus styles, text editing and
 //! accessibility are handled here without calling the app.
 
+mod devtools;
 mod find;
 mod surface;
 
-use std::collections::HashMap;
+pub use devtools::DevTools;
+
+use std::collections::{HashMap, VecDeque};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -55,6 +58,17 @@ pub struct AppView {
     find: Option<find::Find>,
     /// Whether the current match has yet to be scrolled into view.
     reveal_pending: bool,
+    /// What the app and the browser have said to each other lately, for the
+    /// developer tools.
+    journal: VecDeque<devtools::Entry>,
+    /// How many commits the app has made.
+    commits: u64,
+    /// The node the developer tools have selected, which is outlined.
+    inspected: Option<NodeId>,
+    /// Where the selected node was last drawn, in the window.
+    inspected_bounds: Option<Bounds<Pixels>>,
+    /// Whether the next click selects a node instead of reaching the app.
+    picking: bool,
 }
 
 /// The least and most an app's page can be zoomed.
@@ -106,7 +120,50 @@ impl AppView {
             scroll: HashMap::new(),
             find: None,
             reveal_pending: false,
+            journal: VecDeque::new(),
+            commits: 0,
+            inspected: None,
+            inspected_bounds: None,
+            picking: false,
         }
+    }
+
+    /// Sends the app an event, noting it for the developer tools.
+    fn send(&mut self, id: NodeId, event: Event) {
+        self.note(devtools::Entry::event(id, &event));
+        (self.send_event)(id, event);
+    }
+
+    fn note(&mut self, entry: devtools::Entry) {
+        match self.journal.back_mut() {
+            // A run of the same thing (pointer moves, say) is one line.
+            Some(last) if last.text == entry.text => last.times += 1,
+            _ => {
+                if self.journal.len() >= devtools::MAX_ENTRIES {
+                    self.journal.pop_front();
+                }
+                self.journal.push_back(entry);
+            }
+        }
+    }
+
+    /// Selects a node for the developer tools, or none.
+    pub(crate) fn inspect(&mut self, id: Option<NodeId>, cx: &mut Context<Self>) {
+        self.inspected = id;
+        self.inspected_bounds = None;
+        self.picking = false;
+        cx.notify();
+    }
+
+    /// Makes the next click on the page select the node under it.
+    pub(crate) fn set_picking(&mut self, picking: bool, cx: &mut Context<Self>) {
+        self.picking = picking;
+        cx.notify();
+    }
+
+    /// Ends what the developer tools were doing to the page.
+    pub fn end_inspection(&mut self, cx: &mut Context<Self>) {
+        self.inspect(None, cx);
     }
 
     /// Draws everything `zoom` times the size the app wrote. The app is not
@@ -183,8 +240,17 @@ impl AppView {
         }
         match update {
             AppUpdate::Commit(batch) => {
+                self.commits += 1;
+                self.note(devtools::Entry::commit(self.commits, &batch));
                 if let Err(error) = self.tree.apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
+                }
+                if self
+                    .inspected
+                    .is_some_and(|id| self.tree.node(id).is_none())
+                {
+                    self.inspected = None;
+                    self.inspected_bounds = None;
                 }
                 self.input_focus
                     .retain(|id, _| self.tree.node(*id).is_some());
@@ -212,6 +278,10 @@ impl AppView {
     }
 
     fn stop(&mut self, reason: String) {
+        self.note(devtools::Entry::stopped(&reason));
+        self.inspected = None;
+        self.inspected_bounds = None;
+        self.picking = false;
         self.stopped = Some(reason);
         // Nothing more goes to the app, and what it drew is discarded.
         self.send_event = Box::new(|_, _| {});
@@ -240,7 +310,7 @@ impl AppView {
         };
         if self.surface_told.get(&id) != Some(&size) {
             self.surface_told.insert(id, size);
-            (self.send_event)(id, Event::Resized(size));
+            self.send(id, Event::Resized(size));
         }
     }
 
@@ -265,7 +335,7 @@ impl AppView {
             x: f32::from(at.x) / self.zoom,
             y: f32::from(at.y) / self.zoom,
         };
-        (self.send_event)(
+        self.send(
             id,
             match what {
                 Pointer::Down => Event::PointerDown(at),
@@ -318,7 +388,7 @@ impl AppView {
         let listens = node.listens_text_changed;
         if self.tree.set_input_text(id, text.clone()) {
             if listens {
-                (self.send_event)(id, Event::TextChanged(text));
+                self.send(id, Event::TextChanged(text));
             }
             cx.notify();
         }
@@ -360,11 +430,18 @@ impl AppView {
             .hover(|style| styled(style, &node.hover_style, zoom))
             .active(|style| styled(style, &node.active_style, zoom));
         element = described(element, node);
-        if node.listens_click || link.is_some() {
+        if node.listens_click || link.is_some() || self.picking {
             let listens = node.listens_click;
             element = element.on_click(cx.listener(move |this, _, _, cx| {
+                // The developer tools are picking a node: the innermost one
+                // under the pointer is selected and the page hears nothing.
+                if this.picking {
+                    this.inspect(Some(id), cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if listens {
-                    (this.send_event)(id, Event::Click);
+                    this.send(id, Event::Click);
                 }
                 if let Some(url) = &link {
                     cx.emit(LinkFollowed(url.clone()));
@@ -512,7 +589,43 @@ impl AppView {
             .into_iter()
             .filter_map(|child| self.render_node(child, depth + 1, window, cx))
             .collect();
-        Some(element.children(children).into_any_element())
+        let element = element.children(children);
+        if self.inspected != Some(id) {
+            return Some(element.into_any_element());
+        }
+        // The selected node: outlined over its content, and its place noted.
+        let view = cx.weak_entity();
+        let outline = canvas(
+            move |bounds, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.inspected_bounds != Some(bounds) {
+                        this.inspected_bounds = Some(bounds);
+                        cx.notify();
+                    }
+                });
+            },
+            |bounds, (), window, _| {
+                let blue = |alpha| Rgba {
+                    r: 0.25,
+                    g: 0.55,
+                    b: 1.0,
+                    a: alpha,
+                };
+                window.paint_quad(gpui::quad(
+                    bounds,
+                    px(0.0),
+                    blue(0.25),
+                    px(1.0),
+                    blue(1.0),
+                    gpui::BorderStyle::default(),
+                ));
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        Some(element.child(outline).into_any_element())
     }
 }
 
@@ -1280,6 +1393,69 @@ mod tests {
 
         assert_eq!(find(&mut harness, "no such text"), FindStatus::default());
         assert_eq!(find(&mut harness, ""), FindStatus::default());
+    }
+
+    #[gpui::test]
+    fn the_developer_tools_pick_nodes_and_log_without_telling_the_app(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::Box);
+        batch.push(listen(1, EventKind::Click));
+        harness.commit(batch);
+        let app = harness.view.clone();
+        // The tools draw alongside the page without disturbing it.
+        let tools = harness
+            .cx
+            .update(|_, cx| cx.new(|cx| DevTools::new(app, cx)));
+        let journal = |harness: &mut Harness| -> Vec<(String, u32)> {
+            harness.view.read_with(harness.cx, |view, _| {
+                let entries = view.journal.iter();
+                entries
+                    .map(|entry| (entry.text.clone(), entry.times))
+                    .collect()
+            })
+        };
+        assert_eq!(
+            journal(&mut harness),
+            [(
+                "← commit: 1 create, 1 style, 1 append, 1 listen".to_owned(),
+                1
+            )]
+        );
+
+        // Picking: the click selects the node and the app hears nothing.
+        harness
+            .view
+            .update(harness.cx, |view, cx| view.set_picking(true, cx));
+        harness.click_middle();
+        assert_eq!(harness.events(), []);
+        let (inspected, picking, bounds) = harness.view.read_with(harness.cx, |view, _| {
+            (view.inspected, view.picking, view.inspected_bounds)
+        });
+        assert_eq!((inspected, picking), (Some(1), false));
+        // Where it was drawn is known once it has been.
+        assert!(bounds.is_some_and(|bounds| bounds.size.width > px(100.0)));
+
+        // After that, clicks go to the app again, and are logged.
+        harness.click_middle();
+        harness.click_middle();
+        assert_eq!(harness.events(), [(1, Event::Click), (1, Event::Click)]);
+        assert_eq!(journal(&mut harness)[1], ("→ node 1: click".to_owned(), 2));
+
+        // The selected node goes away: so does the selection.
+        harness.commit(vec![Mutation::Remove { id: 1 }]);
+        assert_eq!(
+            harness.view.read_with(harness.cx, |view, _| view.inspected),
+            None
+        );
+
+        // Why an app stopped is the last thing in the log.
+        harness.commit(vec![Mutation::Remove { id: 9 }]);
+        let last = journal(&mut harness).pop().unwrap().0;
+        assert_eq!(
+            last,
+            "✕ stopped: The app was stopped: node 9 does not exist."
+        );
+        drop(tools);
     }
 
     #[gpui::test]

@@ -153,6 +153,15 @@ That opens a document that links to the others: the counters (`counter-rs.wasm`,
 
 Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match.
 
+### Developer tools
+
+`cmd-alt-i`, or `--devtools` on the command line, opens a panel under the page for the app or document the tab shows:
+
+- **Tree**: every node, with its kind, text, role and link. Selecting one outlines it in the page and lists what the browser knows about it: its size as laid out, its styles (including those for hovered, pressed and focused), its label, what events it listens for, and how many commands a surface's drawing has. *Pick a node* makes the next click in the page select the node under the pointer instead of reaching the app.
+- **Log**: each commit the app made, summed up by kind of change, each event the browser sent it, and why it stopped if it did. Runs of the same line fold into one with a count.
+
+The tools read what the browser already holds. The app is asked nothing and cannot tell it is being looked at.
+
 Zoom belongs to the tab and covers both engines: Servo is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help.
 
 ## Tests
@@ -189,6 +198,7 @@ App platform:
 - Documents are JSON, which is tedious to write by hand; there is no friendlier source format or converter yet. They have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own.
 - A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
 - Find does not work in web pages yet (Servo 0.9 has no find interface), does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
+- Developer tools cover the tree and the log only. They do not show an app's requests, its origin's store, its output (which is discarded) or its memory and time, and a node's style cannot be edited. The log keeps the last 500 lines and is not saved. For web pages there are no tools: Servo's own remote debugging server is not switched on.
 - No text selection or copying in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
 - Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
 - An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
