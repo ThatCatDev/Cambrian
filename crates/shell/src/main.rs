@@ -29,6 +29,7 @@ use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
 use platform_host::ipc::Program;
 use platform_render::network::NetworkLog;
+use platform_render::text_edit::{self, TextEdit};
 use platform_render::{AppView, DevTools, FindStatus, LinkFollowed, PageColourChanged};
 
 const HOME_URL: &str = "https://www.wikipedia.org/";
@@ -126,10 +127,11 @@ struct FindBar {
 
 /// The address bar's text while the user is editing it.
 struct AddressDraft {
-    text: String,
-    /// Set when the bar is first focused: the next edit replaces everything,
-    /// as with a selection.
-    all_selected: bool,
+    edit: TextEdit,
+    /// Where the text was drawn, to turn a press in it into a place in it.
+    drawn: text_edit::Drawn,
+    /// Whether a press in the text is being dragged to select.
+    selecting: bool,
 }
 
 struct Browser {
@@ -805,9 +807,13 @@ impl Browser {
         } else {
             url.to_owned()
         };
+        // All of it selected, so that typing replaces it.
+        let mut edit = TextEdit::new(text);
+        edit.select_all();
         self.address_draft = Some(AddressDraft {
-            text,
-            all_selected: true,
+            edit,
+            drawn: text_edit::Drawn::default(),
+            selecting: false,
         });
         window.focus(&self.address_focus, cx);
         cx.notify();
@@ -826,40 +832,25 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
-        let command = keystroke.modifiers.platform;
         let Some(draft) = &mut self.address_draft else {
             return;
         };
         match keystroke.key.as_str() {
             "enter" => {
-                let url = normalize_address(&draft.text);
+                let url = normalize_address(draft.edit.text());
                 if !url.is_empty() {
                     self.navigate(self.active, url, false, window, cx);
                 }
                 self.stop_editing_address(window, cx);
             }
             "escape" => self.stop_editing_address(window, cx),
-            "backspace" => {
-                if command || draft.all_selected {
-                    draft.text.clear();
-                } else {
-                    draft.text.pop();
-                }
-                draft.all_selected = false;
-            }
-            "a" if command => draft.all_selected = true,
-            "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    draft.insert(text.trim());
+            _ => {
+                // Anything that is not for a text field, such as a
+                // shortcut, is not the address bar's to handle.
+                if draft.edit.key(keystroke, cx) == text_edit::Outcome::Ignored {
+                    return;
                 }
             }
-            // Moving the caret ends the selection; there is only an end-of-text caret so far.
-            "left" | "right" | "home" | "end" => draft.all_selected = false,
-            _ => match &keystroke.key_char {
-                Some(text) if !command && !keystroke.modifiers.control => draft.insert(text),
-                // Anything else, such as a shortcut, is not the address bar's to handle.
-                _ => return,
-            },
         }
         cx.stop_propagation();
         cx.notify();
@@ -1121,10 +1112,10 @@ impl Browser {
     ) -> impl IntoElement + use<> {
         let tab = self.active_tab();
         let editing = self.editing_address(window);
-        let (address, all_selected) = match &self.address_draft {
-            Some(draft) if editing => (draft.text.clone(), draft.all_selected),
-            _ if tab.display_url() == NEW_TAB_URL => (String::new(), false),
-            _ => (tab.display_url().to_owned(), false),
+        let address = match &self.address_draft {
+            Some(draft) if editing => draft.edit.text().to_owned(),
+            _ if tab.display_url() == NEW_TAB_URL => String::new(),
+            _ => tab.display_url().to_owned(),
         };
         let trust = Trust::of(tab.display_url());
         let (site, rest) = site_and_rest(&address);
@@ -1203,19 +1194,62 @@ impl Browser {
             .text_color(rgb(look.text))
             .overflow_hidden()
             .child(mark)
-            .when(editing, |bar| {
-                bar.child(
-                    div()
-                        .when(all_selected && !address.is_empty(), |text| {
-                            text.bg(rgb(look.selection))
-                        })
-                        .child(address.clone()),
-                )
-                // A caret at the end of the text, where typing goes.
-                .when(!all_selected, |bar| {
-                    bar.child(div().ml(px(-6.0)).w(px(1.0)).h_4().bg(rgb(look.text)))
-                })
-            })
+            .children(
+                self.address_draft
+                    .as_ref()
+                    .filter(|_| editing)
+                    .map(|draft| {
+                        let colours = text_edit::Colours {
+                            text: rgb(look.text).into(),
+                            selection: rgb(look.selection).into(),
+                            caret: rgb(look.text).into(),
+                        };
+                        div()
+                            .id("address-text")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    let Some(draft) = &mut this.address_draft else {
+                                        return;
+                                    };
+                                    let index = draft.drawn.index_at(event.position.x);
+                                    match event.click_count {
+                                        1 => draft.edit.move_to(index, event.modifiers.shift),
+                                        2 => draft.edit.select_word_at(index),
+                                        _ => draft.edit.select_all(),
+                                    }
+                                    draft.selecting = event.click_count == 1;
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                let Some(draft) = &mut this.address_draft else {
+                                    return;
+                                };
+                                if draft.selecting
+                                    && event.pressed_button == Some(MouseButton::Left)
+                                {
+                                    draft
+                                        .edit
+                                        .move_to(draft.drawn.index_at(event.position.x), true);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                                    if let Some(draft) = &mut this.address_draft {
+                                        draft.selecting = false;
+                                    }
+                                }),
+                            )
+                            .child(text_edit::field(&draft.edit, true, colours, &draft.drawn))
+                    }),
+            )
             .when(!editing, |bar| {
                 bar.child(
                     div()
@@ -1231,7 +1265,7 @@ impl Browser {
                         .child(div().truncate().text_color(rgb(look.dim)).child(rest)),
                 )
             })
-            .child(div().flex_1())
+            .when(!editing, |bar| bar.child(div().flex_1()))
             // The zoom, when it is not the usual size.
             .when((tab.zoom - 1.0).abs() > 0.001, |bar| {
                 let percent = (tab.zoom * 100.0).round();
@@ -1696,16 +1730,6 @@ impl Browser {
                 )
             })
             .into_any_element()
-    }
-}
-
-impl AddressDraft {
-    /// Types text at the caret, replacing everything if all of it is selected.
-    fn insert(&mut self, text: &str) {
-        if std::mem::take(&mut self.all_selected) {
-            self.text.clear();
-        }
-        self.text.push_str(text);
     }
 }
 
@@ -2273,6 +2297,9 @@ fn main() {
                     }
                     browser.menu_open = flags.iter().any(|flag| flag == "--menu");
                     browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
+                    if flags.iter().any(|flag| flag == "--edit-address") {
+                        browser.focus_address_bar(window, cx);
+                    }
                     if let Some(pane) = tools.filter(|pane| !pane.is_empty()) {
                         browser.sync_devtools(cx);
                         if let Some(tools) = &browser.devtools {
@@ -2329,6 +2356,42 @@ mod tests {
             normalize_address("127.0.0.1:8765/x"),
             "http://127.0.0.1:8765/x"
         );
+    }
+
+    #[gpui::test]
+    fn the_address_is_edited_where_the_caret_is(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let text = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                let draft = browser.address_draft.as_ref().expect("editing");
+                (
+                    draft.edit.text().to_owned(),
+                    draft.edit.selected_text().to_owned(),
+                )
+            })
+        };
+        // Focusing selects the address, so typing replaces it.
+        harness.cx.simulate_keystrokes("cmd-l");
+        assert_eq!(
+            text(&mut harness),
+            (HOME_URL.to_owned(), HOME_URL.to_owned())
+        );
+        harness.cx.simulate_input("exmple.org");
+        harness.cx.simulate_keystrokes("home right right");
+        harness.cx.simulate_input("a");
+        assert_eq!(text(&mut harness).0, "example.org");
+        // Words are selected and removed with the keys for it.
+        harness.cx.simulate_keystrokes("end shift-alt-left");
+        assert_eq!(text(&mut harness).1, "org");
+        harness.cx.simulate_keystrokes("backspace");
+        harness.cx.simulate_input("com");
+        // Copied and pasted through the clipboard.
+        harness.cx.simulate_keystrokes("cmd-a cmd-c end cmd-v");
+        assert_eq!(text(&mut harness).0, "example.comexample.com");
+        harness.cx.simulate_keystrokes("cmd-backspace");
+        harness.cx.simulate_input("example.com");
+        harness.cx.simulate_keystrokes("enter");
+        assert_eq!(harness.tabs(), (vec!["https://example.com".to_owned()], 0));
     }
 
     #[test]

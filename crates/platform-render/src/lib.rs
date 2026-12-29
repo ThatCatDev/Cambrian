@@ -9,6 +9,7 @@ mod find;
 pub mod network;
 mod network_pane;
 mod surface;
+pub mod text_edit;
 
 pub use devtools::DevTools;
 
