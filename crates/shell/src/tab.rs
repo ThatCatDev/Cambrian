@@ -314,6 +314,12 @@ impl Tab {
         self.pending_url.is_some() && self.navigation == navigation
     }
 
+    /// Whether the tab is on its way somewhere and does not yet know what
+    /// is there.
+    pub fn is_navigating(&self) -> bool {
+        self.pending_url.is_some()
+    }
+
     pub fn cancel_navigation(&mut self) {
         self.pending_url = None;
     }

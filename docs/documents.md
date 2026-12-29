@@ -149,6 +149,70 @@ An island app that breaks a rule or crashes stops alone. The document and the ot
 
 The tracker example (`examples/tracker`) uses all of this: its overview is a document with two islands, and its other pages are separate apps reached by links.
 
+## Live pages: a document that never ends
+
+A server need not end a document. If it keeps the connection, what it sends later changes the page: the browser applies each change as it arrives, for as long as the tab is open. And the document can say where the browser is to post what the user does. Together they make a page that is fully interactive with no code in it: the server holds all the state, and the page is a view of it.
+
+```text
+document 1
+events /counter/events?session=7f3a
+column gap=12 {
+    "0" name=count text-size=40
+    "Add one" name=add role=button listens=click
+    input name=note
+    column name=log {}
+}
+```
+
+and later, down the same connection, whenever the server likes:
+
+```text
+set count "1"
+append log { "Added at 10:42" }
+replace log { "Cleared" }
+remove add
+```
+
+| Change | What it does |
+| --- | --- |
+| `set NAME …` | Changes the node itself: a string for its text, styles, `role`, `label`, `link`. Styles said are added to those it has. One line. |
+| `append NAME { … }` | Adds nodes at the end of those inside it. |
+| `replace NAME { … }` | Puts nodes in place of all those inside it. |
+| `remove NAME` | Takes the node away, with everything inside it. |
+
+Each is shown whole, when all of it has arrived, never half.
+
+```mermaid
+sequenceDiagram
+    participant U as You
+    participant B as Browser
+    participant S as Server
+
+    B->>S: GET /counter.page
+    S-->>B: document 1, events /counter/events?session=7f3a, the page
+    Note over B: shown as it arrives. The connection stays open.
+    U->>B: presses "Add one"
+    B->>S: POST /counter/events?session=7f3a<br/>{"node":"add","event":"click","fields":{"note":""}}
+    S-->>B: 204
+    S-->>B: set count "1"  (down the open document)
+    Note over B: the page changes
+    S-->>B: a line break now and then: still here
+```
+
+The address after `events` is at the document's own origin, written from the root. The server makes it up, so it can put in it whatever tells one open page from another. Events are posted one at a time, in order, as JSON. A press carries `fields`: the text of every named `input` on the page, so a form needs no code to be sent. A node with `listens=text-changed` is told of typing as it happens (only the newest, if the server is slower than the typing).
+
+What the browser promises:
+
+- **No limit on how long or how much.** A document may arrive for days. What is bounded is the page: 50,000 nodes at once, and a megabyte of text in any one. A server that keeps adding must also take away.
+- **A server that goes is noticed.** If the connection breaks, or nothing at all arrives for a minute, the page stays as it is and the browser asks for the document again: after a second, then two, four, up to thirty. The server sends the page afresh from what it knows. A server with nothing to say sends a line break now and then.
+- **Nothing runs.** The page is still only a tree. Find, zoom, selection, the keyboard and the developer tools work as on any document, and the posts show in the Network pane.
+
+What it costs: every press is a trip to the server, so the page answers as fast as the network; the server keeps a connection and its state for each open tab; and what you do on such a page is sent to its server as you do it, which a document that ends never does.
+
+A compiled stream can do the same: a frame says where events go, each later frame is a batch of changes, and nodes are known by their numbers.
+
+`examples/live.py` is a whole server for one such page in about two hundred lines of Python: a clock, a count and messages shared by every window that has it open.
+
 ## Which to use
 
 | You want | Use |
@@ -156,4 +220,5 @@ The tracker example (`examples/tracker`) uses all of this: its overview is a doc
 | A page to read, no behaviour | A document |
 | A page that is readable at once and becomes interactive | A document that names an app (`app` line), ideally made with `browser-doc render` |
 | A mostly static page with a few live parts | A document with islands (`app=` on boxes) |
+| A page whose state lives on the server, shared or kept up to date | A live document (`events`, and changes sent as they happen) |
 | A page that is all behaviour | An app |

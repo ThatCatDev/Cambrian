@@ -29,6 +29,10 @@ const MAX_KEPT_APPS: usize = 64;
 
 /// How much of a document is handed to its process at a time, in bytes.
 const DOCUMENT_PIECE: usize = 16 << 10;
+/// How long a document that has not ended may send nothing before its
+/// server is taken to be gone. One that means to stay sends something, a
+/// line break will do, more often than this.
+const SILENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Where the bytes of an app or document come from.
 pub enum Source {
@@ -300,25 +304,41 @@ impl Link {
     /// Hands a document to the process as it arrives, until it ends or the
     /// page that wanted it has gone.
     fn pass_on(&self, instance: InstanceId, mut body: Box<dyn Read + Send>) {
-        let mut piece = vec![0; DOCUMENT_PIECE];
+        // Read on a thread of its own, so that a server which has gone
+        // quiet is noticed: a read that never returns cannot be given up
+        // on from the thread that is in it.
+        let (pieces, arriving) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(4);
+        let reading = std::thread::Builder::new()
+            .name("document-download".into())
+            .spawn(move || {
+                let mut piece = vec![0; DOCUMENT_PIECE];
+                loop {
+                    let read = match body.read(&mut piece) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        read => read.map(|length| piece[..length].to_vec()),
+                    };
+                    let over = !matches!(&read, Ok(piece) if !piece.is_empty());
+                    if pieces.send(read).is_err() || over {
+                        return;
+                    }
+                }
+            });
+        let end = |complete| {
+            let _ = self.send(&ToApp::End { instance, complete }, &[]);
+        };
+        if reading.is_err() {
+            return end(false);
+        }
         loop {
-            let read = body.read(&mut piece);
+            let read = arriving.recv_timeout(SILENCE);
             if !lock(&self.apps).contains_key(&instance) {
                 return;
             }
             let sent = match read {
-                Ok(0) => {
-                    let complete = true;
-                    let _ = self.send(&ToApp::End { instance, complete }, &[]);
-                    return;
-                }
-                Ok(length) => self.send(&ToApp::More { instance }, &piece[..length]),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    let complete = false;
-                    let _ = self.send(&ToApp::End { instance, complete }, &[]);
-                    return;
-                }
+                Ok(Ok(piece)) if piece.is_empty() => return end(true),
+                Ok(Ok(piece)) => self.send(&ToApp::More { instance }, &piece),
+                // It broke off, or nothing has come for too long.
+                Ok(Err(_)) | Err(_) => return end(false),
             };
             if sent.is_err() {
                 return;
@@ -892,6 +912,133 @@ mod tests {
             ),
             other => panic!("expected the document to stop, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_document_that_never_ends_is_changed_by_its_server_and_tells_it_of_events() {
+        use platform_host::document::Format;
+        use std::io::{Read as _, Write as _};
+        // The document's server: keeps what it is posted.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record = posted.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                let head = loop {
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                    match stream.read(&mut buffer) {
+                        Ok(read) if read > 0 => request.extend_from_slice(&buffer[..read]),
+                        _ => break request.len(),
+                    }
+                };
+                let text = String::from_utf8_lossy(&request[..head]).to_ascii_lowercase();
+                let length = text
+                    .split("content-length:")
+                    .nth(1)
+                    .and_then(|rest| rest.lines().next()?.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while request.len() < head + length {
+                    match stream.read(&mut buffer) {
+                        Ok(read) if read > 0 => request.extend_from_slice(&buffer[..read]),
+                        _ => break,
+                    }
+                }
+                let line = text.lines().next().unwrap_or("").to_owned();
+                let body = String::from_utf8_lossy(&request[head..]).into_owned();
+                lock(&record).push(format!("{line} {body}"));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        struct Arriving(std::sync::mpsc::Receiver<io::Result<Vec<u8>>>, Vec<u8>);
+        impl Read for Arriving {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(piece) => self.1 = piece?,
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let length = self.1.len().min(buffer.len());
+                buffer[..length].copy_from_slice(&self.1[..length]);
+                self.1.drain(..length);
+                Ok(length)
+            }
+        }
+        let mut processes = AppProcesses::new(None);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (document, mut updates) = processes
+            .start(
+                Source::Arriving(Box::new(Arriving(receiver, Vec::new()))),
+                &format!("{base}/page"),
+                Program::Document(Format::Text),
+                NetworkLog::default(),
+            )
+            .unwrap();
+        let mut tree = platform_host::Tree::new();
+        let mut show = |tree: &mut platform_host::Tree| match next(&mut updates) {
+            AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+            other => panic!("expected a commit, got {other:?}"),
+        };
+        let page = "document 1\nevents /events?session=7\n\"0\" name=count\n\
+                    \"Add\" name=add listens=click\ninput name=message\n\"Plain\" name=plain\n\
+                    column name=log {}\n";
+        sender.send(Ok(page.as_bytes().to_vec())).unwrap();
+        show(&mut tree);
+        // The page is node 1, and its nodes follow in the order written.
+        let (count, add, message, plain) = (2, 3, 4, 5);
+        assert_eq!(tree.node(count).unwrap().text, "0");
+
+        // What is typed is not sent as it is typed, since the document did
+        // not ask; it goes with the press. A node the server is not told
+        // of says nothing.
+        document.send_event(message, Event::TextChanged("he said \"hi\"".into()));
+        document.send_event(add, Event::Click);
+        document.send_event(plain, Event::Click);
+        document.send_event(message, Event::TextChanged(String::new()));
+        document.send_event(add, Event::Click);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while lock(&posted).len() < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the events were not posted"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(
+            *lock(&posted),
+            [
+                "post /events?session=7 http/1.1 {\"node\":\"add\",\"event\":\"click\",\
+                 \"fields\":{\"message\":\"he said \\\"hi\\\"\"}}",
+                "post /events?session=7 http/1.1 {\"node\":\"add\",\"event\":\"click\",\
+                 \"fields\":{\"message\":\"\"}}",
+            ]
+        );
+
+        // The server answers down the document, whenever it likes.
+        sender.send(Ok(b"set count \"2\"\n".to_vec())).unwrap();
+        show(&mut tree);
+        assert_eq!(tree.node(count).unwrap().text, "2");
+        sender
+            .send(Ok(b"append log { \"Added twice\" }\n".to_vec()))
+            .unwrap();
+        show(&mut tree);
+        assert!(tree.nodes().any(|(_, node)| node.text == "Added twice"));
+
+        // Its server going is not a fault in the page: it stays, and the
+        // browser is told so that it can ask again.
+        sender
+            .send(Err(io::ErrorKind::ConnectionReset.into()))
+            .unwrap();
+        assert_eq!(next(&mut updates), AppUpdate::Lost);
     }
 
     #[test]

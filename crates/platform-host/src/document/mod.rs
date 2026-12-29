@@ -35,7 +35,9 @@ use crate::tree::{Mutation, NodeId, ROOT, Tree};
 pub const TEXT_MEDIA_TYPE: &str = "text/vnd.browser.document";
 /// The media type of a document written as a stream of changes.
 pub const STREAM_MEDIA_TYPE: &str = "application/vnd.browser.document-stream";
-/// The largest document accepted, in bytes.
+/// The most of a document that can be waiting to be read, in bytes: its
+/// longest string, or one frame of a stream. A document as a whole may be
+/// any length; the page it makes is bounded as an app's is.
 pub const MAX_SIZE: usize = 4 << 20;
 
 /// How a document is written down.
@@ -91,6 +93,8 @@ pub struct Island {
 pub const MAX_ISLANDS: usize = 16;
 
 /// Why a document may not have both.
+const EVENTS_AND_APPS: &str =
+    "it says where its events go and names an app; a document has one or the other";
 const APP_LINE_AND_ISLANDS: &str =
     "it has an `app` line and an app for part of its page; a document has one or the other";
 
@@ -154,8 +158,6 @@ impl Format {
 /// as soon as they are known. Each batch is one commit.
 pub struct Reader {
     format: Inner,
-    /// How many bytes have been given so far.
-    size: usize,
 }
 
 enum Inner {
@@ -170,17 +172,15 @@ impl Reader {
                 Format::Text => Inner::Text(Box::new(markup::Reader::new())),
                 Format::Stream => Inner::Stream(stream::Reader::new()),
             },
-            size: 0,
         }
     }
 
     /// Takes the next piece of the document, wherever it happens to be cut.
     /// After an error the reader must not be used again.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Vec<Mutation>>, String> {
-        self.size += bytes.len();
-        if self.size > MAX_SIZE {
-            return Err("it is too large".into());
-        }
+        // A document may go on for as long as its server likes. What is
+        // bounded is the page it makes (the tree's limits) and how much of
+        // it can be waiting to be read: one string, one frame.
         match &mut self.format {
             Inner::Text(reader) => reader.feed(bytes, false),
             Inner::Stream(reader) => reader.feed(bytes),
@@ -206,6 +206,50 @@ impl Reader {
         }
     }
 
+    /// Whether the document is one that goes on arriving, so that losing
+    /// touch with its server is a reason to ask for it again.
+    pub fn live(&self) -> bool {
+        match &self.format {
+            Inner::Text(reader) => reader.live(),
+            Inner::Stream(reader) => reader.events().is_some(),
+        }
+    }
+
+    /// Where the document's events are posted, once that much of it has
+    /// been read: an address at its own origin, written from the root.
+    pub fn events(&self) -> Option<&str> {
+        match &self.format {
+            Inner::Text(reader) => reader.events(),
+            Inner::Stream(reader) => reader.events(),
+        }
+    }
+
+    /// What the server knows `node` by, as it is written in what is posted,
+    /// if it is told of events of `kind` there. A stream's nodes have only
+    /// numbers, and whether one listens is the tree's to say.
+    pub fn told(&self, node: crate::NodeId, kind: crate::EventKind) -> Option<String> {
+        match &self.format {
+            Inner::Text(reader) => reader.told(node, kind).map(quoted),
+            Inner::Stream(_) => Some(node.to_string()),
+        }
+    }
+
+    /// The named text inputs on the page: what they are called and which
+    /// nodes they are.
+    pub fn fields(&self) -> Vec<(String, crate::NodeId)> {
+        match &self.format {
+            Inner::Text(reader) => {
+                let mut fields: Vec<_> = reader
+                    .fields()
+                    .map(|(name, id)| (name.to_owned(), id))
+                    .collect();
+                fields.sort();
+                fields
+            }
+            Inner::Stream(_) => Vec::new(),
+        }
+    }
+
     /// The islands the document has named so far, in the order they came.
     pub fn islands(&self) -> &[Island] {
         match &self.format {
@@ -228,6 +272,25 @@ impl Reader {
             Inner::Stream(reader) => reader.finish().map(|()| Vec::new()),
         }
     }
+}
+
+/// `text` as a string of JSON.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Reads a whole document at once.

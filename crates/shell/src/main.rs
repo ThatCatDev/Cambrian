@@ -38,8 +38,8 @@ use platform_host::ipc::Program;
 use platform_render::network::NetworkLog;
 use platform_render::text_edit::{self, TextEdit};
 use platform_render::{
-    AppView, DevTools, FindStatus, LinkFollowed, LinkHovered, LinkOpenedAside, MenuAsked,
-    PageColourChanged,
+    AppView, ConnectionLost, DevTools, FindStatus, LinkFollowed, LinkHovered, LinkOpenedAside,
+    MenuAsked, PageColourChanged,
 };
 
 const HOME_URL: &str = "https://www.wikipedia.org/";
@@ -102,6 +102,9 @@ enum Travel {
     Forward,
     Reload,
 }
+
+/// The longest wait before asking again for a page whose server went.
+const RECONNECT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Runs each app in the app process for its origin.
 fn start_apps_in_processes() -> AppStarter {
@@ -227,6 +230,9 @@ struct Browser {
     /// and what was last written there.
     session_file: Option<std::path::PathBuf>,
     session_saved: String,
+    /// When each tab last lost touch with its page's server, and how many
+    /// times running, to space out asking again.
+    lost: std::collections::HashMap<TabId, (std::time::Instant, u32)>,
 }
 
 impl Browser {
@@ -268,6 +274,7 @@ impl Browser {
             closed_tabs: Vec::new(),
             session_file: None,
             session_saved: String::new(),
+            lost: Default::default(),
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -743,6 +750,56 @@ impl Browser {
         }
     }
 
+    /// A page that goes on arriving lost touch with its server: asks for it
+    /// again, in its place.
+    fn connection_lost(
+        &mut self,
+        view: &gpui::Entity<AppView>,
+        _: &ConnectionLost,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.app() == Some(view)) {
+            self.reconnect_later(self.tabs[index].id, view.clone(), window, cx);
+        }
+    }
+
+    /// Asks again, after a wait that grows while it keeps failing, for the
+    /// page `view` shows, unless the tab has gone on to something else by
+    /// then. Until an answer comes the page stays as it was.
+    fn reconnect_later(
+        &mut self,
+        id: TabId,
+        view: gpui::Entity<AppView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = std::time::Instant::now();
+        let again = std::time::Duration::from_secs(60);
+        let tries = match self.lost.get(&id) {
+            Some((when, tries)) if now.duration_since(*when) < again => tries + 1,
+            _ => 0,
+        };
+        self.lost.insert(id, (now, tries));
+        let wait = std::time::Duration::from_secs(1 << tries.min(5)).min(RECONNECT_AT_MOST);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(index) = this.tab_index(id) else {
+                    this.lost.remove(&id);
+                    return;
+                };
+                let tab = &this.tabs[index];
+                if tab.app() != Some(&view) || tab.is_navigating() {
+                    return;
+                }
+                let url = tab.display_url().to_owned();
+                this.navigate_as(index, url, false, Some(view), window, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Takes a tab to `url`: finds out off the main thread whether it is a
     /// page or an app, then hands it to the engine for that.
     ///
@@ -757,7 +814,22 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if index == self.active {
+        self.navigate_as(index, url, engine_is_there, None, window, cx);
+    }
+
+    /// As [`Self::navigate`]. With `lost`, the tab is asking again for the
+    /// page that view shows, whose server went: if there is still no
+    /// answer the page is left as it is and asked for again later.
+    fn navigate_as(
+        &mut self,
+        index: usize,
+        url: String,
+        engine_is_there: bool,
+        lost: Option<gpui::Entity<AppView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index == self.active && lost.is_none() {
             self.end_find(cx);
             // Going somewhere puts the page back in the page's place.
             self.sheet = None;
@@ -780,19 +852,30 @@ impl Browser {
                 if !this.tabs[index].is_current_navigation(navigation) {
                     return;
                 }
-                let (source, program) = match content {
-                    Content::Page if engine_is_there => {
+                let (source, program) = match (content, lost) {
+                    (Content::Page, Some(view)) => {
                         this.tabs[index].cancel_navigation();
+                        this.reconnect_later(id, view, window, cx);
                         (None, Program::App)
                     }
-                    Content::Page => {
-                        this.tabs[index].load_page(url.clone());
-                        (None, Program::App)
-                    }
-                    Content::App(bytes) => (Some(Source::Whole(bytes)), Program::App),
-                    Content::Document(format, body) => {
-                        (Some(Source::Arriving(body)), Program::Document(format))
-                    }
+                    (content, _) => (Some(content), Program::App),
+                };
+                let (source, program) = match source {
+                    None => (None, program),
+                    Some(content) => match content {
+                        Content::Page if engine_is_there => {
+                            this.tabs[index].cancel_navigation();
+                            (None, Program::App)
+                        }
+                        Content::Page => {
+                            this.tabs[index].load_page(url.clone());
+                            (None, Program::App)
+                        }
+                        Content::App(bytes) => (Some(Source::Whole(bytes)), Program::App),
+                        Content::Document(format, body) => {
+                            (Some(Source::Arriving(body)), Program::Document(format))
+                        }
+                    },
                 };
                 if let Some(source) = source {
                     let view = cx.new(|cx| {
@@ -802,6 +885,8 @@ impl Browser {
                     cx.subscribe_in(&view, window, Self::open_link_aside)
                         .detach();
                     cx.subscribe_in(&view, window, Self::show_app_menu).detach();
+                    cx.subscribe_in(&view, window, Self::connection_lost)
+                        .detach();
                     // Where the link under the pointer goes is shown.
                     cx.subscribe(&view, |_, _, _: &LinkHovered, cx| cx.notify())
                         .detach();

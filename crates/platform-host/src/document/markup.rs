@@ -69,6 +69,59 @@
 //! Their events are kept for the app: the node numbered `n` after the one
 //! with `app=` stands for the app's own node `n`.
 
+//!
+//! # Pages that go on arriving
+//!
+//! A server need never end a document. What it sends later can add to the
+//! page, and can change what is there, by the names nodes were given:
+//!
+//! ```text
+//! document 1
+//! events /counter/events?session=7f3a
+//! column gap=12 {
+//!     "0" name=count text-size=40
+//!     "Add one" name=add role=button listens=click
+//!     column name=log {}
+//! }
+//! set count "1"                         // later, as it happens
+//! append log { "Added at 10:42" }
+//! replace log { "Cleared" }
+//! remove add
+//! ```
+//!
+//! `name=` names a node: letters, digits, `-`, `_` and `.`, and no two
+//! nodes on the page at once with the same one. Four words, where a node
+//! could begin at the top of the page, change a named node:
+//!
+//! - `set NAME` and what could be said of the node when it was made: a
+//!   string for its text, styles, `role`, `label`, `link`. Styles said are
+//!   added to the node's own; those not said stay. It is one line, and
+//!   takes effect at the line's end.
+//! - `append NAME { … }` adds nodes at the end of those inside it.
+//! - `replace NAME { … }` puts nodes in place of all those inside it.
+//! - `remove NAME` takes the node away, with everything inside it.
+//!
+//! Each takes effect whole, when it has all arrived. Any byte the server
+//! sends between them, a line break say, shows it is still there.
+//!
+//! `events` gives an address at the document's own origin, written from
+//! the root. With it, nodes may have `listens=click` or
+//! `listens=text-changed` and must then have names: the browser posts each
+//! such event there, one at a time and in order, as
+//!
+//! ```text
+//! {"node":"add","event":"click","fields":{"message":"what was typed"}}
+//! {"node":"message","event":"text-changed","text":"what was ty"}
+//! ```
+//!
+//! `fields` holds the text of every named `input` on the page. An `input`
+//! is a line of text to type in; a string after it is what it starts with.
+//! Nothing runs in the page: the server hears of the event and answers,
+//! if it likes, with changes down the document. A document with `events`
+//! cannot have an `app` line or give nodes to apps.
+
+use std::collections::HashMap;
+
 use super::{AppLine, Island, Start};
 use crate::tree::{Mutation, NodeId, ROOT};
 use crate::{
@@ -98,6 +151,8 @@ enum State {
     Version,
     /// After `app`, before where it is.
     App,
+    /// After `events`, before where they go.
+    Events,
     Body,
 }
 
@@ -118,7 +173,38 @@ struct Header {
     listens: Vec<EventKind>,
     /// The app the node is given to, if it is an island.
     app: Option<String>,
+    /// What the node is called, for changes and events.
+    called: Option<String>,
+    /// The node this changes, for `set`. Otherwise it is a new one.
+    existing: Option<NodeId>,
 }
+
+/// What the reader remembers of a node on the page.
+struct Known {
+    kind: NodeKind,
+    name: Option<String>,
+    children: Vec<NodeId>,
+    /// The node's own styles, kept for named nodes, so that `set` can add
+    /// to them.
+    style: Vec<StyleProp>,
+}
+
+/// A change to a named node that is being read.
+enum Change {
+    /// The word has been read and the name comes next.
+    Named(&'static str),
+    /// `append` or `replace`: the `{` comes next.
+    Opening(NodeId),
+    /// Between the braces of `append` or `replace`.
+    Inside,
+    /// `set`: until the end of the line.
+    Setting,
+}
+
+/// The most bytes that can wait to be read: one string, at its longest.
+const MAX_WAITING: usize = super::MAX_SIZE;
+/// How long a node's name can be.
+const MAX_NAME: usize = 64;
 
 pub struct Reader {
     /// Bytes that have arrived and are not yet whole tokens.
@@ -141,6 +227,21 @@ pub struct Reader {
     /// How many nodes were open when the island that is open now was
     /// entered, itself included.
     island_open: Option<usize>,
+    /// Where events are posted, if the document says.
+    events: Option<String>,
+    nodes: HashMap<NodeId, Known>,
+    names: HashMap<String, NodeId>,
+    /// The events the server is told of, by node.
+    told: HashMap<NodeId, Vec<EventKind>>,
+    change: Option<Change>,
+    /// Batches that are whole, while a change that is not is being read.
+    ready: Vec<Vec<Mutation>>,
+    /// Whether a line has ended since the last token.
+    line_ended: bool,
+    /// What was wrong with the node just finished, if anything.
+    fault: Option<String>,
+    /// Whether the document has changed a node it made earlier.
+    changes: bool,
 }
 
 impl Reader {
@@ -160,7 +261,45 @@ impl Reader {
             app_open: false,
             islands: Vec::new(),
             island_open: None,
+            events: None,
+            nodes: HashMap::new(),
+            names: HashMap::new(),
+            told: HashMap::new(),
+            change: None,
+            ready: Vec::new(),
+            line_ended: false,
+            fault: None,
+            changes: false,
         }
+    }
+
+    /// Whether the document is one that goes on arriving: it has events to
+    /// post, or has changed what it made.
+    pub fn live(&self) -> bool {
+        self.events.is_some() || self.changes
+    }
+
+    /// Where the document's events are posted, once it has said.
+    pub fn events(&self) -> Option<&str> {
+        self.events.as_deref()
+    }
+
+    /// The name the server knows `node` by, if it is told of `kind` there.
+    pub fn told(&self, node: NodeId, kind: EventKind) -> Option<&str> {
+        let told = self.told.get(&node)?.contains(&kind);
+        self.nodes.get(&node)?.name.as_deref().filter(|_| told)
+    }
+
+    /// The named text inputs on the page.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, NodeId)> {
+        self.names
+            .iter()
+            .filter(|(_, id)| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|node| node.kind == NodeKind::TextInput)
+            })
+            .map(|(name, id)| (name.as_str(), *id))
     }
 
     /// The app the document names, once its line has been read whole.
@@ -177,22 +316,114 @@ impl Reader {
     pub fn feed(&mut self, bytes: &[u8], ended: bool) -> Result<Vec<Vec<Mutation>>, String> {
         self.buffer.extend_from_slice(bytes);
         self.read(ended)
+            .and_then(|()| self.fault.take().map_or(Ok(()), Err))
             .map_err(|error| format!("line {}: {error}", self.line))?;
         self.buffer.drain(..self.at);
         self.at = 0;
-        let batch = std::mem::take(&mut self.batch);
-        Ok(match batch.is_empty() {
-            true => Vec::new(),
-            false => vec![batch],
-        })
+        if self.buffer.len() > MAX_WAITING {
+            return Err("it is too large".into());
+        }
+        // A change is shown whole or not at all.
+        if self.change.is_none() {
+            self.release();
+        }
+        Ok(std::mem::take(&mut self.ready))
+    }
+
+    /// Lets what has been read so far be shown.
+    fn release(&mut self) {
+        if !self.batch.is_empty() {
+            self.ready.push(std::mem::take(&mut self.batch));
+        }
+    }
+
+    /// Ends a `set`, whose line has ended.
+    fn end_set(&mut self) {
+        if matches!(self.change, Some(Change::Setting)) && self.awaiting_value.is_none() {
+            self.finish_current();
+            self.change = None;
+            self.release();
+        }
+    }
+
+    /// Forgets a node that is leaving the page, and all inside it.
+    fn forget(&mut self, id: NodeId) {
+        let mut going = vec![id];
+        while let Some(id) = going.pop() {
+            if let Some(node) = self.nodes.remove(&id) {
+                going.extend(node.children);
+                if let Some(name) = node.name {
+                    self.names.remove(&name);
+                }
+            }
+            self.told.remove(&id);
+        }
+    }
+
+    /// Begins the change `word` makes to the node called `name`.
+    fn change(&mut self, word: &'static str, name: &str) -> Result<(), String> {
+        let Some(&id) = self.names.get(name) else {
+            return Err(format!("`{word} {name}`: no node is called `{name}`"));
+        };
+        let kind = self.nodes.get(&id).map_or(NodeKind::Box, |node| node.kind);
+        let holds = matches!(kind, NodeKind::Box | NodeKind::Scroll);
+        match word {
+            "remove" => {
+                for node in self.nodes.values_mut() {
+                    node.children.retain(|&child| child != id);
+                }
+                self.forget(id);
+                self.batch.push(Mutation::Remove { id });
+                self.change = None;
+                self.release();
+            }
+            "set" => {
+                self.begin(kind, "set", None)?;
+                self.current_mut().existing = Some(id);
+                self.change = Some(Change::Setting);
+                self.line_ended = false;
+            }
+            _ if !holds => {
+                return Err(format!(
+                    "`{word} {name}`: `{name}` is not a node that has others inside it"
+                ));
+            }
+            _ => {
+                if word == "replace" {
+                    let inside = self
+                        .nodes
+                        .get_mut(&id)
+                        .map(|node| std::mem::take(&mut node.children))
+                        .unwrap_or_default();
+                    for child in inside {
+                        self.forget(child);
+                        self.batch.push(Mutation::Remove { id: child });
+                    }
+                }
+                self.change = Some(Change::Opening(id));
+            }
+        }
+        Ok(())
     }
 
     fn read(&mut self, ended: bool) -> Result<(), String> {
         while let Some(token) = self.token(ended)? {
+            if std::mem::take(&mut self.line_ended) {
+                self.end_set();
+            }
             self.take(token)?;
+            if let Some(fault) = self.fault.take() {
+                return Err(fault);
+            }
+        }
+        if self.line_ended || ended {
+            self.end_set();
         }
         if !ended {
             return Ok(());
+        }
+        if self.change.is_some() {
+            return Err("it ends in the middle of a change".into());
         }
         if let Some(name) = &self.awaiting_value {
             return Err(format!("`{name}=` has no value"));
@@ -200,6 +431,7 @@ impl Reader {
         match self.state {
             State::Body => {}
             State::App => return Err("`app` does not say where the app is".into()),
+            State::Events => return Err("`events` does not say where they go".into()),
             State::Start | State::Version => return Err(not_a_document()),
         }
         self.app_open = false;
@@ -219,6 +451,7 @@ impl Reader {
                 [b'\n', ..] => {
                     self.line += 1;
                     self.at += 1;
+                    self.line_ended = true;
                 }
                 [byte, ..] if byte.is_ascii_whitespace() => self.at += 1,
                 [b'/', b'/', ..] => match rest.iter().position(|&byte| byte == b'\n') {
@@ -295,7 +528,68 @@ impl Reader {
             };
             return Ok(());
         }
+        match self.change.take() {
+            Some(Change::Named(word)) => {
+                return match token {
+                    Token::Word(name) => self.change(word, &name),
+                    _ => Err(format!("`{word}` is followed by the name of a node")),
+                };
+            }
+            Some(Change::Opening(id)) => {
+                return match token {
+                    Token::Open => {
+                        self.open.push(id);
+                        self.change = Some(Change::Inside);
+                        Ok(())
+                    }
+                    _ => Err("what is added comes between `{` and `}`".into()),
+                };
+            }
+            change => self.change = change,
+        }
         match (&self.state, token) {
+            (State::Events, Token::Word(url) | Token::Text(url)) => {
+                let from_root = url.starts_with('/') && !url.starts_with("//");
+                if !from_root || url.len() > 2048 || url.chars().any(char::is_whitespace) {
+                    return Err(
+                        "`events` is followed by an address at the document's own origin, \
+                         written from the root: `/events`"
+                            .into(),
+                    );
+                }
+                self.events = Some(url);
+                self.state = State::Body;
+            }
+            (State::Events, _) => return Err("`events` does not say where they go".into()),
+            (State::Body, Token::Word(word)) if word == "events" => {
+                let begun = self.current.is_some() || self.next > ROOT + 1;
+                if self.events.is_some() {
+                    return Err("a document says once where its events go".into());
+                }
+                if self.app.is_some() {
+                    return Err("a document with an `app` line cannot also have `events`".into());
+                }
+                if begun {
+                    return Err("`events` comes before the document's nodes".into());
+                }
+                self.state = State::Events;
+            }
+            (State::Body, Token::Word(word))
+                if self.open.len() == 1
+                    && self.change.is_none()
+                    && matches!(word.as_str(), "set" | "append" | "replace" | "remove") =>
+            {
+                self.finish_current();
+                // What came before is whole, and need not wait for this.
+                self.release();
+                self.changes = true;
+                self.change = Some(Change::Named(match word.as_str() {
+                    "set" => "set",
+                    "append" => "append",
+                    "replace" => "replace",
+                    _ => "remove",
+                }));
+            }
             (State::App, Token::Word(url) | Token::Text(url)) => {
                 let app = AppLine {
                     url,
@@ -312,6 +606,9 @@ impl Reader {
                 let begun = self.current.is_some() || self.next > ROOT + 1;
                 if self.app.is_some() {
                     return Err("a document names one app".into());
+                }
+                if self.events.is_some() {
+                    return Err("a document with `events` cannot also have an `app` line".into());
                 }
                 if begun {
                     return Err("`app` comes before the document's nodes".into());
@@ -339,6 +636,15 @@ impl Reader {
                     child: page,
                 });
                 self.open.push(page);
+                self.nodes.insert(
+                    page,
+                    Known {
+                        kind: NodeKind::Scroll,
+                        name: None,
+                        children: Vec::new(),
+                        style: Vec::new(),
+                    },
+                );
             }
             (State::Version, Token::Word(word)) => {
                 return Err(format!(
@@ -356,6 +662,7 @@ impl Reader {
                         "column" => (NodeKind::Box, "column", Some(Direction::Column)),
                         "scroll" => (NodeKind::Scroll, "scroll", Some(Direction::Column)),
                         "text" => (NodeKind::Text, "text", None),
+                        "input" => (NodeKind::TextInput, "input", None),
                         other => return Err(format!("`{other}` is not a kind of node")),
                     };
                     self.begin(kind, name, None)?;
@@ -364,17 +671,34 @@ impl Reader {
                 }
             },
             (State::Body, Token::Text(text)) => match &mut self.current {
-                // `text "…"`: the string is the node's own.
-                Some(header) if header.bare && header.kind == NodeKind::Text => {
+                // `text "…"`: the string is the node's own. For an `input`
+                // it is what the field holds.
+                Some(header)
+                    if (header.bare || header.existing.is_some())
+                        && header.text.is_none()
+                        && matches!(header.kind, NodeKind::Text | NodeKind::TextInput) =>
+                {
                     header.text = Some(text);
                     header.bare = false;
+                }
+                Some(header) if header.existing.is_some() => {
+                    return Err("`set` gives a string only to a `text` or an `input`".into());
                 }
                 _ => self.begin(NodeKind::Text, "text", Some(text))?,
             },
             (State::Body, Token::Open) => {
                 let name = match &self.current {
-                    Some(header) if header.kind != NodeKind::Text => header.name,
-                    Some(_) => return Err("a `text` node cannot have children".into()),
+                    Some(header) if header.existing.is_some() => {
+                        return Err("`set` changes the node itself: `append` adds inside it".into());
+                    }
+                    Some(header)
+                        if !matches!(header.kind, NodeKind::Text | NodeKind::TextInput) =>
+                    {
+                        header.name
+                    }
+                    Some(header) => {
+                        return Err(format!("a `{}` node cannot have children", header.name));
+                    }
                     None => return Err("a `{` must follow a node".into()),
                 };
                 if self.open.len() >= MAX_DEPTH {
@@ -396,6 +720,10 @@ impl Reader {
                 self.open.pop();
                 if self.island_open > Some(self.open.len()) {
                     self.island_open = None;
+                }
+                if self.open.len() == 1 && matches!(self.change, Some(Change::Inside)) {
+                    self.change = None;
+                    self.release();
                 }
             }
         }
@@ -419,7 +747,7 @@ impl Reader {
         text: Option<String>,
     ) -> Result<(), String> {
         self.finish_current();
-        if self.next as usize >= MAX_NODES {
+        if self.nodes.len() >= MAX_NODES || self.next == NodeId::MAX {
             return Err(format!("it has more than {MAX_NODES} nodes"));
         }
         self.current = Some(Header {
@@ -435,6 +763,8 @@ impl Reader {
             link: None,
             listens: Vec::new(),
             app: None,
+            called: None,
+            existing: None,
         });
         Ok(())
     }
@@ -450,19 +780,42 @@ impl Reader {
         };
         header.bare = false;
         let not_a_style = || format!("`{name}={value}` is not a style");
+        if header.existing.is_some() && matches!(name, "name" | "listens" | "app") {
+            return Err(format!("`set` cannot change a node's `{name}=`"));
+        }
         match name {
+            "name" => {
+                let fits = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+                if value.is_empty() || value.len() > MAX_NAME || !value.chars().all(fits) {
+                    return Err(format!(
+                        "`name={value}` is not a name: letters, digits, `-`, `_` and `.`, \
+                         at most {MAX_NAME}"
+                    ));
+                }
+                if self.names.contains_key(value) {
+                    return Err(format!("two nodes are called `{value}`"));
+                }
+                header.called = Some(value.to_owned());
+            }
             "role" => header.role = Some(role(value)?),
             "label" => header.label = Some(value.to_owned()),
             "link" => header.link = Some(value.to_owned()),
             "listens" => {
-                if self.app.is_none() && self.island_open.is_none() {
+                if self.app.is_none() && self.island_open.is_none() && self.events.is_none() {
                     return Err(
-                        "`listens=` needs an `app` line, or to be inside a node with `app=`: \
-                         there is nobody else to tell"
+                        "`listens=` needs an `app` line or `events`, or to be inside a node \
+                         with `app=`: there is nobody else to tell"
                             .into(),
                     );
                 }
+                let posted = self.events.is_some();
                 for kind in value.split(',') {
+                    if posted && !matches!(kind, "click" | "text-changed") {
+                        return Err(format!(
+                            "`listens={kind}`: a document's server is told of `click` and \
+                             `text-changed` only"
+                        ));
+                    }
                     let kind = match kind {
                         "click" => EventKind::Click,
                         "text-changed" => EventKind::TextChanged,
@@ -487,6 +840,12 @@ impl Reader {
                     return Err(
                         "a document with an `app` line cannot also give part of its page to \
                          an app"
+                            .into(),
+                    );
+                }
+                if self.events.is_some() {
+                    return Err(
+                        "a document with `events` cannot also give part of its page to an app"
                             .into(),
                     );
                 }
@@ -522,14 +881,32 @@ impl Reader {
     /// Writes the current node, if there is one, into its parent: everything
     /// about it has been said. Its children, if any, follow.
     fn finish_current(&mut self) -> Option<NodeId> {
-        let header = self.current.take()?;
-        let id = self.create(header.kind);
-        if header.kind == NodeKind::Text {
-            let text = header.text.unwrap_or_default();
-            self.batch.push(Mutation::SetText { id, text });
+        let mut header = self.current.take()?;
+        let id = match header.existing {
+            Some(id) => id,
+            None => self.create(header.kind),
+        };
+        match (header.kind, header.text.take()) {
+            (_, Some(text)) => self.batch.push(Mutation::SetText { id, text }),
+            (NodeKind::Text, None) if header.existing.is_none() => {
+                let text = String::new();
+                self.batch.push(Mutation::SetText { id, text });
+            }
+            _ => {}
+        }
+        if let (Some(_), Some(known)) = (header.existing, self.nodes.get_mut(&id)) {
+            // What is said is added to what the node has.
+            if !header.style.is_empty() {
+                let same = std::mem::discriminant::<StyleProp>;
+                known
+                    .style
+                    .retain(|had| !header.style.iter().any(|new| same(new) == same(had)));
+                known.style.append(&mut header.style);
+                header.style = known.style.clone();
+            }
         }
         if !header.style.is_empty() {
-            let style = header.style;
+            let style = header.style.clone();
             self.batch.push(Mutation::SetStyle { id, style });
         }
         for (state, style) in [
@@ -552,6 +929,24 @@ impl Reader {
             let url = header.link;
             self.batch.push(Mutation::SetLink { id, url });
         }
+        if header.existing.is_some() {
+            return Some(id);
+        }
+        let posted = self.events.is_some() && self.island_open.is_none();
+        if posted && !header.listens.is_empty() {
+            if header.called.is_none() {
+                self.fault = Some(
+                    "a node with `listens=` needs a `name=`, for the server to know it by".into(),
+                );
+            }
+            self.told.insert(id, header.listens.clone());
+        }
+        // The browser holds what is typed. It is asked for here so that it
+        // can be sent along with a press.
+        let field = posted && header.kind == NodeKind::TextInput && header.called.is_some();
+        if field && !header.listens.contains(&EventKind::TextChanged) {
+            header.listens.push(EventKind::TextChanged);
+        }
         for kind in header.listens {
             self.batch.push(Mutation::Listen { id, kind });
         }
@@ -560,6 +955,24 @@ impl Reader {
         }
         let parent = *self.open.last().expect("the page is always open");
         self.batch.push(Mutation::AppendChild { parent, child: id });
+        if let Some(name) = &header.called {
+            self.names.insert(name.clone(), id);
+        }
+        if let Some(parent) = self.nodes.get_mut(&parent) {
+            parent.children.push(id);
+        }
+        self.nodes.insert(
+            id,
+            Known {
+                kind: header.kind,
+                style: match header.called {
+                    Some(_) => header.style,
+                    None => Vec::new(),
+                },
+                name: header.called,
+                children: Vec::new(),
+            },
+        );
         Some(id)
     }
 }
@@ -919,6 +1332,172 @@ mod tests {
         }
     }
 
+    /// The texts on the page, in the order they are shown.
+    fn texts(tree: &Tree) -> Vec<String> {
+        fn walk(tree: &Tree, id: NodeId, texts: &mut Vec<String>) {
+            let node = tree.node(id).unwrap();
+            if node.kind != NodeKind::Box && node.kind != NodeKind::Scroll {
+                texts.push(node.text.clone());
+            }
+            for &child in &node.children {
+                walk(tree, child, texts);
+            }
+        }
+        let mut texts = Vec::new();
+        walk(tree, ROOT, &mut texts);
+        texts
+    }
+
+    /// Feeds a document piece by piece, as a server that never ends it
+    /// would send it, and gives the page after each piece.
+    fn arriving(pieces: &[&str]) -> Vec<Vec<String>> {
+        let (mut reader, mut tree) = (Reader::new(), Tree::new());
+        pieces
+            .iter()
+            .map(|piece| {
+                for batch in reader.feed(piece.as_bytes(), false).unwrap() {
+                    tree.apply(batch).unwrap();
+                }
+                texts(&tree)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_document_that_goes_on_arriving_changes_what_it_made() {
+        let pages = arriving(&[
+            "document 1\ncolumn {\n \"0\" name=count text-size=40\n column name=log {}\n}\n",
+            "set count \"1\"\n",
+            "append log { \"first\" }\nappend log { \"second\" name=second }\n",
+            // Not shown until all of it is here.
+            "replace log { \"only\"",
+            " \"these\" }\n",
+            "remove count\n",
+            // A line break alone changes nothing, and is how a server says
+            // it is still there.
+            "\n",
+        ]);
+        assert_eq!(pages[0], ["0"]);
+        assert_eq!(pages[1], ["1"]);
+        assert_eq!(pages[2], ["1", "first", "second"]);
+        assert_eq!(pages[3], pages[2]);
+        assert_eq!(pages[4], ["1", "only", "these"]);
+        assert_eq!(pages[5], ["only", "these"]);
+        assert_eq!(pages[6], pages[5]);
+
+        // What is said of a node is added to what it has: the size stays.
+        let (mut reader, mut tree) = (Reader::new(), Tree::new());
+        let page = "document 1 row name=bar gap=4 { \"x\" }\nset bar padding=8\n";
+        for batch in reader.feed(page.as_bytes(), false).unwrap() {
+            tree.apply(batch).unwrap();
+        }
+        let row = StyleProp::Direction(Direction::Row);
+        let bar = tree.nodes().find(|(_, node)| node.style.contains(&row));
+        let style = &bar.unwrap().1.style;
+        assert!(style.contains(&StyleProp::Direction(Direction::Row)));
+        assert!(style.contains(&StyleProp::Gap(4.0)));
+        assert_eq!(style.len(), 3);
+        assert!(reader.live());
+
+        // A name is free again once its node has gone, with all inside it.
+        let again = "document 1 box name=a { \"x\" name=b }\nreplace a { \"y\" name=b }\n\
+                     remove a\n\"z\" name=a name=b";
+        assert_eq!(texts(&tree_of(again)), ["z"]);
+
+        let error =
+            |rest: &str| error_of(&format!("document 1 \"x\" name=a box name=b {{}} {rest}"));
+        assert_eq!(
+            error("set c \"y\""),
+            "line 1: `set c`: no node is called `c`"
+        );
+        assert_eq!(error("\"y\" name=a"), "line 1: two nodes are called `a`");
+        assert_eq!(
+            error("append a { }"),
+            "line 1: `append a`: `a` is not a node that has others inside it"
+        );
+        assert_eq!(
+            error("set b \"y\""),
+            "line 1: `set` gives a string only to a `text` or an `input`"
+        );
+        assert_eq!(
+            error("set a name=c"),
+            "line 1: `set` cannot change a node's `name=`"
+        );
+        assert_eq!(
+            error("replace b {"),
+            "line 1: it ends in the middle of a change"
+        );
+        assert_eq!(
+            error("\"y\" name=\"a b\""),
+            "line 1: `name=a b` is not a name: letters, digits, `-`, `_` and `.`, at most 64"
+        );
+        // Only where a node could begin at the top of the page.
+        assert_eq!(
+            error("box { remove a }"),
+            "line 1: `remove` is not a kind of node"
+        );
+    }
+
+    #[test]
+    fn a_document_says_where_its_events_go_and_which() {
+        let mut reader = Reader::new();
+        let page = "document 1\nevents /live/events?session=7\n\
+                    input \"hello\" name=message\n\
+                    input name=search listens=text-changed\n\
+                    \"Send\" name=send listens=click\n\"plain\" name=plain\n";
+        let mut tree = Tree::new();
+        for batch in reader.feed(page.as_bytes(), true).unwrap() {
+            tree.apply(batch).unwrap();
+        }
+        assert_eq!(reader.events(), Some("/live/events?session=7"));
+        let id = |name: &str| reader.names[name];
+        assert_eq!(reader.told(id("send"), EventKind::Click), Some("send"));
+        assert_eq!(reader.told(id("plain"), EventKind::Click), None);
+        assert_eq!(
+            reader.told(id("search"), EventKind::TextChanged),
+            Some("search")
+        );
+        // The browser is asked for what is typed in a field, to send with a
+        // press; the server is not told of each letter unless it asked.
+        assert!(tree.listens(id("message"), EventKind::TextChanged));
+        assert_eq!(reader.told(id("message"), EventKind::TextChanged), None);
+        assert_eq!(tree.node(id("message")).unwrap().text, "hello");
+        let mut fields: Vec<_> = reader.fields().map(|(name, _)| name).collect();
+        fields.sort();
+        assert_eq!(fields, ["message", "search"]);
+
+        let error = |rest: &str| error_of(&format!("document 1 {rest}"));
+        assert_eq!(
+            error("events /e \"x\" listens=click"),
+            "line 1: a node with `listens=` needs a `name=`, for the server to know it by"
+        );
+        assert_eq!(
+            error("events /e \"x\" name=x listens=pointer"),
+            "line 1: `listens=pointer`: a document's server is told of `click` and \
+             `text-changed` only"
+        );
+        let elsewhere = "line 1: `events` is followed by an address at the document's own \
+                         origin, written from the root: `/events`";
+        assert_eq!(error("events https://other.example/e"), elsewhere);
+        // Two strokes begin a comment, so this says nothing at all.
+        assert_eq!(
+            error("events //other.example/e"),
+            "line 1: `events` does not say where they go"
+        );
+        assert_eq!(
+            error("\"x\" events /e"),
+            "line 1: `events` comes before the document's nodes"
+        );
+        assert_eq!(
+            error("app a.wasm events /e"),
+            "line 1: a document with an `app` line cannot also have `events`"
+        );
+        assert_eq!(
+            error("events /e box app=a.wasm"),
+            "line 1: a document with `events` cannot also give part of its page to an app"
+        );
+    }
+
     #[test]
     fn documents_are_bounded() {
         let deep = format!("document 1 {}", "box { ".repeat(200));
@@ -928,6 +1507,28 @@ mod tests {
         );
         let wide = format!("document 1 {}", "\"\" ".repeat(MAX_NODES));
         assert_eq!(error_of(&wide), "line 1: it has more than 50000 nodes");
+
+        // A page that goes on for ever is bounded by what is on it, not by
+        // how much has ever been sent.
+        let mut reader = Reader::new();
+        reader
+            .feed(b"document 1 column name=log {}\n", false)
+            .unwrap();
+        let line = format!("replace log {{ {} }}\n", "\"line\" ".repeat(1000));
+        for _ in 0..200 {
+            reader.feed(line.as_bytes(), false).unwrap();
+        }
+        assert_eq!(reader.nodes.len(), 1002);
+        let mut reader = Reader::new();
+        reader
+            .feed(b"document 1 column name=log {}\n", false)
+            .unwrap();
+        let line = format!("append log {{ {} }}\n", "\"line\" ".repeat(1000));
+        let outcome = (0..60).try_for_each(|_| reader.feed(line.as_bytes(), false).map(|_| ()));
+        assert_eq!(
+            outcome.unwrap_err(),
+            "line 51: it has more than 50000 nodes"
+        );
     }
 
     #[test]
@@ -994,8 +1595,8 @@ mod tests {
         assert!(node.listens_click && node.listens_resized && !node.listens_pointer);
         assert_eq!(
             error_of("document 1 box listens=click"),
-            "line 1: `listens=` needs an `app` line, or to be inside a node with `app=`: \
-             there is nobody else to tell"
+            "line 1: `listens=` needs an `app` line or `events`, or to be inside a node \
+             with `app=`: there is nobody else to tell"
         );
         assert_eq!(
             error_of("document 1 app a.wasm box listens=hover"),
@@ -1084,8 +1685,8 @@ mod tests {
         );
 
         // Only what is inside such a node has an app to tell.
-        let nobody = "line 1: `listens=` needs an `app` line, or to be inside a node with \
-                      `app=`: there is nobody else to tell";
+        let nobody = "line 1: `listens=` needs an `app` line or `events`, or to be inside a \
+                      node with `app=`: there is nobody else to tell";
         assert_eq!(error("box app=a.wasm { } \"x\" listens=click"), nobody);
         assert_eq!(error("box app=a.wasm listens=click"), nobody);
         assert_eq!(error("box listens=click app=a.wasm"), nobody);

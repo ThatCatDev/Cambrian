@@ -55,6 +55,9 @@ pub enum AppUpdate {
     /// The app has stopped and will do nothing more: it failed to load, broke
     /// a rule, ran out of time or memory, or crashed.
     Stopped(String),
+    /// A document that goes on arriving has lost touch with its server.
+    /// The page stays as it is; it is worth asking for again.
+    Lost,
 }
 
 /// What an app is given beyond its interface, and where its output goes.

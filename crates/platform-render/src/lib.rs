@@ -68,6 +68,12 @@ pub struct LinkFollowed(pub String);
 
 impl gpui::EventEmitter<LinkFollowed> for AppView {}
 
+/// A page that goes on arriving has lost touch with its server. It stays
+/// as it is, and is worth asking for again.
+pub struct ConnectionLost;
+
+impl gpui::EventEmitter<ConnectionLost> for AppView {}
+
 /// The colour at the top of the page is another than it was.
 pub struct PageColourChanged;
 
@@ -103,6 +109,8 @@ pub struct AppView {
     send_event: SendEvent,
     /// Why the app stopped, once it has. Its tree is no longer shown.
     stopped: Option<String>,
+    /// Whether the page's server has gone; see [`ConnectionLost`].
+    lost: bool,
     /// Focus for each node the keyboard can reach, once it has been drawn:
     /// text inputs, links and what listens for clicks.
     input_focus: HashMap<NodeId, FocusHandle>,
@@ -190,6 +198,7 @@ impl AppView {
             tree: Tree::new(),
             send_event,
             stopped: None,
+            lost: false,
             input_focus: HashMap::new(),
             input_edit: HashMap::new(),
             input_selecting: None,
@@ -326,6 +335,11 @@ impl AppView {
         self.stopped.as_deref()
     }
 
+    /// Whether the page has lost touch with the server it was arriving from.
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
     /// The colour at the top of the page, as red, green and blue.
     pub fn page_colour(&self) -> (u8, u8, u8) {
         self.page_colour
@@ -363,6 +377,13 @@ impl AppView {
             }
             AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
             AppUpdate::Stopped(reason) => self.stop(reason),
+            AppUpdate::Lost => {
+                self.lost = true;
+                self.note(devtools::Entry::notice(
+                    "The page lost touch with its server. It is being asked for again.",
+                ));
+                cx.emit(ConnectionLost);
+            }
         }
         let colour = top_colour(&self.tree);
         if colour != self.page_colour {

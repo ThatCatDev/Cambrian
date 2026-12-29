@@ -6,7 +6,7 @@
 use std::io::Read;
 use std::time::Duration;
 
-use platform_host::document::{self, Format};
+use platform_host::document::Format;
 use platform_render::network::{Asked, ExchangeId, Initiator, NetworkLog, Recorded};
 
 /// The largest app that will be downloaded.
@@ -87,7 +87,21 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
     if platform(&head).is_none() {
         return Ok(Content::Page);
     }
-    let (id, response) = ask(&agent, "GET", url, Initiator::Navigation, log)?;
+    // A document may go on arriving for as long as its server likes, so
+    // only its beginning is timed. Whoever passes it on notices a server
+    // that has gone quiet.
+    let patient: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .max_redirects(5)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let agent = match platform(&head) {
+        Some(Platform::Document(_)) => &patient,
+        _ => &agent,
+    };
+    let (id, response) = ask(agent, "GET", url, Initiator::Navigation, log)?;
     let Some(platform) = platform(&response) else {
         // Not what the probe said: the web engine asks again and shows what it gets.
         log.finished(id);
@@ -101,11 +115,10 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
             Recorded::new(reader, log.clone(), id).read_to_end(&mut bytes)?;
             Content::App(bytes)
         }
-        // Whoever reads the document says when it is too large; this only
-        // stops a server that never stops.
+        // Whoever reads the document says when it is too much; a server
+        // may send for as long as it likes.
         Platform::Document(format) => {
-            let limit = 2 * document::MAX_SIZE as u64;
-            let reader = body.limit(limit).reader();
+            let reader = body.limit(u64::MAX).reader();
             Content::Document(format, Box::new(Recorded::new(reader, log.clone(), id)))
         }
     })

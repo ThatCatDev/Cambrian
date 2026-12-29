@@ -142,7 +142,23 @@ struct Document {
     recording: Option<crate::replay::Recording>,
     /// The parts of the page the document gives to apps, if any.
     islands: Islands,
+    /// Events the document's server is to be told of, oldest first, as
+    /// they are posted.
+    posts: std::collections::VecDeque<Post>,
+    /// Whether one is on its way. They go one at a time, so in order.
+    posting: bool,
 }
+
+/// An event as it is posted to a document's server.
+struct Post {
+    /// The node, if this is its text changing: a later one takes its place.
+    typed_in: Option<NodeId>,
+    body: String,
+}
+
+/// The number of the request that posts a document's events. The apps of
+/// islands count up from nothing, and a document has those or this.
+const EVENT_POST: u32 = u32::MAX;
 
 /// Where a document's app has got to.
 enum Wanted {
@@ -212,8 +228,87 @@ impl Document {
         self.islands.start_ready(&self.host, &self.url);
     }
 
+    /// Tells the document's server of an event, if the document says where
+    /// and the node is one it is told of. Returns whether the document is
+    /// one whose events go to a server at all.
+    fn post(&mut self, node: NodeId, event: &Event) -> bool {
+        let Some(reader) = self
+            .reader
+            .as_ref()
+            .filter(|reader| reader.events().is_some())
+        else {
+            return false;
+        };
+        // What is typed is the browser's to hold; a copy is kept here to
+        // send along with a press.
+        if let Event::TextChanged(text) = event {
+            self.tree.set_input_text(node, text.clone());
+        }
+        let kind = kind_of(event);
+        let who = reader
+            .told(node, kind)
+            .filter(|_| self.tree.listens(node, kind));
+        let (Some(who), true) = (who, self.posts.len() < MAX_KEPT_EVENTS) else {
+            return true;
+        };
+        let quoted = crate::document::quoted;
+        let (body, typed_in) = match event {
+            Event::TextChanged(text) => (
+                format!(
+                    "{{\"node\":{who},\"event\":\"text-changed\",\"text\":{}}}",
+                    quoted(text)
+                ),
+                Some(node),
+            ),
+            _ => {
+                let fields: Vec<String> = reader
+                    .fields()
+                    .into_iter()
+                    .filter_map(|(name, id)| {
+                        let text = &self.tree.node(id)?.text;
+                        Some(format!("{}:{}", quoted(&name), quoted(text)))
+                    })
+                    .collect();
+                let fields = fields.join(",");
+                (
+                    format!("{{\"node\":{who},\"event\":\"click\",\"fields\":{{{fields}}}}}"),
+                    None,
+                )
+            }
+        };
+        // Only the newest of what is typed in a field is worth sending.
+        match self.posts.back_mut() {
+            Some(last) if typed_in.is_some() && last.typed_in == typed_in => last.body = body,
+            _ => self.posts.push_back(Post { typed_in, body }),
+        }
+        self.post_next();
+        true
+    }
+
+    /// Posts the oldest event that waits, if none is on its way.
+    fn post_next(&mut self) {
+        let url = self.reader.as_ref().and_then(|reader| reader.events());
+        let (Some(url), false) = (url, self.posting) else {
+            return;
+        };
+        let Some(post) = self.posts.pop_front() else {
+            return;
+        };
+        self.posting = true;
+        let request = Request {
+            method: crate::Method::Post,
+            url: url.to_owned(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Some(post.body.into_bytes()),
+        };
+        self.host.fetch(EVENT_POST, request);
+    }
+
     /// Keeps an event for the app, if it is one the page listens for.
     fn keep(&mut self, node: NodeId, event: Event) {
+        if self.post(node, &event) {
+            return;
+        }
         if !self.islands.is_empty() {
             return self.islands.event(&self.tree, node, event);
         }
@@ -414,6 +509,8 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                             kept: Vec::new(),
                             recording: None,
                             islands: Islands::default(),
+                            posts: Default::default(),
+                            posting: false,
                         };
                         if document.show(read) {
                             about = Some((instance, document));
@@ -440,6 +537,11 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                             let wanted = document.islands.note(reader.islands());
                             document.ask_for_islands(wanted);
                             rest
+                        }
+                        (Some(reader), false) if reader.live() => {
+                            // Not a fault in the page, which stays.
+                            document.host.update(AppUpdate::Lost);
+                            continue;
                         }
                         (Some(_), false) => Err("it stopped arriving before its end".into()),
                         (None, _) => Ok(Vec::new()),
@@ -485,7 +587,13 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     let response = decode_response(&payload)
                         .unwrap_or_else(|| Err("the browser's answer could not be read".into()));
                     app.send_response(id, response);
-                } else if let Some(document) = documents.get(&instance) {
+                } else if let Some(document) = documents.get_mut(&instance) {
+                    if id == EVENT_POST && document.posting {
+                        // Whatever the server said, the next may go.
+                        document.posting = false;
+                        document.post_next();
+                        continue;
+                    }
                     let response = decode_response(&payload)
                         .unwrap_or_else(|| Err("the browser's answer could not be read".into()));
                     document.islands.response(id, response);

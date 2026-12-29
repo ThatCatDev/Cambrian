@@ -175,6 +175,10 @@ impl Render for Counter {
 }
 ```
 
+### Live pages
+
+A document need not end. A server that keeps the connection open can go on changing the page (`set`, `append`, `replace` and `remove`, on nodes it gave a `name=`), and a document with an `events /address` line has the browser post presses and typing to that address at its own origin. The page is then interactive with no code in it: the server holds the state. If the server goes, the page stays and the browser asks for it again. [`docs/documents.md`](docs/documents.md) has the format and what is promised; `/live/room.page` on the example server (`examples/live.py`) is one to try, best in two tabs.
+
 ## Processes and sandboxing
 
 ```
@@ -276,6 +280,8 @@ App platform:
 - Documents have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own. Markup has no way to name a style once and reuse it, so repeated styles are written out each time. A node is shown when the next one begins, so the last node to have arrived waits for what follows it.
 - The stream of changes is encoded as the browser encodes changes between its own processes, so it follows the browser's types and will change when they do; only its version number guards that. It is not always smaller than the markup: for a page that is mostly prose it is slightly larger. `browser-doc` cannot turn a stream back into markup; `show` prints the changes instead.
 - A compiled document is cut into batches by size of source, not at sensible places in the page.
+- A live page cannot have apps (an `app` line or `app=` on a node), and its server is told of presses and typing only: not of keys such as enter, of the pointer, or of the page being closed (it finds that out when the connection goes). A press is not shown as on its way, and one the server never answers is not tried again. When the browser asks again for a page whose server went, it is a new page: where it was scrolled to and what was typed are lost. `browser-doc` cannot write a live stream; a server writes the markup, or the frames itself.
+- A document's server that says nothing for a minute is taken to be gone, whether or not the document is one that goes on.
 - An app for part of a page always replaces what the document put in its node, even when it builds the very same thing, and what was typed into a text field there before it arrived is lost. It starts as soon as it can: there is no `start=first-use` for it. A document cannot have such apps and an `app` line both, and one cannot be inside another. An app that stops leaves its nodes on the page, where they no longer answer. The apps of a page share the page's limit on nodes and its origin's on requests.
 - A link has no visited state, and links cannot point within a page (`#part`).
 - Find in an app or document does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found.

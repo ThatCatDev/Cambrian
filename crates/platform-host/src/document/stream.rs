@@ -29,6 +29,11 @@
 //! node is one an app can be given is checked when the document is whole
 //! (`super::check_islands`). Nodes may listen once an island has been named.
 //!
+//! A frame can instead say where the document's events are posted
+//! (`super::markup` describes them), once and before any changes. Nodes
+//! may then listen, and the server is told of a node by its number. A
+//! stream need never end: each frame is shown as it arrives.
+//!
 //! Version 1, still read, is the same with every frame a batch of changes.
 //!
 //! The encoding follows the browser's own types and will change when they
@@ -52,6 +57,9 @@ enum Frame {
     App(AppLine),
     Recording(Recording),
     Island(Island),
+    /// Where events are posted: an address at the document's own origin,
+    /// written from the root.
+    Events(String),
 }
 
 pub struct Reader {
@@ -64,6 +72,7 @@ pub struct Reader {
     /// Whether any changes have been read.
     changed: bool,
     islands: Vec<Island>,
+    events: Option<String>,
 }
 
 impl Reader {
@@ -76,7 +85,12 @@ impl Reader {
             recording: None,
             changed: false,
             islands: Vec::new(),
+            events: None,
         }
+    }
+
+    pub fn events(&self) -> Option<&str> {
+        self.events.as_deref()
     }
 
     /// The recording the document carries, if it has been read. It is
@@ -131,7 +145,8 @@ impl Reader {
                     let listens = |change: &Mutation| {
                         matches!(change, Mutation::Listen { .. } | Mutation::Unlisten { .. })
                     };
-                    let nobody = self.app.is_none() && self.islands.is_empty();
+                    let nobody =
+                        self.app.is_none() && self.islands.is_empty() && self.events.is_none();
                     if nobody && batch.iter().any(listens) {
                         return Err(
                             "it listens for events, which a document with no app cannot".into()
@@ -139,6 +154,25 @@ impl Reader {
                     }
                     self.changed = true;
                     batches.push(batch);
+                }
+                Frame::Events(_) if self.events.is_some() => {
+                    return Err("it says more than once where its events go".into());
+                }
+                Frame::Events(_) if self.changed => {
+                    return Err("it says where its events go after its changes have begun".into());
+                }
+                Frame::Events(_) if self.app.is_some() || !self.islands.is_empty() => {
+                    return Err(super::EVENTS_AND_APPS.into());
+                }
+                Frame::Events(url) => {
+                    let from_root = url.starts_with('/') && !url.starts_with("//");
+                    if !from_root || url.len() > 2048 || url.chars().any(char::is_whitespace) {
+                        return Err("its events go to an address that is not its own".into());
+                    }
+                    self.events = Some(url);
+                }
+                Frame::App(_) | Frame::Island(_) if self.events.is_some() => {
+                    return Err(super::EVENTS_AND_APPS.into());
                 }
                 Frame::App(_) if self.app.is_some() => {
                     return Err("it names more than one app".into());
@@ -208,6 +242,28 @@ fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T, String> {
 pub(super) fn too_many_islands() -> String {
     let most = super::MAX_ISLANDS;
     format!("it has more than {most} apps for parts of its page")
+}
+
+/// The start of a stream that says where its events go, for a server that
+/// then writes frames for as long as it likes ([`frame`]).
+pub fn begin_live(events: &str) -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
+    bytes.push(VERSION);
+    bytes.extend(framed(&Frame::Events(events.to_owned())));
+    bytes
+}
+
+/// One batch of changes as a frame of a stream.
+pub fn frame(batch: &[Mutation]) -> Vec<u8> {
+    framed(&Frame::Changes(batch.to_vec()))
+}
+
+fn framed(frame: &Frame) -> Vec<u8> {
+    // Encoding these types to memory has no way to fail.
+    let frame = postcard::to_allocvec(frame).unwrap_or_default();
+    let mut bytes = (frame.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&frame);
+    bytes
 }
 
 /// Writes a document down as a stream: the app it names, if any, then its
@@ -415,6 +471,69 @@ mod tests {
         assert_eq!(
             read(&stream(&[&frame(&Frame::App(app(&long)))])).unwrap_err(),
             "its `app` line is too long"
+        );
+    }
+
+    #[test]
+    fn a_stream_can_say_where_its_events_go_and_never_end() {
+        let mut reader = Reader::new();
+        assert!(
+            reader
+                .feed(&begin_live("/events?session=7"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(reader.events(), Some("/events?session=7"));
+        // With somebody to tell, nodes may listen; each frame is a batch,
+        // given as soon as it has arrived.
+        let made = vec![
+            Mutation::CreateNode {
+                id: 1,
+                kind: NodeKind::Text,
+            },
+            Mutation::Listen {
+                id: 1,
+                kind: EventKind::Click,
+            },
+        ];
+        assert_eq!(reader.feed(&super::frame(&made)).unwrap(), [made]);
+        let changed = vec![Mutation::SetText {
+            id: 1,
+            text: "later".into(),
+        }];
+        let bytes = super::frame(&changed);
+        let (start, rest) = bytes.split_at(3);
+        assert!(reader.feed(start).unwrap().is_empty());
+        assert_eq!(reader.feed(rest).unwrap(), [changed]);
+
+        let after = |first: Vec<u8>, frame: &Frame| {
+            let mut reader = Reader::new();
+            reader.feed(&first).unwrap();
+            reader.feed(&framed(frame)).unwrap_err()
+        };
+        let events = || Frame::Events("/events".into());
+        assert_eq!(
+            after(begin_live("/events"), &events()),
+            "it says more than once where its events go"
+        );
+        assert_eq!(
+            after(encode(None, &[vec![]]), &events()),
+            "it says where its events go after its changes have begun"
+        );
+        let app = AppLine {
+            url: "a.wasm".into(),
+            start: Default::default(),
+        };
+        assert_eq!(
+            after(begin_live("/events"), &Frame::App(app)),
+            super::super::EVENTS_AND_APPS
+        );
+        assert_eq!(
+            after(
+                encode(None, &[]),
+                &Frame::Events("https://other.example/".into())
+            ),
+            "its events go to an address that is not its own"
         );
     }
 

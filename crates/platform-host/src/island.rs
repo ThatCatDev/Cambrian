@@ -667,7 +667,7 @@ impl<H: AppHost> AppHost for IslandHost<H> {
             AppUpdate::Commit(batch) => batch,
             AppUpdate::Stopped(reason) => return self.stop(&mut state, &reason),
             // Not something an app says for itself.
-            AppUpdate::Takeover(_) | AppUpdate::Notice(_) => return,
+            AppUpdate::Takeover(_) | AppUpdate::Notice(_) | AppUpdate::Lost => return,
         };
         if matches!(state.phase, Phase::Stopped) {
             return;
