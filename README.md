@@ -161,10 +161,12 @@ Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or
 
 ### Developer tools
 
-`cmd-alt-i`, or `--devtools` on the command line, opens a panel under the page for the app or document the tab shows:
+`cmd-alt-i`, or `--devtools` on the command line, opens a panel under the page (`--devtools=network` opens it on the requests). Tree and Log are for the app or document the tab shows; Network works for web pages too:
 
 - **Tree**: every node, with its kind, text, role and link. Selecting one outlines it in the page and lists what the browser knows about it: its size as laid out, its styles (including those for hovered, pressed and focused), its label, what events it listens for, and how many commands a surface's drawing has. *Pick a node* makes the next click in the page select the node under the pointer instead of reaching the app.
 - **Log**: each commit the app made, summed up by kind of change, each event the browser sent it, and why it stopped if it did. Runs of the same line fold into one with a count.
+
+- **Network**: every request made for the tab. The browser makes the requests of apps and documents itself, so those are shown in full: the probe that finds out what an address serves, the download of the app or document (its size counting up as a document streams in), and each request an app makes, including the ones the browser refused and why. A web page's requests happen inside Servo, which reports that they were made (method, address, headers, purpose) but not what came back. Columns sort when clicked; the buttons list requests by who made them or only those that failed; the filter takes words the address must contain, `method:`, `status:` (`status:4` is any 4xx), `type:` and `from:`, and a leading `-` to leave matches out. Selecting a request shows its headers, the body sent and received (JSON laid out, bytes as hex, the first 64 KiB kept), and its timing, with buttons to copy its address or a `curl` command that makes it again. The log starts afresh with each page unless *Preserve log* is on, and keeps the newest 1000 requests.
 
 The tools read what the browser already holds. The app is asked nothing and cannot tell it is being looked at.
 
@@ -214,6 +216,6 @@ App platform:
 - The Go example calls the interface directly; there is no Go SDK yet.
 - Text inputs edit at the end only, as the address bar does.
 - Styles have no transitions or animations yet.
-- A tab's history does not include apps properly: Back from an app returns to the page before it, but Forward does not return to an app opened from the address bar.
+- A tab's history covers pages, apps and documents alike, but an app or document is fetched and started again when you go back or forward to it: it does not come back in the state it was left in.
 - Children are matched by position when the Rust SDK compares descriptions; there are no keys, so inserting at the start of a long list re-sends the rest.
 - Looking up a typed address costs one extra `HEAD` request, made by the shell outside Servo's cookies and cache.

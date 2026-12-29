@@ -6,6 +6,8 @@
 
 mod devtools;
 mod find;
+pub mod network;
+mod network_pane;
 mod surface;
 
 pub use devtools::DevTools;
@@ -1403,9 +1405,9 @@ mod tests {
         harness.commit(batch);
         let app = harness.view.clone();
         // The tools draw alongside the page without disturbing it.
-        let tools = harness
-            .cx
-            .update(|_, cx| cx.new(|cx| DevTools::new(app, cx)));
+        let tools = harness.cx.update(|_, cx| {
+            cx.new(|cx| DevTools::new(Some(app), crate::network::NetworkLog::default(), cx))
+        });
         let journal = |harness: &mut Harness| -> Vec<(String, u32)> {
             harness.view.read_with(harness.cx, |view, _| {
                 let entries = view.journal.iter();

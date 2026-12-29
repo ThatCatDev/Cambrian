@@ -7,6 +7,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use platform_host::document::{self, Format};
+use platform_render::network::{Asked, ExchangeId, Initiator, NetworkLog, Recorded};
 
 /// The largest app that will be downloaded.
 const MAX_APP_SIZE: u64 = 64 << 20;
@@ -29,42 +30,107 @@ enum Platform {
 }
 
 /// Asks the server what `url` is and downloads it if it is an app. Blocks;
-/// run it off the main thread.
-pub fn fetch(url: &str) -> Content {
+/// run it off the main thread. The requests made are written to `log`.
+pub fn fetch(url: &str, log: &NetworkLog) -> Content {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Content::Page;
     }
-    fetch_app(url).unwrap_or(Content::Page)
+    fetch_app(url, log).unwrap_or(Content::Page)
 }
 
-fn fetch_app(url: &str) -> Result<Content, ureq::Error> {
+/// Headers as the network log keeps them. Values that are not text are
+/// shown as far as they can be.
+pub fn headers_of(headers: &ureq::http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.to_string(), value)
+        })
+        .collect()
+}
+
+/// Makes a request with no body, writing it and the head of its answer to
+/// `log`. An error status is an answer like any other.
+fn ask(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    initiator: Initiator,
+    log: &NetworkLog,
+) -> Result<(ExchangeId, ureq::http::Response<ureq::Body>), ureq::Error> {
+    let id = log.begin(Asked {
+        initiator,
+        method,
+        url,
+        headers: Vec::new(),
+        body: &[],
+    });
+    let request = match method {
+        "HEAD" => agent.head(url),
+        _ => agent.get(url),
+    };
+    match request.call() {
+        Ok(response) => {
+            log.answered(
+                id,
+                response.status().as_u16(),
+                headers_of(response.headers()),
+            );
+            Ok((id, response))
+        }
+        Err(error) => {
+            log.failed(id, error.to_string());
+            Err(error)
+        }
+    }
+}
+
+fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .max_redirects(5)
+        .http_status_as_error(false)
         .build()
         .into();
     // A HEAD request first, so that a page is not downloaded twice.
-    if platform(agent.head(url).call()?.headers()).is_none() {
+    let (probe, head) = ask(&agent, "HEAD", url, Initiator::Probe, log)?;
+    log.finished(probe);
+    if platform(&head).is_none() {
         return Ok(Content::Page);
     }
-    let response = agent.get(url).call()?;
-    let Some(platform) = platform(response.headers()) else {
+    let (id, response) = ask(&agent, "GET", url, Initiator::Navigation, log)?;
+    let Some(platform) = platform(&response) else {
+        // Not what the probe said: Servo asks again and shows what it gets.
+        log.finished(id);
         return Ok(Content::Page);
     };
     let body = response.into_body().into_with_config();
     Ok(match platform {
-        Platform::App => Content::App(body.limit(MAX_APP_SIZE).read_to_vec()?),
+        Platform::App => {
+            let reader = body.limit(MAX_APP_SIZE).reader();
+            let mut bytes = Vec::new();
+            Recorded::new(reader, log.clone(), id).read_to_end(&mut bytes)?;
+            Content::App(bytes)
+        }
         // Whoever reads the document says when it is too large; this only
         // stops a server that never stops.
         Platform::Document(format) => {
             let limit = 2 * document::MAX_SIZE as u64;
-            Content::Document(format, Box::new(body.limit(limit).reader()))
+            let reader = body.limit(limit).reader();
+            Content::Document(format, Box::new(Recorded::new(reader, log.clone(), id)))
         }
     })
 }
 
-fn platform(headers: &ureq::http::HeaderMap) -> Option<Platform> {
-    headers
+/// What the app platform makes of an answer. An error is Servo's to show,
+/// whatever type it claims.
+fn platform<T>(response: &ureq::http::Response<T>) -> Option<Platform> {
+    if !response.status().is_success() {
+        return None;
+    }
+    response
+        .headers()
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .and_then(platform_of_media_type)
@@ -83,6 +149,8 @@ fn platform_of_media_type(content_type: &str) -> Option<Platform> {
 mod tests {
     use std::io::Write;
     use std::net::TcpListener;
+
+    use platform_render::network::Progress;
 
     use super::*;
 
@@ -150,8 +218,47 @@ mod tests {
     #[test]
     fn downloads_apps_and_leaves_everything_else_to_servo() {
         let base = serve();
+        let log = NetworkLog::default();
+        let fetch = |url: &str| fetch(url, &log);
         assert!(
             matches!(fetch(&format!("{base}/app")), Content::App(bytes) if bytes == b"\0asm-ish")
+        );
+        // The probe and the download are both written down, in full.
+        let seen: Vec<_> = log
+            .exchanges()
+            .into_iter()
+            .map(|exchange| {
+                (
+                    exchange.initiator,
+                    exchange.method.clone(),
+                    exchange.answer.as_ref().map(|answer| answer.status),
+                    exchange.media_type().map(str::to_owned),
+                    exchange.body.clone(),
+                    exchange.progress.clone(),
+                )
+            })
+            .collect();
+        let wasm = Some("application/wasm".to_owned());
+        assert_eq!(
+            seen,
+            [
+                (
+                    Initiator::Probe,
+                    "HEAD".to_owned(),
+                    Some(200),
+                    wasm.clone(),
+                    Vec::new(),
+                    Progress::Finished
+                ),
+                (
+                    Initiator::Navigation,
+                    "GET".to_owned(),
+                    Some(200),
+                    wasm,
+                    b"\0asm-ish".to_vec(),
+                    Progress::Finished
+                ),
+            ]
         );
         match fetch(&format!("{base}/document")) {
             Content::Document(Format::Text, mut body) => {
@@ -170,5 +277,14 @@ mod tests {
             fetch("http://127.0.0.1:1/unreachable"),
             Content::Page
         ));
+        let last = log.exchanges().pop().unwrap();
+        assert!(matches!(last.progress, Progress::Failed(_)), "{last:?}");
+        // The error answer before it was written down as what it was.
+        let statuses: Vec<_> = log
+            .exchanges()
+            .iter()
+            .filter_map(|exchange| Some(exchange.answer.as_ref()?.status))
+            .collect();
+        assert!(statuses.contains(&404), "{statuses:?}");
     }
 }

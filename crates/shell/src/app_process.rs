@@ -16,6 +16,7 @@ use platform_host::ipc::{
     read_message, write_message,
 };
 use platform_host::{AppUpdate, Event, NodeId};
+use platform_render::network::{Asked, Initiator, NetworkLog};
 
 use crate::broker::{self, OriginStorage, origin};
 
@@ -58,8 +59,8 @@ struct Link {
     /// The origin the process serves, as the browser recorded it.
     origin: String,
     socket: Mutex<UnixStream>,
-    /// Where each app's updates go.
-    apps: Mutex<HashMap<InstanceId, UnboundedSender<AppUpdate>>>,
+    /// Where each app's updates go, and where its requests are written down.
+    apps: Mutex<HashMap<InstanceId, (UnboundedSender<AppUpdate>, NetworkLog)>>,
     /// Cleared when the process is found to have gone.
     alive: AtomicBool,
     requests_in_flight: AtomicUsize,
@@ -83,6 +84,7 @@ impl AppProcesses {
         source: Source,
         url: &str,
         program: Program,
+        network: NetworkLog,
     ) -> io::Result<(RunningApp, UnboundedReceiver<AppUpdate>)> {
         self.by_origin
             .retain(|_, process| process.strong_count() > 0);
@@ -101,7 +103,7 @@ impl AppProcesses {
         let instance = self.next_instance;
         self.next_instance += 1;
         let (sender, updates) = unbounded();
-        lock(&process.link.apps).insert(instance, sender);
+        lock(&process.link.apps).insert(instance, (sender, network));
         let app = RunningApp { process, instance };
         let link = &app.process.link;
         let start = ToApp::Start {
@@ -241,7 +243,7 @@ impl Link {
                     let Some(update) = decode_update(&payload) else {
                         break;
                     };
-                    if let Some(app) = lock(&self.apps).get(&instance) {
+                    if let Some((app, _)) = lock(&self.apps).get(&instance) {
                         let _ = app.unbounded_send(update);
                     }
                 }
@@ -258,7 +260,7 @@ impl Link {
         // The process has gone, or sent something that is not a message.
         self.alive.store(false, Ordering::Relaxed);
         let _ = lock(&self.socket).shutdown(std::net::Shutdown::Both);
-        for (_, app) in lock(&self.apps).drain() {
+        for (_, (app, _)) in lock(&self.apps).drain() {
             let _ = app.unbounded_send(AppUpdate::Stopped("The app's process exited.".into()));
         }
     }
@@ -272,18 +274,31 @@ impl Link {
                 &encode_response(&response),
             );
         };
-        if !lock(&self.apps).contains_key(&instance) {
+        let Some(log) = lock(&self.apps).get(&instance).map(|(_, log)| log.clone()) else {
             return;
-        }
+        };
+        let refuse = |link: &Self, request: &platform_host::Request, why: &str| {
+            log.refused(
+                Asked {
+                    initiator: Initiator::App,
+                    method: broker::method_name(request.method),
+                    url: &request.url,
+                    headers: request.headers.clone(),
+                    body: request.body.as_deref().unwrap_or_default(),
+                },
+                why.to_owned(),
+            );
+            answer(link, Err(why.into()));
+        };
         if self.requests_in_flight.fetch_add(1, Ordering::Relaxed) >= MAX_REQUESTS_IN_FLIGHT {
             self.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
-            return answer(&self, Err("too many requests at once".into()));
+            return refuse(&self, &request, "too many requests at once");
         }
         let link = self.clone();
         let spawned = std::thread::Builder::new()
             .name("app-fetch".into())
             .spawn(move || {
-                let response = broker::fetch(&link.origin, request);
+                let response = broker::fetch(&link.origin, request, &log);
                 link.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
                 answer(&link, response);
             });
@@ -436,7 +451,12 @@ mod tests {
     /// what it shows once `settled` says so.
     fn shown(processes: &mut AppProcesses, url: &str, settled: impl Fn(&str) -> bool) -> String {
         let (_app, mut updates) = processes
-            .start(Source::Whole(hostile()), url, Program::App)
+            .start(
+                Source::Whole(hostile()),
+                url,
+                Program::App,
+                NetworkLog::default(),
+            )
             .unwrap();
         let mut tree = platform_host::Tree::new();
         loop {
@@ -596,7 +616,12 @@ mod tests {
             let source = Source::Arriving(Box::new(Arriving(receiver, Vec::new())));
             let program = Program::Document(format);
             let (_document, mut updates) = processes
-                .start(source, "https://docs.example/page", program)
+                .start(
+                    source,
+                    "https://docs.example/page",
+                    program,
+                    NetworkLog::default(),
+                )
                 .unwrap();
             let mut tree = platform_host::Tree::new();
             let mut show = |tree: &mut platform_host::Tree| match next(&mut updates) {
@@ -641,6 +666,7 @@ mod tests {
                 source,
                 "https://docs.example/cut",
                 Program::Document(Format::Text),
+                NetworkLog::default(),
             )
             .unwrap();
         sender
@@ -670,6 +696,7 @@ mod tests {
                     Source::Whole(b"not a component".to_vec()),
                     url,
                     Program::App,
+                    NetworkLog::default(),
                 )
                 .unwrap();
             assert!(

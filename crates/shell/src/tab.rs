@@ -8,8 +8,10 @@ use engine_ipc::{FromEngine, LoadStatus, Permission, ToEngine};
 use gpui::{App, Bounds, Entity, Pixels, RenderImage, Window};
 use image::{Frame, RgbaImage};
 use platform_render::AppView;
+use platform_render::network::{Asked, Initiator, NetworkLog};
 
 use crate::engine::Engine;
+use crate::history::History;
 
 pub type TabId = u64;
 
@@ -40,11 +42,13 @@ pub struct Tab {
     engine_ready: bool,
     /// A page for the engine to load once it is ready.
     queued_url: Option<String>,
-    /// Whether the engine has been given a page, so there is one to go back to.
-    engine_has_page: bool,
-    /// Whether the engine is on the empty document it made of the app's URL,
-    /// having followed a link there. Back then has to move the engine too.
-    engine_on_app: bool,
+    /// The pages, apps and documents the tab has been to.
+    history: History,
+    /// The requests made for what the tab shows, for the developer tools.
+    pub network: NetworkLog,
+    /// Whether the engine's next page is one the browser sent it to, whose
+    /// requests so far are already in `network`.
+    page_expected: bool,
     /// An app shown in place of the engine's page, and the URL it came from.
     app: Option<(String, Entity<AppView>)>,
     /// How many times its usual size the tab's content is shown.
@@ -58,8 +62,6 @@ pub struct Tab {
     title: Option<String>,
     favicon: Option<Arc<RenderImage>>,
     loading: bool,
-    can_go_back: bool,
-    can_go_forward: bool,
     /// Shown in place of the page when it cannot be displayed.
     pub error: Option<String>,
     /// Permission requests the user has not answered, oldest first.
@@ -99,8 +101,9 @@ impl Tab {
             shown: false,
             engine_ready: false,
             queued_url: None,
-            engine_has_page: false,
-            engine_on_app: false,
+            history: History::default(),
+            network: NetworkLog::default(),
+            page_expected: false,
             app: None,
             zoom: 1.0,
             pending_url: None,
@@ -109,8 +112,6 @@ impl Tab {
             title: None,
             favicon: None,
             loading: false,
-            can_go_back: false,
-            can_go_forward: false,
             error,
             permission_requests: VecDeque::new(),
         }
@@ -163,15 +164,11 @@ impl Tab {
     }
 
     pub fn can_go_back(&self) -> bool {
-        match self.app {
-            // Back from an app is the page that was showing before it.
-            Some(_) => self.engine_has_page,
-            None => self.can_go_back,
-        }
+        self.history.can_go_back()
     }
 
     pub fn can_go_forward(&self) -> bool {
-        self.app.is_none() && self.can_go_forward
+        self.history.can_go_forward()
     }
 
     /// The site asking for things in this tab, for prompts: the URL without
@@ -191,6 +188,8 @@ impl Tab {
     /// the URL is a page or an app; pass the returned number to
     /// [`Self::is_current_navigation`] to check that answer is still wanted.
     pub fn begin_navigation(&mut self, url: String) -> u64 {
+        self.network.navigated();
+        self.page_expected = false;
         self.navigation += 1;
         self.pending_url = Some(url);
         self.navigation
@@ -208,11 +207,11 @@ impl Tab {
     pub fn load_page(&mut self, url: String) {
         self.cancel_navigation();
         self.app = None;
-        self.engine_on_app = false;
         self.error = None;
         self.url = url.clone();
         self.title = None;
-        self.engine_has_page = true;
+        self.history.page_requested(url.clone());
+        self.page_expected = true;
         if self.engine_ready {
             self.send(ToEngine::Navigate { url });
         } else {
@@ -226,35 +225,27 @@ impl Tab {
     /// showing an empty document for it.
     pub fn show_app(&mut self, url: String, view: Entity<AppView>, engine_is_there: bool) {
         self.cancel_navigation();
-        // Reloading the app does not move the engine.
-        let same_app = self
-            .app
-            .as_ref()
-            .is_some_and(|(current, _)| *current == url);
-        self.engine_on_app = engine_is_there || (self.engine_on_app && same_app);
+        self.history.app_shown(url.clone(), engine_is_there);
         self.app = Some((url, view));
         self.sync_engine_visibility();
     }
 
-    /// Goes back: from an app to the page that was showing before it,
-    /// otherwise through the engine's history.
-    pub fn go_back(&mut self) {
+    /// Goes one stop back or forward in the tab's history. A page of the
+    /// engine's is shown at once; for an app or document, returns its URL
+    /// to be navigated to again.
+    pub fn travel(&mut self, forward: bool) -> Option<String> {
         self.cancel_navigation();
-        // The engine's own history covers everything except an app it never
-        // went to, which is left by simply uncovering the engine's page.
-        let uncover_only = self.app.take().is_some() && !self.engine_on_app;
-        self.engine_on_app = false;
-        self.sync_engine_visibility();
-        if !uncover_only {
-            self.send(ToEngine::GoBack);
+        let step = self.history.step(forward)?;
+        if step.engine_delta != 0 {
+            self.send(ToEngine::Traverse {
+                delta: step.engine_delta,
+            });
         }
-    }
-
-    pub fn go_forward(&mut self) {
-        self.cancel_navigation();
-        if self.app.is_none() {
-            self.send(ToEngine::GoForward);
+        if step.app.is_none() {
+            self.app = None;
+            self.sync_engine_visibility();
         }
+        step.app
     }
 
     /// Reloads a page. For an app, returns its URL to be navigated to again.
@@ -356,18 +347,55 @@ impl Tab {
                 self.loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
             }
             FromEngine::HistoryChanged {
-                can_go_back,
-                can_go_forward,
+                position,
+                length,
+                url,
             } => {
-                self.can_go_back = can_go_back;
-                self.can_go_forward = can_go_forward;
+                let moved = self
+                    .history
+                    .engine_moved(position as usize, length as usize, url);
+                // A page that navigates or goes back by itself is shown,
+                // whatever covered the engine before.
+                if moved && self.history.on_page() {
+                    self.app = None;
+                    self.sync_engine_visibility();
+                }
             }
             FromEngine::Favicon { width, height } => {
                 let icon = render_image(width, height, payload);
                 replace_image(&mut self.favicon, icon, window, cx);
             }
+            FromEngine::Request {
+                method,
+                url,
+                headers,
+                purpose,
+                navigation,
+            } => {
+                // A page that goes somewhere by itself starts the log
+                // afresh, as going there from the address bar does.
+                if navigation && !std::mem::take(&mut self.page_expected) {
+                    self.network.navigated();
+                }
+                let asked = Asked {
+                    initiator: Initiator::Page,
+                    method: &method,
+                    url: &url,
+                    headers,
+                    body: &[],
+                };
+                self.network.observed(asked, purpose);
+            }
             FromEngine::OpenTab { url } => return Some(TabRequest::OpenTab(url)),
-            FromEngine::AppDocument { url } => return Some(TabRequest::OpenApp(url)),
+            FromEngine::AppDocument { url } => {
+                // Going back or forward to an app the engine holds an entry
+                // for moves the engine there too; the app is already on its way.
+                let expected = self.pending_url.as_ref() == Some(&url)
+                    || self.app.as_ref().is_some_and(|(shown, _)| *shown == url);
+                if !expected {
+                    return Some(TabRequest::OpenApp(url));
+                }
+            }
             FromEngine::PermissionRequest { id, feature } => {
                 self.permission_requests.push_back((id, feature));
             }

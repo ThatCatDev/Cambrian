@@ -34,8 +34,8 @@ use servo::{
     CreateNewWebViewRequest, DevicePoint, EventLoopWaker, InputEvent, JSValue, Key, KeyState,
     KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
     MouseLeftViewportEvent, MouseMoveEvent, NamedKey, PermissionFeature, PermissionRequest,
-    PixelFormat, PrefValue, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    PixelFormat, PrefValue, RenderingContext, ServoBuilder, SoftwareRenderingContext,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -114,11 +114,41 @@ impl WebViewDelegate for Delegate {
         self.send(FromEngine::LoadStatus { status }, &[]);
     }
 
-    fn notify_history_changed(&self, webview: WebView, _: Vec<Url>, _: usize) {
+    fn notify_history_changed(&self, _: WebView, entries: Vec<Url>, current: usize) {
+        let Some(url) = entries.get(current) else {
+            return;
+        };
         self.send(
             FromEngine::HistoryChanged {
-                can_go_back: webview.can_go_back(),
-                can_go_forward: webview.can_go_forward(),
+                position: current as u32,
+                length: entries.len() as u32,
+                url: url.as_str().into(),
+            },
+            &[],
+        );
+    }
+
+    fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        // Only looked at: dropping the load lets it go on as normal.
+        let request = load.request();
+        let headers = request
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                (name.to_string(), value)
+            })
+            .collect();
+        let purpose = format!("{:?}", request.destination).to_lowercase();
+        self.send(
+            FromEngine::Request {
+                method: request.method.to_string(),
+                url: request.url.as_str().into(),
+                headers,
+                navigation: request.is_for_main_frame
+                    && !request.is_redirect
+                    && purpose == "document",
+                purpose,
             },
             &[],
         );
@@ -613,14 +643,12 @@ fn handle_input(webview: &WebView, command: ToEngine) {
             event.event.modifiers = servo_modifiers(modifiers);
             webview.notify_input_event(InputEvent::Keyboard(event));
         }
-        ToEngine::GoBack => {
-            if webview.can_go_back() {
-                webview.go_back(1);
-            }
-        }
-        ToEngine::GoForward => {
-            if webview.can_go_forward() {
-                webview.go_forward(1);
+        ToEngine::Traverse { delta } => {
+            let amount = delta.unsigned_abs() as usize;
+            if delta < 0 {
+                webview.go_back(amount);
+            } else if delta > 0 {
+                webview.go_forward(amount);
             }
         }
         ToEngine::Reload => webview.reload(),

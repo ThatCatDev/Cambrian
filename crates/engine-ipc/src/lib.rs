@@ -58,8 +58,11 @@ pub enum ToEngine {
         down: bool,
         modifiers: Modifiers,
     },
-    GoBack,
-    GoForward,
+    /// Moves through the view's own history: back for a negative `delta`,
+    /// forward for a positive one.
+    Traverse {
+        delta: i32,
+    },
     Reload,
     /// Shows the page this many times its usual size. It stays set as the
     /// view goes from page to page.
@@ -98,15 +101,29 @@ pub enum FromEngine {
     LoadStatus {
         status: LoadStatus,
     },
+    /// Where the view is in its own history: at entry `position`, counted
+    /// from zero, of `length`, which is at `url`.
     HistoryChanged {
-        can_go_back: bool,
-        can_go_forward: bool,
+        position: u32,
+        length: u32,
+        url: String,
     },
     /// The page's icon. The payload is `width * height * 4` bytes of BGRA,
     /// top row first; an empty payload means the page has no icon.
     Favicon {
         width: u32,
         height: u32,
+    },
+    /// The page is making a request. What comes back is not reported.
+    Request {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        /// What it is for, as the engine names it: `document`, `image`,
+        /// `script` and so on.
+        purpose: String,
+        /// Whether it is for the page itself rather than something in it.
+        navigation: bool,
     },
     /// The page went to a URL that turned out to be an app for the app
     /// platform (`application/wasm`), which this engine cannot show.

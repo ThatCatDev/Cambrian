@@ -4,6 +4,7 @@ mod app_process;
 mod broker;
 mod engine;
 mod fetch;
+mod history;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod tab;
@@ -27,6 +28,7 @@ use crate::engine::{Engine, EngineEvent};
 use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
 use platform_host::ipc::Program;
+use platform_render::network::NetworkLog;
 use platform_render::{AppView, DevTools, FindStatus, LinkFollowed};
 
 const HOME_URL: &str = "https://servo.org/";
@@ -60,13 +62,14 @@ actions!(
 type EngineSpawner = Box<dyn Fn() -> io::Result<(Engine, UnboundedReceiver<EngineEvent>)>>;
 
 /// Finds out whether a URL is a page or an app. Runs off the main thread.
-type Fetcher = Arc<dyn Fn(&str) -> Content + Send + Sync>;
+type Fetcher = Arc<dyn Fn(&str, &NetworkLog) -> Content + Send + Sync>;
 
 /// Starts an app from its component's bytes, or shows a document from its
 /// bytes as they arrive, given the URL they came from.
-type AppStarter = Box<dyn Fn(Source, String, Program, &mut Context<AppView>) -> AppView>;
+type AppStarter =
+    Box<dyn Fn(Source, String, Program, NetworkLog, &mut Context<AppView>) -> AppView>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Travel {
     Back,
     Forward,
@@ -78,8 +81,8 @@ fn start_apps_in_processes() -> AppStarter {
     let processes = std::cell::RefCell::new(app_process::AppProcesses::new(
         broker::default_storage_directory(),
     ));
-    Box::new(move |source, url, program, cx| {
-        match processes.borrow_mut().start(source, &url, program) {
+    Box::new(move |source, url, program, network, cx| {
+        match processes.borrow_mut().start(source, &url, program, network) {
             Ok((app, updates)) => AppView::new(
                 updates,
                 Box::new(move |node, event| app.send_event(node, event)),
@@ -261,21 +264,20 @@ impl Browser {
     /// Points the developer tools at the app the active tab shows now, and
     /// takes them off the one they were on.
     fn sync_devtools(&mut self, cx: &mut Context<Self>) {
-        let wanted = match self.devtools_open {
-            true => self.active_tab().app().cloned(),
-            false => None,
-        };
-        let current = self
-            .devtools
-            .as_ref()
-            .map(|tools| tools.read(cx).app().clone());
-        if current == wanted {
+        if !self.devtools_open {
+            if let Some(tools) = self.devtools.take() {
+                tools.update(cx, |tools, cx| tools.close(cx));
+            }
             return;
         }
-        if let Some(app) = current {
-            app.update(cx, |app, cx| app.end_inspection(cx));
+        let tab = self.active_tab();
+        let (app, network) = (tab.app().cloned(), tab.network.clone());
+        match &self.devtools {
+            // The same tools follow the tab from page to page, so that
+            // what they were showing stays in view.
+            Some(tools) => tools.update(cx, |tools, cx| tools.look_at(app, network, cx)),
+            None => self.devtools = Some(cx.new(|cx| DevTools::new(app, network, cx))),
         }
-        self.devtools = wanted.map(|app| cx.new(|cx| DevTools::new(app, cx)));
     }
 
     fn render_devtools(&self) -> Option<impl IntoElement> {
@@ -288,16 +290,7 @@ impl Browser {
             .border_t_1()
             .border_color(rgb(0x3a3a3a))
             .bg(rgb(0x1e1e1e));
-        Some(match &self.devtools {
-            Some(tools) => panel.child(tools.clone()),
-            None => panel
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(rgb(0x8a8a8a))
-                .child("Developer tools work for apps and documents so far, not for web pages."),
-        })
+        Some(panel.children(self.devtools.clone()))
     }
 
     /// Opens the find bar, or returns to it.
@@ -456,9 +449,10 @@ impl Browser {
         let tab = &mut self.tabs[index];
         let (id, navigation) = (tab.id, tab.begin_navigation(url.clone()));
         let fetch = self.fetch.clone();
+        let network = tab.network.clone();
         let lookup = cx.background_spawn({
-            let url = url.clone();
-            async move { fetch(&url) }
+            let (url, network) = (url.clone(), network.clone());
+            async move { fetch(&url, &network) }
         });
         cx.spawn_in(window, async move |this, cx| {
             let content = lookup.await;
@@ -485,7 +479,9 @@ impl Browser {
                     }
                 };
                 if let Some(source) = source {
-                    let view = cx.new(|cx| (this.start_app)(source, url.clone(), program, cx));
+                    let view = cx.new(|cx| {
+                        (this.start_app)(source, url.clone(), program, network.clone(), cx)
+                    });
                     cx.subscribe_in(&view, window, Self::follow_link).detach();
                     let zoom = this.tabs[index].zoom;
                     view.update(cx, |view, cx| view.set_zoom(zoom, cx));
@@ -503,14 +499,17 @@ impl Browser {
     /// Goes back or forward in the active tab, or reloads it.
     fn travel(&mut self, direction: Travel, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
-        match direction {
-            Travel::Back => tab.go_back(),
-            Travel::Forward => tab.go_forward(),
-            Travel::Reload => {
-                if let Some(url) = tab.reload() {
-                    self.navigate(self.active, url, false, window, cx);
-                }
-            }
+        // An app or document is fetched again; a page is the engine's to show.
+        let app = match direction {
+            Travel::Back => tab.travel(false),
+            Travel::Forward => tab.travel(true),
+            Travel::Reload => tab.reload(),
+        };
+        if direction != Travel::Reload {
+            self.end_find(cx);
+        }
+        if let Some(url) = app {
+            self.navigate(self.active, url, false, window, cx);
         }
         window.set_window_title(self.active_tab().label());
         cx.notify();
@@ -1265,7 +1264,18 @@ fn main() {
                     let start_app = start_apps_in_processes();
                     let mut browser =
                         Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
-                    browser.devtools_open = flags.iter().any(|flag| flag == "--devtools");
+                    // `--devtools=network` opens them on the requests.
+                    let tools = flags.iter().find_map(|flag| {
+                        let rest = flag.strip_prefix("--devtools")?;
+                        rest.is_empty().then_some("").or(rest.strip_prefix('='))
+                    });
+                    browser.devtools_open = tools.is_some();
+                    if tools == Some("network") {
+                        browser.sync_devtools(cx);
+                        if let Some(tools) = &browser.devtools {
+                            tools.update(cx, |tools, cx| tools.show_network(cx));
+                        }
+                    }
                     browser
                 })
             },
@@ -1330,13 +1340,13 @@ mod tests {
                 }
             });
             // Anything on this host is an app.
-            let fetch: Fetcher = Arc::new(|url| match url.contains("apps.example") {
+            let fetch: Fetcher = Arc::new(|url, _| match url.contains("apps.example") {
                 true => Content::App(Vec::new()),
                 false => Content::Page,
             });
             // Apps here are views with nothing running behind them: a real
             // app runs on its own thread, outside the test's control.
-            let start_app: AppStarter = Box::new(|_, _, _, cx| {
+            let start_app: AppStarter = Box::new(|_, _, _, _, cx| {
                 let (_, updates) = unbounded();
                 AppView::new(updates, Box::new(|_, _| {}), cx)
             });
@@ -1848,7 +1858,7 @@ mod tests {
             harness.cx.run_until_parked();
             harness.browser.read_with(harness.cx, |browser, cx| {
                 let tools = browser.devtools.as_ref()?;
-                Some(tools.read(cx).app().entity_id())
+                Some(tools.read(cx).app()?.entity_id())
             })
         };
         let active_app = |harness: &mut Harness| {
@@ -1880,6 +1890,61 @@ mod tests {
         assert_eq!(looking_at(&mut harness), app);
         harness.cx.dispatch_action(ToggleDevTools);
         assert_eq!(looking_at(&mut harness), None);
+    }
+
+    #[gpui::test]
+    fn a_tabs_requests_are_logged_and_the_log_starts_afresh_with_each_page(
+        cx: &mut TestAppContext,
+    ) {
+        let mut harness = Harness::new(cx);
+        let request = |url: &str, purpose: &str, navigation| FromEngine::Request {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![("accept".into(), "*/*".into())],
+            purpose: purpose.into(),
+            navigation,
+        };
+        let logged = |harness: &mut Harness| {
+            harness.cx.run_until_parked();
+            harness.browser.read_with(harness.cx, |browser, _| {
+                let exchanges = browser.active_tab().network.exchanges();
+                exchanges
+                    .iter()
+                    .map(|exchange| exchange.name().to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // The page the browser sent the engine to, and what is in it.
+        harness.engine_says(0, request(HOME_URL, "document", true));
+        harness.engine_says(0, request("https://servo.org/logo.png", "image", false));
+        assert_eq!(logged(&mut harness), ["servo.org/", "logo.png"]);
+
+        // The page goes somewhere by itself: a new page, a new log.
+        harness.engine_says(0, request("https://servo.org/blog/", "document", true));
+        harness.engine_says(0, request("https://servo.org/blog.css", "style", false));
+        assert_eq!(logged(&mut harness), ["blog/", "blog.css"]);
+
+        // So does going somewhere from the address bar, unless the log is
+        // being kept.
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("example.org");
+        harness.cx.simulate_keystrokes("enter");
+        assert_eq!(logged(&mut harness), [] as [&str; 0]);
+        harness.engine_says(0, request("https://example.org/", "document", true));
+        harness.browser.read_with(harness.cx, |browser, _| {
+            browser.active_tab().network.set_preserve(true);
+        });
+        harness.engine_says(0, request("https://example.org/next", "document", true));
+        assert_eq!(logged(&mut harness), ["example.org/", "next"]);
+
+        // The tools show the active tab's log, web page or not.
+        harness.cx.dispatch_action(ToggleDevTools);
+        harness.cx.run_until_parked();
+        let open = harness
+            .browser
+            .read_with(harness.cx, |browser, _| browser.devtools.is_some());
+        assert!(open);
     }
 
     #[gpui::test]
@@ -1921,6 +1986,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_and_forward_cover_apps_the_engine_never_went_to(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let go = |harness: &mut Harness, address: &str| {
+            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_input(address);
+            harness.cx.simulate_keystrokes("enter");
+            harness.cx.run_until_parked();
+        };
+        let state = |harness: &mut Harness| {
+            harness.cx.run_until_parked();
+            harness.browser.read_with(harness.cx, |browser, _| {
+                let tab = browser.active_tab();
+                (
+                    tab.display_url().to_owned(),
+                    tab.app().is_some(),
+                    tab.can_go_back(),
+                    tab.can_go_forward(),
+                )
+            })
+        };
+        let (a, b) = ("https://apps.example/a.wasm", "https://apps.example/b.wasm");
+
+        // From the first page to one app, and by its link to another.
+        go(&mut harness, "apps.example/a.wasm");
+        let view = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.active_tab().app().expect("an app").clone()
+        });
+        view.update(harness.cx, |_, cx| cx.emit(LinkFollowed("b.wasm".into())));
+        assert_eq!(state(&mut harness), (b.to_owned(), true, true, false));
+
+        // Back is the first app, not the page under both.
+        harness.cx.dispatch_action(GoBack);
+        assert_eq!(state(&mut harness), (a.to_owned(), true, true, true));
+        harness.cx.dispatch_action(GoBack);
+        assert_eq!(
+            state(&mut harness),
+            (HOME_URL.to_owned(), false, false, true)
+        );
+        harness.cx.dispatch_action(GoForward);
+        harness.cx.dispatch_action(GoForward);
+        assert_eq!(state(&mut harness), (b.to_owned(), true, true, false));
+        // The engine was never moved: it only left the screen and came back.
+        let sent = harness.sent(0);
+        assert!(
+            sent.iter()
+                .all(|command| matches!(command, ToEngine::SetVisible { .. })),
+            "{sent:?}"
+        );
+    }
+
+    #[gpui::test]
     fn a_link_in_a_page_that_leads_to_an_app_opens_the_app(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         harness.sent(0);
@@ -1932,6 +2049,13 @@ mod tests {
 
         // The engine followed a link and found an app there.
         let url = "https://apps.example/linked.wasm";
+        let at = |position, length, url: &str| FromEngine::HistoryChanged {
+            position,
+            length,
+            url: url.into(),
+        };
+        harness.engine_says(0, at(0, 1, HOME_URL));
+        harness.engine_says(0, at(1, 2, url));
         harness.engine_says(0, FromEngine::UrlChanged { url: url.into() });
         harness.engine_says(0, FromEngine::AppDocument { url: url.into() });
         assert!(showing_app(&mut harness));
@@ -1949,11 +2073,33 @@ mod tests {
         harness.cx.dispatch_action(GoBack);
         assert!(!showing_app(&mut harness));
         let sent = harness.sent(0);
-        assert!(sent.contains(&ToEngine::GoBack), "{sent:?}");
+        assert!(sent.contains(&ToEngine::Traverse { delta: -1 }), "{sent:?}");
         assert!(
             sent.contains(&ToEngine::SetVisible { visible: true }),
             "{sent:?}"
         );
+        harness.engine_says(0, at(0, 2, HOME_URL));
+
+        // Forward shows the app again and takes the engine to its entry for
+        // it. The engine finding the app there a second time opens nothing new.
+        harness.cx.dispatch_action(GoForward);
+        assert!(showing_app(&mut harness));
+        let app = harness
+            .browser
+            .read_with(harness.cx, |browser, _| browser.active_tab().app().cloned());
+        let sent = harness.sent(0);
+        assert!(sent.contains(&ToEngine::Traverse { delta: 1 }), "{sent:?}");
+        harness.engine_says(0, at(1, 2, url));
+        harness.engine_says(0, FromEngine::AppDocument { url: url.into() });
+        harness.cx.run_until_parked();
+        let still = harness
+            .browser
+            .read_with(harness.cx, |browser, _| browser.active_tab().app().cloned());
+        assert_eq!(app, still);
+        harness.cx.dispatch_action(GoBack);
+        assert!(!showing_app(&mut harness));
+        harness.engine_says(0, at(0, 2, HOME_URL));
+        harness.sent(0);
 
         // A page that only claims to be an app changes nothing.
         harness.engine_says(

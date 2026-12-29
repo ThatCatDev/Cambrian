@@ -30,6 +30,12 @@ struct State {
     title: Option<String>,
     load_status: Option<LoadStatus>,
     can_go_back: bool,
+    /// Where the engine last said it was in its history: the entry, how
+    /// many there are, and the entry's URL.
+    history: Option<(u32, u32, String)>,
+    /// The requests the page made: method, URL, purpose, and whether for
+    /// the page itself.
+    requests: Vec<(String, String, String, bool)>,
     /// Blue, green and red of the latest full-size frame's top-left pixel.
     top_left: Option<[u8; 3]>,
     /// Frames received as pixels over the socket.
@@ -125,9 +131,21 @@ impl Engine {
                 FromEngine::UrlChanged { url } => self.state.url = url,
                 FromEngine::TitleChanged { title } => self.state.title = title,
                 FromEngine::LoadStatus { status } => self.state.load_status = Some(status),
-                FromEngine::HistoryChanged { can_go_back, .. } => {
-                    self.state.can_go_back = can_go_back;
+                FromEngine::HistoryChanged {
+                    position,
+                    length,
+                    url,
+                } => {
+                    self.state.can_go_back = position > 0;
+                    self.state.history = Some((position, length, url));
                 }
+                FromEngine::Request {
+                    method,
+                    url,
+                    purpose,
+                    navigation,
+                    ..
+                } => self.state.requests.push((method, url, purpose, navigation)),
                 FromEngine::Favicon { width, height } => {
                     self.state.favicon = Some((width, height, payload.len()));
                 }
@@ -266,11 +284,33 @@ fn paints_scrolls_follows_links_and_goes_back() {
             && state.top_left == Some(GREEN)
             && state.can_go_back
     });
+    // The engine says where it is in its history, and what it asked for.
+    let state = &engine.state;
+    assert_eq!(state.history, Some((1, 2, second.clone())));
+    let page = |url: &str| {
+        (
+            "GET".to_owned(),
+            url.to_owned(),
+            "document".to_owned(),
+            true,
+        )
+    };
+    assert!(
+        state.requests.contains(&page(&index)),
+        "{:?}",
+        state.requests
+    );
+    assert!(
+        state.requests.contains(&page(&second)),
+        "{:?}",
+        state.requests
+    );
 
-    engine.send(ToEngine::GoBack);
+    engine.send(ToEngine::Traverse { delta: -1 });
     engine.wait_until("the index page after going back", |state| {
         state.url == index && state.top_left == Some(RED) && !state.can_go_back
     });
+    assert_eq!(engine.state.history, Some((0, 2, index.clone())));
 }
 
 /// With a surface service, frames arrive as shared GPU surfaces from the
@@ -555,7 +595,7 @@ fn reports_a_link_that_leads_to_an_app() {
     assert_eq!(engine.state.app_documents, [format!("{base}/app.wasm")]);
 
     // The shell answers by going back, which returns to the linking page.
-    engine.send(ToEngine::GoBack);
+    engine.send(ToEngine::Traverse { delta: -1 });
     engine.wait_until("the linking page again", |state| {
         state.url == format!("{base}/links-to-app")
             && state.title.as_deref() == Some("Probe links to app")

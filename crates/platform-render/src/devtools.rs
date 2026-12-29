@@ -1,17 +1,21 @@
-//! Developer tools for an app or document: its tree, node by node, and a log
-//! of what it and the browser have said to each other.
+//! Developer tools for a tab: the tree of the app or document it shows,
+//! node by node, a log of what that and the browser have said to each
+//! other, and the requests made for it (`network_pane`).
 //!
 //! Everything shown here is what the browser already holds. The app is not
 //! asked anything and cannot tell that it is being looked at.
 
 use std::collections::HashSet;
 
+use futures::StreamExt as _;
 use gpui::{
-    Context, Entity, FontWeight, SharedString, Subscription, Window, div, prelude::*, px, rgb,
+    Context, Entity, FontWeight, SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use platform_host::{Event, Mutation, Node, NodeId, NodeKind, ROOT, StyleProp, Tree};
 
 use crate::AppView;
+use crate::network::NetworkLog;
+use crate::network_pane::NetworkView;
 
 /// The most log entries kept; older ones are dropped.
 pub(crate) const MAX_ENTRIES: usize = 500;
@@ -129,9 +133,10 @@ fn style_line(prop: &StyleProp) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Pane {
+pub(crate) enum Pane {
     Tree,
     Log,
+    Network,
 }
 
 /// One row of the tree pane.
@@ -144,30 +149,148 @@ struct Row {
     selected: bool,
 }
 
-/// The developer tools for one app view.
+/// The developer tools for one tab at a time.
 pub struct DevTools {
-    app: Entity<AppView>,
-    pane: Pane,
+    /// The app or document the tab shows, if it is not a web page.
+    app: Option<Entity<AppView>>,
+    /// The requests made for the tab.
+    pub(crate) network: NetworkLog,
+    pub(crate) pane: Pane,
     /// Nodes whose children are folded away in the tree pane.
     collapsed: HashSet<NodeId>,
-    _watch: Subscription,
+    /// What the network pane is showing of the requests.
+    pub(crate) requests: NetworkView,
+    _watch: Option<Subscription>,
+    _network_watch: Task<()>,
 }
 
 impl DevTools {
-    pub fn new(app: Entity<AppView>, cx: &mut Context<Self>) -> Self {
-        // Shown again whenever the page changes.
-        let watch = cx.observe(&app, |_, _, cx| cx.notify());
+    pub fn new(app: Option<Entity<AppView>>, network: NetworkLog, cx: &mut Context<Self>) -> Self {
         Self {
+            // A web page has no tree here; its requests are what there is.
+            pane: match app {
+                Some(_) => Pane::Tree,
+                None => Pane::Network,
+            },
+            _watch: Self::watch_app(app.as_ref(), cx),
+            _network_watch: Self::watch_network(&network, cx),
             app,
-            pane: Pane::Tree,
+            network,
             collapsed: HashSet::new(),
-            _watch: watch,
+            requests: NetworkView::new(cx),
+        }
+    }
+
+    /// Shown again whenever the page changes.
+    fn watch_app(app: Option<&Entity<AppView>>, cx: &mut Context<Self>) -> Option<Subscription> {
+        app.map(|app| cx.observe(app, |_, _, cx| cx.notify()))
+    }
+
+    /// Shown again whenever a request is made or gets further.
+    fn watch_network(network: &NetworkLog, cx: &mut Context<Self>) -> Task<()> {
+        let mut changes = network.watch();
+        cx.spawn(async move |this, cx| {
+            while changes.next().await.is_some() {
+                // Many changes at once are one thing to show.
+                while changes.try_recv().is_ok() {}
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Turns the tools to what a tab shows now: another app, another tab,
+    /// or the same again. They stay on the pane they were on.
+    pub fn look_at(
+        &mut self,
+        app: Option<Entity<AppView>>,
+        network: NetworkLog,
+        cx: &mut Context<Self>,
+    ) {
+        if app != self.app {
+            self.close(cx);
+            self._watch = Self::watch_app(app.as_ref(), cx);
+            self.app = app;
+            self.collapsed.clear();
+            cx.notify();
+        }
+        if network != self.network {
+            self._network_watch = Self::watch_network(&network, cx);
+            self.network = network;
+            self.requests.selected = None;
+            cx.notify();
+        }
+    }
+
+    /// Turns to the requests made for the tab.
+    pub fn show_network(&mut self, cx: &mut Context<Self>) {
+        self.pane = Pane::Network;
+        cx.notify();
+    }
+
+    /// Ends what the tools were doing to the page they look at.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(app) = &self.app {
+            app.update(cx, |app, cx| app.end_inspection(cx));
         }
     }
 
     /// The app these tools are looking at.
-    pub fn app(&self) -> &Entity<AppView> {
-        &self.app
+    pub fn app(&self) -> Option<&Entity<AppView>> {
+        self.app.as_ref()
+    }
+
+    /// The row of names along the top that choose the pane.
+    fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let tab = |label: &'static str, pane: Pane| {
+            div()
+                .id(label)
+                .px_3()
+                .py_1()
+                .cursor_pointer()
+                .when(self.pane == pane, |tab| {
+                    tab.bg(rgb(0x1a1a1a)).text_color(rgb(0xffffff))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pane = pane;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .bg(rgb(0x2a2a2a))
+            .border_b_1()
+            .border_color(rgb(0x3a3a3a))
+            .child(tab("Tree", Pane::Tree))
+            .child(tab("Log", Pane::Log))
+            .child(tab("Network", Pane::Network))
+    }
+
+    /// The tools' frame around a pane's header and body.
+    fn frame(header: gpui::Div, stopped: Option<String>, body: gpui::AnyElement) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(0x1e1e1e))
+            .text_color(rgb(0xd0d0d0))
+            .text_xs()
+            .font_family("Menlo")
+            .child(header)
+            .children(stopped.map(|reason| {
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(0x5a1d1d))
+                    .font_weight(FontWeight::BOLD)
+                    .child(reason)
+            }))
+            .child(body)
     }
 
     fn rows(&self, tree: &Tree, selected: Option<NodeId>) -> (Vec<Row>, bool) {
@@ -283,9 +406,23 @@ fn details(id: NodeId, node: &Node, tree: &Tree, app: &AppView) -> Vec<(String, 
 }
 
 impl Render for DevTools {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pane == Pane::Network {
+            let body = self.render_network(window, cx);
+            return Self::frame(self.tabs(cx), None, body);
+        }
+        let Some(app) = self.app.clone() else {
+            let body = div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(0x8a8a8a))
+                .child("A web page has no tree or log here yet. Network lists its requests.");
+            return Self::frame(self.tabs(cx), None, body.into_any_element());
+        };
         // Everything is read out of the app first, then drawn.
-        let app = self.app.read(cx);
+        let app = app.read(cx);
         let picking = app.picking;
         let selected = app.inspected;
         let (rows, cut_short) = self.rows(&app.tree, selected);
@@ -311,30 +448,8 @@ impl Render for DevTools {
         );
         let stopped = app.stopped.clone();
 
-        let tab = |this: &Self, label: &'static str, pane: Pane, cx: &mut Context<Self>| {
-            div()
-                .id(label)
-                .px_3()
-                .py_1()
-                .cursor_pointer()
-                .when(this.pane == pane, |tab| {
-                    tab.bg(rgb(0x1a1a1a)).text_color(rgb(0xffffff))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pane = pane;
-                    cx.notify();
-                }))
-                .child(label)
-        };
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .bg(rgb(0x2a2a2a))
-            .border_b_1()
-            .border_color(rgb(0x3a3a3a))
-            .child(tab(self, "Tree", Pane::Tree, cx))
-            .child(tab(self, "Log", Pane::Log, cx))
+        let header = self
+            .tabs(cx)
             .child(
                 div()
                     .id("pick")
@@ -347,7 +462,9 @@ impl Render for DevTools {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pane = Pane::Tree;
-                        this.app.update(cx, |app, cx| app.set_picking(!picking, cx));
+                        if let Some(app) = &this.app {
+                            app.update(cx, |app, cx| app.set_picking(!picking, cx));
+                        }
                     }))
                     .child(if picking {
                         "Click a node in the page…"
@@ -384,7 +501,9 @@ impl Render for DevTools {
                                 .when(row.selected, |line| line.bg(rgb(0x264f78)))
                                 .hover(|line| line.bg(rgb(0x333333)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.app.update(cx, |app, cx| app.inspect(Some(id), cx));
+                                    if let Some(app) = &this.app {
+                                        app.update(cx, |app, cx| app.inspect(Some(id), cx));
+                                    }
                                 }))
                                 .child(
                                     div()
@@ -434,6 +553,8 @@ impl Render for DevTools {
                     }));
                 div().flex().flex_1().min_h_0().child(tree).child(detail)
             }
+            // Drawn above, before the app was read.
+            Pane::Network => div(),
             Pane::Log => div().flex().flex_1().min_h_0().child(
                 div()
                     .id("log")
@@ -448,25 +569,7 @@ impl Render for DevTools {
             ),
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xd0d0d0))
-            .text_xs()
-            .font_family("Menlo")
-            .child(header)
-            .children(stopped.map(|reason| {
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_1()
-                    .bg(rgb(0x5a1d1d))
-                    .font_weight(FontWeight::BOLD)
-                    .child(reason)
-            }))
-            .child(body)
+        Self::frame(header, stopped, body.into_any_element())
     }
 }
 

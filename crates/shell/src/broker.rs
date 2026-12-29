@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use platform_host::storage::Storage;
 use platform_host::{Method, Request, Response};
+use platform_render::network::{Asked, Initiator, NetworkLog};
 use ureq::http::Uri;
 
 /// The largest response body an app is handed.
@@ -155,25 +156,59 @@ fn is_reserved(name: &str) -> bool {
         .any(|reserved| name.eq_ignore_ascii_case(reserved))
 }
 
-/// Makes a request for an app loaded from `origin`. Blocks.
-pub fn fetch(origin: &str, request: Request) -> Result<Response, String> {
-    let uri = resolve(origin, &request.url)?;
-    let method = match request.method {
+/// A request's method as it is written.
+pub fn method_name(method: Method) -> &'static str {
+    match method {
         Method::Get => "GET",
         Method::Head => "HEAD",
         Method::Post => "POST",
         Method::Put => "PUT",
         Method::Delete => "DELETE",
+    }
+}
+
+/// Makes a request for an app loaded from `origin`. Blocks. The request is
+/// written to `log` as the browser made it, or as the app asked for it if
+/// the browser would not make it.
+pub fn fetch(origin: &str, request: Request, log: &NetworkLog) -> Result<Response, String> {
+    let method = method_name(request.method);
+    let body = request.body.unwrap_or_default();
+    let refuse = |headers, why: String| {
+        let asked = Asked {
+            initiator: Initiator::App,
+            method,
+            url: &request.url,
+            headers,
+            body: &body,
+        };
+        log.refused(asked, why.clone());
+        why
     };
+    let uri = resolve(origin, &request.url).map_err(|why| refuse(request.headers.clone(), why))?;
+    let url = uri.to_string();
     let mut builder = ureq::http::Request::builder().method(method).uri(uri);
+    // The headers the browser passes on: the app's, less the reserved ones.
+    let mut sent = Vec::new();
     for (name, value) in request.headers.iter().take(MAX_HEADERS) {
         if !is_reserved(name) {
             builder = builder.header(name, value);
+            sent.push((name.clone(), value.clone()));
         }
     }
     let request = builder
-        .body(request.body.unwrap_or_default())
-        .map_err(|error| format!("the request is not valid: {error}"))?;
+        .body(body.clone())
+        .map_err(|error| refuse(sent.clone(), format!("the request is not valid: {error}")))?;
+    let id = log.begin(Asked {
+        initiator: Initiator::App,
+        method,
+        url: &url,
+        headers: sent.clone(),
+        body: &body,
+    });
+    let fail = |why: String| {
+        log.failed(id, why.clone());
+        why
+    };
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
@@ -184,7 +219,13 @@ pub fn fetch(origin: &str, request: Request) -> Result<Response, String> {
         .http_status_as_error(false)
         .build()
         .into();
-    let mut response = agent.run(request).map_err(|error| error.to_string())?;
+    let mut response = agent
+        .run(request)
+        .map_err(|error| fail(error.to_string()))?;
+    // The log is the user's, and shows the answer whole; the app is not
+    // shown everything in it.
+    let status = response.status().as_u16();
+    log.answered(id, status, crate::fetch::headers_of(response.headers()));
     let headers = response
         .headers()
         .iter()
@@ -198,9 +239,11 @@ pub fn fetch(origin: &str, request: Request) -> Result<Response, String> {
         .with_config()
         .limit(MAX_RESPONSE)
         .read_to_vec()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| fail(error.to_string()))?;
+    log.received(id, &body);
+    log.finished(id);
     Ok(Response {
-        status: response.status().as_u16(),
+        status,
         headers,
         body,
     })
@@ -349,6 +392,87 @@ mod tests {
         // A page that is not on the web has nothing to be relative to.
         assert_eq!(resolve_link("about:blank", "/x"), None);
         assert_eq!(resolve_link("file:///home/page", "x"), None);
+    }
+
+    #[test]
+    fn an_apps_requests_are_written_down_as_made_or_as_refused() {
+        use std::io::{Read as _, Write as _};
+
+        use platform_render::network::Progress;
+
+        // Answers one request, saying what it was sent.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.ends_with(b"ping") {
+                match stream.read(&mut buffer) {
+                    Ok(read) if read > 0 => request.extend_from_slice(&buffer[..read]),
+                    _ => break,
+                }
+            }
+            let body = br#"{"ok":true}"#;
+            let head = format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nSet-Cookie: a=b\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        });
+
+        let log = NetworkLog::default();
+        let request = |url: &str| Request {
+            method: Method::Post,
+            url: url.into(),
+            headers: vec![
+                ("X-Mine".into(), "1".into()),
+                ("Host".into(), "elsewhere.example".into()),
+            ],
+            body: Some(b"ping".to_vec()),
+        };
+        let response = fetch(&origin, request("/things?x=1"), &log).unwrap();
+        assert_eq!(
+            (response.status, &response.body[..]),
+            (201, &br#"{"ok":true}"#[..])
+        );
+        assert!(fetch(&origin, request("https://other.example/"), &log).is_err());
+
+        let exchanges = log.exchanges();
+        let made = &exchanges[0];
+        assert_eq!(made.url, format!("{origin}/things?x=1"));
+        assert_eq!(
+            (made.method.as_str(), made.progress.clone()),
+            ("POST", Progress::Finished)
+        );
+        // What was passed on, not what the app asked to send.
+        assert_eq!(
+            made.request_headers,
+            [("X-Mine".to_owned(), "1".to_owned())]
+        );
+        assert_eq!(
+            (&made.request_body[..], made.request_size),
+            (&b"ping"[..], 4)
+        );
+        assert_eq!(made.media_type(), Some("application/json"));
+        assert_eq!(made.body, br#"{"ok":true}"#);
+        // The log is the user's: it shows what the app is not shown.
+        let answer = made.answer.as_ref().unwrap();
+        assert!(answer.headers.iter().any(|(name, _)| name == "set-cookie"));
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(name, _)| name != "set-cookie")
+        );
+
+        let refused = &exchanges[1];
+        assert_eq!(refused.url, "https://other.example/");
+        assert!(
+            matches!(refused.progress, Progress::Refused(_)),
+            "{refused:?}"
+        );
     }
 
     #[test]
