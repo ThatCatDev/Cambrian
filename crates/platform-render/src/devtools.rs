@@ -164,6 +164,10 @@ struct Row {
 }
 
 /// The developer tools for one tab at a time.
+/// How much of the end of the tools' first row is left empty for whoever
+/// shows the tools to draw its own buttons in.
+pub const HEADER_ROOM: f32 = 132.0;
+
 pub struct DevTools {
     /// The app or document the tab shows, if it is not a web page.
     app: Option<Entity<AppView>>,
@@ -282,6 +286,9 @@ impl DevTools {
             .flex()
             .flex_none()
             .items_center()
+            // Room at the end for the browser's buttons that say where the
+            // tools sit, which it draws over this row.
+            .pr(px(HEADER_ROOM))
             .bg(rgb(0x2a2a2a))
             .border_b_1()
             .border_color(rgb(0x3a3a3a))

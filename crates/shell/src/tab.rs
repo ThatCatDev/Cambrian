@@ -32,6 +32,10 @@ pub struct Tab {
     /// Shows the engine's frames when it shares them as GPU surfaces.
     #[cfg(target_os = "macos")]
     pub surface_view: SurfaceView,
+    /// The colour at the top of the engine's page, taken from what it paints.
+    page_colour: Option<(u8, u8, u8)>,
+    /// When the page's colour was last looked at.
+    colour_seen: Option<std::time::Instant>,
     /// The size last sent to the engine, in device pixels, with the scale factor.
     sent_size: Option<(u32, u32, f32)>,
     /// Whether the engine was last told the page is on screen.
@@ -80,7 +84,31 @@ pub enum SurfaceView {
     Unavailable,
 }
 
+/// How often the colour at the top of an engine's page is read.
+#[cfg(target_os = "macos")]
+const COLOUR_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The colour of a page's top row, from the pixels at its two ends (blue,
+/// green, red, alpha). The ends are where a page's own background shows;
+/// when they differ, something else is passing under them and the answer is
+/// to keep what was there.
+fn edge_colour(left: Option<[u8; 4]>, right: Option<[u8; 4]>) -> Option<(u8, u8, u8)> {
+    let (left, right) = (left?, right?);
+    let near = left
+        .iter()
+        .zip(&right)
+        .take(3)
+        .all(|(a, b)| a.abs_diff(*b) <= 12);
+    let mean = |at: usize| ((u16::from(left[at]) + u16::from(right[at])) / 2) as u8;
+    near.then(|| (mean(2), mean(1), mean(0)))
+}
+
 impl Tab {
+    /// The colour at the top of the engine's page, once it has painted.
+    pub fn page_colour(&self) -> Option<(u8, u8, u8)> {
+        self.page_colour
+    }
+
     /// `engine` is the engine process, or why it could not be started.
     pub fn new(id: TabId, engine: std::io::Result<Engine>) -> Self {
         let (engine, error) = match engine {
@@ -96,6 +124,8 @@ impl Tab {
             frame: None,
             #[cfg(target_os = "macos")]
             surface_view: SurfaceView::NotCreated,
+            page_colour: None,
+            colour_seen: None,
             sent_size: None,
             visible: false,
             shown: false,
@@ -433,6 +463,28 @@ impl Tab {
             }
             changed = true;
         }
+        // The browser's bar takes the colour at the top of the page. Reading
+        // a surface is slow, so it is looked at a few times a second.
+        let now = std::time::Instant::now();
+        let due = self
+            .colour_seen
+            .is_none_or(|seen| now.duration_since(seen) >= COLOUR_EVERY);
+        if due {
+            self.colour_seen = Some(now);
+            // The top row of the page is the last row of the surface.
+            let (width, height) = (surface.width(), surface.height());
+            if width > 16 && height > 8 {
+                let row = height - 3;
+                let colour = edge_colour(
+                    surface.read_pixel(4, row),
+                    surface.read_pixel(width - 5, row),
+                );
+                if colour.is_some() && colour != self.page_colour {
+                    self.page_colour = colour;
+                    changed = true;
+                }
+            }
+        }
         // A new surface needs no GPUI repaint: the layer shows it directly.
         if let SurfaceView::Showing { layer, .. } = &mut self.surface_view {
             layer.show(surface);
@@ -504,5 +556,20 @@ mod tests {
             tab_at("https://evil.example/https://bank.example/").site(),
             "evil.example"
         );
+    }
+
+    #[test]
+    fn a_pages_colour_is_what_both_ends_of_its_top_row_agree_on() {
+        use super::edge_colour;
+        // Pixels are blue, green, red, alpha.
+        let pink = [200, 190, 240, 255];
+        assert_eq!(edge_colour(Some(pink), Some(pink)), Some((240, 190, 200)));
+        assert_eq!(
+            edge_colour(Some(pink), Some([204, 186, 236, 255])),
+            Some((238, 188, 202))
+        );
+        // Something else is under one end: no answer.
+        assert_eq!(edge_colour(Some(pink), Some([0, 0, 0, 255])), None);
+        assert_eq!(edge_colour(None, Some(pink)), None);
     }
 }

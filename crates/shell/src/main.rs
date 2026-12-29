@@ -147,8 +147,18 @@ struct Browser {
     find_focus: FocusHandle,
     /// Whether the developer tools are showing.
     devtools_open: bool,
-    /// Whether the row of things the menu button offers is showing.
+    /// Whether the menu under the menu button is showing.
     menu_open: bool,
+    /// When the menu was last closed by a press outside it, so that the
+    /// same press landing on its button does not open it again.
+    menu_closed: Option<std::time::Instant>,
+    /// Where the developer tools sit.
+    dock: Dock,
+    /// How tall the tools are above or below the page, and how wide beside it.
+    tools_height: Pixels,
+    tools_width: Pixels,
+    /// The tools' own window, while they are in one.
+    tools_window: Option<gpui::WindowHandle<ToolsWindow>>,
     /// The tools for the app the active tab shows, while they are open.
     devtools: Option<gpui::Entity<DevTools>>,
 }
@@ -177,6 +187,11 @@ impl Browser {
             find_focus: cx.focus_handle(),
             devtools_open: false,
             menu_open: false,
+            menu_closed: None,
+            dock: Dock::Bottom,
+            tools_height: px(300.0),
+            tools_width: px(460.0),
+            tools_window: None,
             devtools: None,
         };
         browser.open_tab(start_url, window, cx);
@@ -261,7 +276,84 @@ impl Browser {
 
     fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
         self.devtools_open = !self.devtools_open;
+        if !self.devtools_open {
+            self.close_tools_window(cx);
+        } else if self.dock == Dock::Window {
+            self.sync_devtools(cx);
+            self.open_tools_window(cx);
+        }
         cx.notify();
+    }
+
+    /// Moves the developer tools to another side of the page, or into a
+    /// window of their own.
+    fn set_dock(&mut self, dock: Dock, cx: &mut Context<Self>) {
+        if dock == self.dock {
+            return;
+        }
+        self.dock = dock;
+        if dock == Dock::Window {
+            self.sync_devtools(cx);
+            self.open_tools_window(cx);
+        } else {
+            self.close_tools_window(cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the window the tools sit in when they are not beside the page.
+    fn open_tools_window(&mut self, cx: &mut Context<Self>) {
+        let (Some(tools), None) = (self.devtools.clone(), &self.tools_window) else {
+            return;
+        };
+        let browser = cx.weak_entity();
+        let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Developer tools".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, |window, cx| {
+            // Closing the window closes the tools.
+            let closing = browser.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = closing.update(cx, |this, cx| {
+                    this.tools_window = None;
+                    this.devtools_open = false;
+                    cx.notify();
+                });
+                true
+            });
+            cx.new(|_| ToolsWindow { tools, browser })
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |this, cx| {
+                match opened {
+                    // The tools may have been moved back or closed while
+                    // the window was on its way.
+                    Ok(handle) if this.dock == Dock::Window && this.devtools_open => {
+                        this.tools_window = Some(handle);
+                    }
+                    Ok(handle) => {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    // No window to be had: the tools stay with the page.
+                    Err(_) => this.dock = Dock::Bottom,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_tools_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.tools_window.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
     }
 
     /// Points the developer tools at the app the active tab shows now, and
@@ -283,17 +375,84 @@ impl Browser {
         }
     }
 
-    fn render_devtools(&self) -> Option<impl IntoElement> {
-        if !self.devtools_open {
+    /// The developer tools beside the page: the tools, an edge to drag to
+    /// resize them, and the buttons that move them.
+    fn render_devtools(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.devtools_open || self.dock == Dock::Window {
             return None;
         }
-        let panel = div()
-            .flex_none()
-            .h(px(300.0))
-            .border_t_1()
-            .border_color(rgb(0x3a3a3a))
-            .bg(rgb(0x1e1e1e));
-        Some(panel.children(self.devtools.clone()))
+        let dock = self.dock;
+        let panel = div().relative().flex_none().bg(rgb(0x1e1e1e));
+        let panel = match dock {
+            Dock::Bottom | Dock::Top => panel.w_full().h(self.tools_height),
+            _ => panel.h_full().w(self.tools_width),
+        };
+        // The edge between the tools and the page, a little wider than it
+        // looks so that it is easy to take hold of.
+        let grip = div()
+            .id("tools-grip")
+            .absolute()
+            .occlude()
+            .on_drag(ResizeTools, |_, _, _, cx| cx.new(|_| gpui::Empty));
+        let grip = match dock {
+            Dock::Bottom => grip
+                .top(px(-3.0))
+                .left_0()
+                .w_full()
+                .h(px(6.0))
+                .cursor_row_resize(),
+            Dock::Top => grip
+                .bottom(px(-3.0))
+                .left_0()
+                .w_full()
+                .h(px(6.0))
+                .cursor_row_resize(),
+            Dock::Right => grip
+                .left(px(-3.0))
+                .top_0()
+                .h_full()
+                .w(px(6.0))
+                .cursor_col_resize(),
+            _ => grip
+                .right(px(-3.0))
+                .top_0()
+                .h_full()
+                .w(px(6.0))
+                .cursor_col_resize(),
+        };
+        let line = div().absolute().bg(rgb(0x3a3a3a));
+        let line = match dock {
+            Dock::Bottom => line.top_0().left_0().w_full().h(px(1.0)),
+            Dock::Top => line.bottom_0().left_0().w_full().h(px(1.0)),
+            Dock::Right => line.left_0().top_0().h_full().w(px(1.0)),
+            _ => line.right_0().top_0().h_full().w(px(1.0)),
+        };
+        let browser = cx.weak_entity();
+        Some(
+            panel
+                .children(self.devtools.clone())
+                .child(dock_buttons(dock, browser))
+                .child(line)
+                .child(grip),
+        )
+    }
+
+    /// The edge of the tools is being dragged: they take the room between
+    /// the pointer and their side of `within`, which holds them and the page.
+    fn resize_tools(
+        &mut self,
+        pointer: Point<Pixels>,
+        within: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(size) = tools_size(self.dock, pointer, within) else {
+            return;
+        };
+        match self.dock {
+            Dock::Bottom | Dock::Top => self.tools_height = size,
+            _ => self.tools_width = size,
+        }
+        cx.notify();
     }
 
     /// Opens the find bar, or returns to it.
@@ -752,8 +911,11 @@ impl Browser {
     /// the active tab shows, so that the bar reads as part of the page.
     fn palette(&self, cx: &Context<Self>) -> Palette {
         let tab = self.active_tab();
-        // A page of the engine's does not say what colour it is.
-        let page = tab.app().map(|app| app.read(cx).page_colour());
+        // An app's page says what colour it is; an engine's is looked at.
+        let page = match tab.app() {
+            Some(app) => Some(app.read(cx).page_colour()),
+            None => tab.page_colour(),
+        };
         Palette::of(page)
     }
 
@@ -883,12 +1045,23 @@ impl Browser {
             )
             .child(div().flex_1())
             .child(
-                button("menu", "≡", true)
-                    .when(self.menu_open, |button| button.bg(rgb(look.pill)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.menu_open = !this.menu_open;
-                        cx.notify();
-                    })),
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        button("menu", "≡", true)
+                            .when(self.menu_open, |button| button.bg(rgb(look.pill)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                // The press that closed the menu was this one.
+                                let just_closed = this
+                                    .menu_closed
+                                    .take()
+                                    .is_some_and(|at| at.elapsed().as_millis() < 400);
+                                this.menu_open = !this.menu_open && !just_closed;
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.render_menu(look, cx)),
             )
     }
 
@@ -1009,69 +1182,140 @@ impl Browser {
             )
     }
 
-    /// What the menu button offers, as a row under the bar. A row, not a
-    /// panel over the page, because a web page is drawn above the browser's
-    /// own layer and would hide one.
-    fn render_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// What the menu button offers, dropping down from it over the page.
+    fn render_menu(&self, look: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.menu_open {
             return None;
         }
-        let look = self.palette(cx);
-        let item = |id: &'static str, label: &'static str| {
+        let item = |id: &'static str, label: &'static str, keys: &'static str| {
             div()
                 .id(id)
-                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_6()
+                .mx_1()
                 .px_2p5()
-                .py_1()
+                .h_7()
                 .rounded_md()
                 .text_sm()
                 .text_color(rgb(look.text))
-                .hover(|style| style.bg(rgb(look.pill)))
+                .hover(|style| style.bg(rgb(look.hover)))
                 .child(label)
+                .child(div().text_xs().text_color(rgb(look.dim)).child(keys))
         };
-        Some(
+        let rule = || div().my_1().h(px(1.0)).bg(rgb(look.line));
+        let close_then = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                this.menu_open = false;
+                act(this, window, cx);
+                cx.notify();
+            })
+        };
+        let zoom = (self.active_tab().zoom * 100.0).round();
+        let panel =
             div()
+                .id("menu-panel")
+                .occlude()
                 .flex()
-                .flex_none()
-                .items_center()
-                .justify_end()
-                .gap_1()
-                .h_9()
-                .px_2()
-                .bg(rgb(look.bar))
-                .border_b_1()
-                .border_color(rgb(look.line))
-                .child(item("menu-new-tab", "New tab").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.menu_open = false;
-                        this.open_new_tab(window, cx);
-                    },
-                )))
-                .child(item("menu-find", "Find in page").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.menu_open = false;
-                        this.open_find(window, cx);
-                    },
-                )))
+                .flex_col()
+                .w(px(248.0))
+                .py_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(look.edge))
+                .bg(rgb(look.sheet))
+                .shadow_lg()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu_open = false;
+                    this.menu_closed = Some(std::time::Instant::now());
+                    cx.notify();
+                }))
                 .child(
-                    item("menu-zoom-out", "Zoom −")
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom(Some(false), cx))),
+                    item("menu-new-tab", "New tab", "⌘T")
+                        .on_click(close_then(|this, window, cx| this.open_new_tab(window, cx))),
+                )
+                .child(rule())
+                .child(
+                    item("menu-find", "Find in page", "⌘F")
+                        .on_click(close_then(|this, window, cx| this.open_find(window, cx))),
                 )
                 .child(
-                    item("menu-zoom-in", "Zoom +")
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom(Some(true), cx))),
+                    // Zooming leaves the menu open, to go on pressing.
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .mx_1()
+                        .px_2p5()
+                        .h_7()
+                        .text_sm()
+                        .text_color(rgb(look.text))
+                        .child("Zoom")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(self.menu_step("menu-zoom-out", "−", look).on_click(
+                                    cx.listener(|this, _, _, cx| this.zoom(Some(false), cx)),
+                                ))
+                                .child(
+                                    div()
+                                        .id("menu-zoom-reset")
+                                        .w_12()
+                                        .h_6()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .text_xs()
+                                        .hover(|style| style.bg(rgb(look.hover)))
+                                        .on_click(cx.listener(|this, _, _, cx| this.zoom(None, cx)))
+                                        .child(format!("{zoom}%")),
+                                )
+                                .child(self.menu_step("menu-zoom-in", "+", look).on_click(
+                                    cx.listener(|this, _, _, cx| this.zoom(Some(true), cx)),
+                                )),
+                        ),
                 )
+                .child(rule())
                 .child(
-                    item("menu-zoom-reset", "Actual size")
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom(None, cx))),
+                    item("menu-tools", "Developer tools", "⌥⌘I")
+                        .on_click(close_then(|this, _, cx| this.toggle_devtools(cx))),
+                );
+        Some(
+            // Under the button, its right edge on the button's.
+            div().absolute().top(px(34.0)).right_0().child(
+                gpui::deferred(
+                    gpui::anchored()
+                        .anchor(gpui::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(6.0))
+                        .child(panel),
                 )
-                .child(item("menu-tools", "Developer tools").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.menu_open = false;
-                        this.toggle_devtools(cx);
-                    },
-                ))),
+                .with_priority(1),
+            ),
         )
+    }
+
+    /// One of the two small buttons that step the zoom in the menu.
+    fn menu_step(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        look: Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .size_6()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(look.edge))
+            .hover(|style| style.bg(rgb(look.hover)))
+            .child(label)
     }
 
     /// A bar asking the user to answer the active tab's oldest permission request.
@@ -1139,6 +1383,7 @@ impl Browser {
                 .track_focus(&self.page_focus)
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .child(app.clone())
                 .into_any_element();
         }
@@ -1206,6 +1451,7 @@ impl Browser {
             .relative()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .bg(rgb(0xffffff))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.on_page_key(&event.keystroke, true, cx)
@@ -1299,12 +1545,182 @@ impl Render for Browser {
                 this.step_tab(false, window, cx);
             }))
             .child(self.render_bar(window, cx))
-            .children(self.render_menu(cx))
             .children(self.render_find_bar(window, cx))
             .children(self.render_permission_prompt(cx))
-            .child(self.render_page(cx))
-            .children(self.render_devtools())
+            .child({
+                // The page, and the developer tools on one side of it.
+                let body = div().flex().flex_1().min_h_0().on_drag_move(cx.listener(
+                    |this, event: &gpui::DragMoveEvent<ResizeTools>, _, cx| {
+                        this.resize_tools(event.event.position, event.bounds, cx);
+                    },
+                ));
+                let (page, tools) = (self.render_page(cx), self.render_devtools(cx));
+                match self.dock {
+                    Dock::Top => body.flex_col().children(tools).child(page),
+                    Dock::Left => body.flex_row().children(tools).child(page),
+                    Dock::Right => body.flex_row().child(page).children(tools),
+                    Dock::Bottom | Dock::Window => body.flex_col().child(page).children(tools),
+                }
+            })
     }
+}
+
+/// Where the developer tools sit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Dock {
+    Bottom,
+    Top,
+    Left,
+    Right,
+    /// In a window of their own.
+    Window,
+}
+
+impl Dock {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "bottom" => Self::Bottom,
+            "top" => Self::Top,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "window" => Self::Window,
+            _ => return None,
+        })
+    }
+}
+
+/// How big the tools are when their edge is dragged to `pointer`, inside
+/// `within`, which holds them and the page. Both keep enough to be used.
+fn tools_size(dock: Dock, pointer: Point<Pixels>, within: Bounds<Pixels>) -> Option<Pixels> {
+    const LEAST: Pixels = px(120.0);
+    let (size, room) = match dock {
+        Dock::Bottom => (within.bottom() - pointer.y, within.size.height),
+        Dock::Top => (pointer.y - within.top(), within.size.height),
+        Dock::Right => (within.right() - pointer.x, within.size.width),
+        Dock::Left => (pointer.x - within.left(), within.size.width),
+        Dock::Window => return None,
+    };
+    Some(size.min(room - LEAST).max(LEAST))
+}
+
+/// What is dragged to resize the developer tools: the edge between them and
+/// the page.
+struct ResizeTools;
+
+/// The window the developer tools sit in when they are not beside the page.
+struct ToolsWindow {
+    tools: gpui::Entity<DevTools>,
+    browser: gpui::WeakEntity<Browser>,
+}
+
+impl Render for ToolsWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .bg(rgb(0x1e1e1e))
+            .child(self.tools.clone())
+            .child(dock_buttons(Dock::Window, self.browser.clone()))
+    }
+}
+
+/// The buttons at the end of the tools' first row: one for each place the
+/// tools can sit, and one to close them.
+fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoElement {
+    // Each is a small picture of a window with the tools' side filled in.
+    let picture = |dock: Dock, lit: bool| {
+        let ink = rgb(if lit { 0xffffff } else { 0x9a9a9a });
+        let frame = div()
+            .relative()
+            .w(px(14.0))
+            .h(px(11.0))
+            .border_1()
+            .border_color(ink)
+            .rounded(px(2.0));
+        let fill = div().absolute().bg(ink);
+        match dock {
+            Dock::Bottom => frame.child(fill.bottom_0().left_0().w_full().h(px(3.0))),
+            Dock::Top => frame.child(fill.top_0().left_0().w_full().h(px(3.0))),
+            Dock::Left => frame.child(fill.left_0().top_0().h_full().w(px(4.0))),
+            Dock::Right => frame.child(fill.right_0().top_0().h_full().w(px(4.0))),
+            // A window in front of another.
+            Dock::Window => div()
+                .relative()
+                .w(px(14.0))
+                .h(px(11.0))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(10.0))
+                        .h(px(8.0))
+                        .border_1()
+                        .border_color(ink)
+                        .rounded(px(2.0)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(10.0))
+                        .h(px(8.0))
+                        .border_1()
+                        .border_color(ink)
+                        .rounded(px(2.0))
+                        .bg(rgb(0x2a2a2a)),
+                ),
+        }
+    };
+    let button = |id: &'static str| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(22.0))
+            .h(px(20.0))
+            .rounded_sm()
+            .hover(|style| style.bg(rgb(0x444444)))
+    };
+    let places = [
+        ("dock-left", Dock::Left),
+        ("dock-bottom", Dock::Bottom),
+        ("dock-top", Dock::Top),
+        ("dock-right", Dock::Right),
+        ("dock-window", Dock::Window),
+    ]
+    .map(|(id, dock)| {
+        let browser = browser.clone();
+        button(id)
+            .when(dock == current, |button| button.bg(rgb(0x3a3a3a)))
+            .on_click(move |_, _, cx| {
+                let _ = browser.update(cx, |this, cx| this.set_dock(dock, cx));
+            })
+            .child(picture(dock, dock == current))
+    });
+    div()
+        .absolute()
+        .top(px(2.0))
+        .right(px(4.0))
+        .flex()
+        .items_center()
+        .gap(px(1.0))
+        .children(places)
+        .child(
+            button("tools-close")
+                .text_sm()
+                .text_color(rgb(0x9a9a9a))
+                .on_click(move |_, _, cx| {
+                    let _ = browser.update(cx, |this, cx| {
+                        if this.devtools_open {
+                            this.toggle_devtools(cx);
+                        }
+                    });
+                })
+                .child("×"),
+        )
 }
 
 /// The colours of the browser's bar, each as `0xRRGGBB`.
@@ -1320,6 +1736,10 @@ struct Palette {
     off: u32,
     /// The address field, and what the pointer is over.
     pill: u32,
+    /// What the pointer is over, in the menu.
+    hover: u32,
+    /// The menu that drops down from the bar.
+    sheet: u32,
     edge: u32,
     selection: u32,
     accent: u32,
@@ -1356,6 +1776,12 @@ impl Palette {
                 mix(bar, WHITE, 0.85)
             } else {
                 mix(bar, WHITE, 0.08)
+            }),
+            hover: pack(mix(bar, text, 0.1)),
+            sheet: pack(if light {
+                mix(bar, WHITE, 0.6)
+            } else {
+                mix(bar, WHITE, 0.05)
             }),
             edge: pack(mix(bar, text, 0.16)),
             selection: pack(mix(bar, (74, 144, 217), 0.45)),
@@ -1533,9 +1959,15 @@ fn main() {
     application().run(|cx: &mut App| {
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        // The browser is a single window; closing it ends the app.
+        // Closing the browser's window ends the app, though the developer
+        // tools may still have a window of their own.
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            let browsers = cx
+                .windows()
+                .into_iter()
+                .filter(|window| window.downcast::<Browser>().is_some())
+                .count();
+            if browsers == 0 {
                 cx.quit();
             }
         })
@@ -1575,6 +2007,15 @@ fn main() {
                         rest.is_empty().then_some("").or(rest.strip_prefix('='))
                     });
                     browser.devtools_open = tools.is_some();
+                    // `--dock=right` (or `left`, `top`, `window`) says
+                    // where the tools start, and `--menu` opens the menu.
+                    let dock = flags
+                        .iter()
+                        .find_map(|flag| Dock::named(flag.strip_prefix("--dock=")?));
+                    if let Some(dock) = dock {
+                        browser.set_dock(dock, cx);
+                    }
+                    browser.menu_open = flags.iter().any(|flag| flag == "--menu");
                     if let Some(pane) = tools.filter(|pane| !pane.is_empty()) {
                         browser.sync_devtools(cx);
                         if let Some(tools) = &browser.devtools {
@@ -2116,6 +2557,21 @@ mod tests {
             )),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn dragging_the_tools_edge_sizes_them_from_their_own_side() {
+        let within = Bounds::new(point(px(0.0), px(40.0)), size(px(1000.0), px(700.0)));
+        let at = point(px(300.0), px(240.0));
+        assert_eq!(tools_size(Dock::Bottom, at, within), Some(px(500.0)));
+        assert_eq!(tools_size(Dock::Top, at, within), Some(px(200.0)));
+        assert_eq!(tools_size(Dock::Left, at, within), Some(px(300.0)));
+        assert_eq!(tools_size(Dock::Right, at, within), Some(px(700.0)));
+        assert_eq!(tools_size(Dock::Window, at, within), None);
+        // Neither the tools nor the page can be squeezed out.
+        let corner = point(px(5.0), px(45.0));
+        assert_eq!(tools_size(Dock::Left, corner, within), Some(px(120.0)));
+        assert_eq!(tools_size(Dock::Bottom, corner, within), Some(px(580.0)));
     }
 
     #[test]
