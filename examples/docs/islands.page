@@ -2,8 +2,9 @@ document 1
 
 // A document with two parts handed to apps. Everything else on the page is
 // the document's and stays so: the apps can change what is inside their own
-// boxes and nothing more. `?slow` only makes the example server send the
-// apps slowly, to leave time to see the page before they arrive.
+// boxes and nothing more. The build also makes islands-slow.page, where the
+// example server sends the apps slowly, to leave time to see the page before
+// they arrive.
 column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% {
     column gap=18 padding=48,24 width=100% max-width=680 {
         "← Back" link=index.page text-color=#2f6fb5 hover:text-color=#3b82d0
@@ -14,7 +15,7 @@ column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% 
          browser showed the page at once, fetched the apps, and gave each
          its box when it had arrived."
 
-        column app=counter-rs.wasm?slow height=340 corner-radius=8
+        column app=counter-rs.wasm height=340 corner-radius=8
                border-width=1 border-color=#d0d7de background=#ffffff
                align-items=center justify=center {
             "A counter is on its way." text-color=#57606a
@@ -24,7 +25,7 @@ column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% 
          cannot restyle it, remove it or put anything outside its own box;
          to each app, its box is the whole page."
 
-        column app=sketch-rs.wasm?slow height=340 corner-radius=8
+        column app=sketch-rs.wasm height=340 corner-radius=8
                border-width=1 border-color=#d0d7de background=#ffffff
                align-items=center justify=center {
             "A drawing pad is on its way." text-color=#57606a

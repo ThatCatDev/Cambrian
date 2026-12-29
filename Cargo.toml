@@ -35,3 +35,21 @@ smallvec = "1"
 surface-share = { path = "crates/surface-share" }
 objc2 = "0.6"
 objc2-core-foundation = "0.3"
+
+# Apps are compiled to machine code as they arrive. Unoptimised, the compiler
+# takes seconds over a small app, so it is optimised in development builds too.
+[profile.dev.package]
+cranelift-codegen = { opt-level = 3 }
+cranelift-frontend = { opt-level = 3 }
+cranelift-entity = { opt-level = 3 }
+cranelift-bforest = { opt-level = 3 }
+cranelift-bitset = { opt-level = 3 }
+cranelift-control = { opt-level = 3 }
+cranelift-assembler-x64 = { opt-level = 3 }
+regalloc2 = { opt-level = 3 }
+wasmtime = { opt-level = 3 }
+wasmtime-environ = { opt-level = 3 }
+wasmtime-internal-cranelift = { opt-level = 3 }
+wasmparser = { opt-level = 3 }
+gimli = { opt-level = 3 }
+object = { opt-level = 3 }

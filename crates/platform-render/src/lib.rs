@@ -474,6 +474,16 @@ impl AppView {
         }
         let zoom = self.zoom;
         let node = self.tree.node(id)?;
+        // Whether this node is stacked in something that scrolls: the page
+        // itself, or a scrolling node that lays its children out downwards.
+        let in_scroller = self
+            .tree
+            .parent(id)
+            .and_then(|parent| Some((parent, self.tree.node(parent)?)))
+            .is_some_and(|(parent, above)| {
+                (parent == ROOT || above.kind == NodeKind::Scroll)
+                    && !above.style.contains(&StyleProp::Direction(Direction::Row))
+            });
         let kind = node.kind;
         let children = node.children.clone();
 
@@ -493,6 +503,12 @@ impl AppView {
         if id == ROOT {
             // The root fills the page; a single child set to fill it does too.
             element = element.size_full().flex_col();
+        } else if in_scroller {
+            // What is in a scroller keeps its own height, which is what
+            // there is to scroll. Squeezed to fit, as a box told to be at
+            // least as tall as the window would be, it would spill out of
+            // itself where no scrolling can reach.
+            element = element.flex_shrink_0();
         }
         element = styled(element, &node.style, zoom)
             .hover(|style| styled(style, &node.hover_style, zoom))
@@ -1414,6 +1430,68 @@ mod tests {
             .view
             .read_with(harness.cx, |view, _| view.scroll[&ROOT].offset().y);
         assert!(scrolled < px(-1000.0), "{scrolled:?}");
+    }
+
+    #[gpui::test]
+    fn the_wheel_scrolls_a_page_that_asks_to_be_at_least_as_tall_as_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let mut harness = Harness::new(cx);
+        // As a document arrives: a scroller that fills the page, in it a
+        // column at least as tall as the page, and in that the text.
+        let mut batch = filling(NodeKind::Scroll);
+        batch.extend([
+            Mutation::SetStyle {
+                id: 1,
+                style: vec![
+                    StyleProp::Direction(Direction::Column),
+                    StyleProp::Width(Length::Fraction(1.0)),
+                    StyleProp::Height(Length::Fraction(1.0)),
+                ],
+            },
+            Mutation::CreateNode {
+                id: 2,
+                kind: NodeKind::Box,
+            },
+            Mutation::SetStyle {
+                id: 2,
+                style: vec![
+                    StyleProp::Direction(Direction::Column),
+                    StyleProp::MinHeight(Length::Fraction(1.0)),
+                ],
+            },
+            Mutation::AppendChild {
+                parent: 1,
+                child: 2,
+            },
+        ]);
+        batch.extend((3..303).flat_map(|id| {
+            [
+                Mutation::CreateNode {
+                    id,
+                    kind: NodeKind::Text,
+                },
+                Mutation::SetText {
+                    id,
+                    text: format!("Line {id} of the page"),
+                },
+                Mutation::AppendChild {
+                    parent: 2,
+                    child: id,
+                },
+            ]
+        }));
+        harness.commit(batch);
+        harness.cx.simulate_event(gpui::ScrollWheelEvent {
+            position: point(px(200.0), px(100.0)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-400.0))),
+            ..Default::default()
+        });
+        harness.cx.run_until_parked();
+        let scrolled = harness
+            .view
+            .read_with(harness.cx, |view, _| view.scroll[&1].offset().y);
+        assert_eq!(scrolled, px(-400.0));
     }
 
     #[gpui::test]

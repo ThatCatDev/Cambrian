@@ -2,9 +2,9 @@ document 1
 
 // A page that is here before its app is. The browser shows this at once,
 // fetches the counter, and hands the page over to it when it has arrived.
-// `?slow` only makes the example server send the app slowly, to leave time
-// to see it happen.
-app counter-rs.wasm?slow
+// The build also makes counter-slow.page, where the example server sends
+// the app slowly, to leave time to see it happen.
+app counter-rs.wasm
 
 column align-items=center justify=center gap=20 min-height=100%
        background=#f5f5f2 text-color=#1f2328 {

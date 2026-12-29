@@ -18,6 +18,12 @@ done
 rm -f dist/*.doc.json
 cp docs/*.page dist/
 
+# The pages that wait for apps, again with the apps sent slowly (`?slow` is
+# the example server's), to leave time to see the page before they arrive.
+for page in counter islands; do
+    sed 's/\.wasm/.wasm?slow/' "docs/$page.page" > "dist/$page-slow.page"
+done
+
 # A long document, to show one appearing as it arrives.
 {
     echo 'document 1'
