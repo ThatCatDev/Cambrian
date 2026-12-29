@@ -128,7 +128,7 @@ sequenceDiagram
 
     S->>Srv: GET app.wasm
     Srv-->>S: bytes
-    Note over S: one process per origin: start it or reuse it
+    Note over S: one process per site (origin), shared by all its apps: start it or reuse it
     S->>P: Storage (the origin's store)
     S->>P: Code (kept machine code, if this exact app was seen before)
     S->>P: Start (bytes, url)

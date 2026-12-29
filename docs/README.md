@@ -12,6 +12,7 @@ The top-level `README.md` is the reference: how to build, every option, every kn
 | [The app platform](app-platform.md) | Apps as WebAssembly components: the tree, commits, events, requests, storage, start-up. |
 | [Documents](documents.md) | Pages with no code, pages an app takes over, pages with apps in parts of them. |
 | [Security](security.md) | What is sandboxed, what is trusted, and where each check happens. |
+| [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, and what it keeps on disk. |
 
 ## The idea in one picture
 

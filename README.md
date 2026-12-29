@@ -220,7 +220,9 @@ That opens a document that links to the others: the counters (`counter-rs.wasm`,
 
 `examples/tracker` is a larger one: a made-up issue tracker in several parts. Its overview is a document with two boxes given to apps (`stats.wasm`, `activity.wasm`); the list of issues, a single issue and the settings are each an app of their own (`board.wasm`, `issue.wasm?id=4`, `settings.wasm`), reached by links. A visit fetches and compiles only the parts it shows, and each part is compiled once and kept. The parts share a crate that is built into each of them, and no memory: what one changes (an issue's state, a comment, your name) the others find in the origin's store. The issues themselves are a JSON file the parts ask the example server for.
 
-Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match.
+Shortcuts: `cmd-t` new tab, `cmd-n` new window, `cmd-w` close tab, `cmd-shift-t` open the tab closed last, `cmd-1` to `cmd-8` a tab by its place and `cmd-9` the last, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-.` (or `escape`) stop loading, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match, `cmd-d` bookmark the page, `cmd-y` history, `cmd-alt-b` bookmarks, `cmd-,` settings. A link pressed with `cmd` held (or, in a web page, with the middle button) opens in a tab behind.
+
+Started with no address, the browser opens the tabs that were open last time. Started on one, it opens that and leaves last time's tabs written down for another start. What the shell keeps (history, settings and bookmarks, the open tabs) is described in [`docs/around-the-page.md`](docs/around-the-page.md).
 
 ### Developer tools
 
@@ -233,7 +235,7 @@ Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or
 
 The tools read what the browser already holds. The app is asked nothing and cannot tell it is being looked at.
 
-Zoom belongs to the tab and covers both engines: Chromium is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help.
+Zoom covers both engines and is kept for each site, in any tab and between runs: Chromium is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help. In a web page Chromium does the searching and reports the count.
 
 ## Tests
 
@@ -249,16 +251,21 @@ The sandbox tests run a probe program under each profile and check what it could
 
 ## Current limits
 
-- No downloads: a response the engine cannot display is not saved anywhere.
+- A response the engine cannot display is saved to Downloads without asking where; a download cannot be paused, cancelled or resumed, and the list of them lasts only as long as the window.
 - A page that opens a new view (`target="_blank"`, `window.open`) gets a new tab of its own, so the two pages have no script connection to each other (`window.opener` is absent, and `window.open` with no URL opens nothing).
 - Permission prompts cover the camera, microphone, location and notifications; anything else a page asks for is shown as "other". Answers are not remembered between requests.
 - Loading shows as a dot on the tab; there is no progress bar.
 - Background tabs stop painting but keep their renderer and memory.
-- The address bar is a minimal text field: typing at the end, backspace, paste and select-all only. What is typed there and is not an address is searched for with Google; the search engine cannot be chosen. Pressing the padlock (or what stands in its place) says what it means; it does not show the certificate, which the engine does not report.
+- The address bar suggests only places already visited (and searches nothing as you type). Pressing the padlock (or what stands in its place) says what it means; it does not show the certificate, which the engine does not report. A page that failed for its certificate cannot be gone on to.
+- Who searches is one of four (Settings); another cannot be added.
+- History is one line an address, not one a visit: it knows how often and when last, not each time. Its page lists by how long ago, not by date, and shows the newest 300 that match.
+- Bookmarks are one flat list, without folders or a bar, and cannot be renamed.
+- Only the first window's tabs are written down to open again; a tab opens again at its address, without its own back and forward.
+- Tabs are dragged within a window, not between windows or out into a new one, and the tab being looked at (which shows as the address) cannot itself be picked up.
 - Text input into pages covers plain keys; no input-method support yet.
 - The engine process itself (`browser-chromium`) is not sandboxed: it holds the network, the profile and the GPU, as Chromium's browser process does in any browser built on it.
 - Chromium paints in software and each frame is copied once into the surface the shell shows. Painting on the GPU straight into a shared surface is not built.
-- A menu a page opens outside itself (the list of a `<select>`) is not shown, the pointer does not change shape over links and text, and pages cannot go full screen, print, or show their own alerts and file choosers.
+- Pages cannot print or show their own alerts (`alert`, `confirm`, `prompt`), and a page asking where to save a file is refused. A page's own cursor image is not shown, only the standard shapes. The menu of the other mouse button has no "save image", "save link" or spelling suggestions.
 - The engine builds and runs on macOS only so far. App processes are sandboxed on macOS only; on other platforms they say so on standard error and run unconfined.
 - GPU surface sharing is macOS only; other platforms would use the slow pixel path and have not been built.
 
@@ -270,16 +277,18 @@ App platform:
 - The stream of changes is encoded as the browser encodes changes between its own processes, so it follows the browser's types and will change when they do; only its version number guards that. It is not always smaller than the markup: for a page that is mostly prose it is slightly larger. `browser-doc` cannot turn a stream back into markup; `show` prints the changes instead.
 - A compiled document is cut into batches by size of source, not at sensible places in the page.
 - An app for part of a page always replaces what the document put in its node, even when it builds the very same thing, and what was typed into a text field there before it arrived is lost. It starts as soon as it can: there is no `start=first-use` for it. A document cannot have such apps and an `app` line both, and one cannot be inside another. An app that stops leaves its nodes on the page, where they no longer answer. The apps of a page share the page's limit on nodes and its origin's on requests.
-- A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
-- Find does not work in web pages yet, does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
+- A link has no visited state, and links cannot point within a page (`#part`).
+- Find in an app or document does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found.
 - Developer tools cover the tree and the log only. They do not show an app's requests, its origin's store, its output (which is discarded) or its memory and time, and a node's style cannot be edited. The log keeps the last 500 lines and is not saved. For web pages there are no tools beyond the Network pane's list of requests: Chromium's own developer tools are not switched on.
-- No text selection or copying in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
+- Text in an app or document is selected node by node in the order drawn: a drag that leaves all text keeps the selection where it was, text in a surface cannot be selected, and a selection is let go of whenever the app changes its tree.
+- The keyboard goes through links, fields and what listens for clicks in the order they are drawn; an app cannot choose the order, take a node out of it, or move the focus itself.
+- No extensions, and no JS polyfill for running apps in other browsers.
 - Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
 - An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
 - An app is compiled whole, after all of it has arrived, the first time it is seen; nothing is compiled while it downloads, because Wasmtime compiles only a whole component. A large app first seen runs on the quick compiler's code until it is next started (a reload, or coming back to it): it is not moved to the better code while it runs. Compiled code is kept for 64 apps an origin and never cleared, and there is no interface for the user to see or clear it. A process that an app broke out of (within its sandbox) could leave compiled code that its origin's later processes would run.
 - An app that asks for a file or the environment finds nothing rather than failing to load, because language runtimes (Go's in particular) ask as they start. Sockets and the time of day stop the app.
 - The Go example calls the interface directly; there is no Go SDK yet.
-- Text inputs edit at the end only, as the address bar does.
+- Text inputs are one line, with no undo and no input-method support.
 - Styles have no transitions or animations yet.
 - A tab's history covers pages, apps and documents alike, but an app or document is fetched and started again when you go back or forward to it: it does not come back in the state it was left in.
 - Children are matched by position when the Rust SDK compares descriptions; there are no keys, so inserting at the start of a long list re-sends the rest.

@@ -62,8 +62,8 @@ sequenceDiagram
 
 | Direction | Messages |
 | --- | --- |
-| Shell to engine | `Navigate`, `Resize`, `MouseMove`, `MouseLeft`, `MouseButton`, `Wheel`, `Key`, `Traverse`, `Reload`, `SetZoom`, `SetVisible`, `PermissionResponse`, `Shutdown` |
-| Engine to shell | `Ready`, `Frame`, `UrlChanged`, `TitleChanged`, `LoadStatus`, `HistoryChanged`, `Favicon`, `Request`, `AppDocument`, `OpenTab`, `PermissionRequest`, `Crashed` |
+| Shell to engine | `Navigate`, `Resize`, `MouseMove`, `MouseLeft`, `MouseButton`, `Wheel`, `Key`, `Traverse`, `Reload`, `Stop`, `SetZoom`, `SetVisible`, `PermissionResponse`, `Edit`, `Find`, `StopFind`, `FilesChosen`, `ExitFullscreen`, `Shutdown` |
+| Engine to shell | `Ready`, `Frame`, `UrlChanged`, `TitleChanged`, `LoadStatus`, `LoadFailed`, `HistoryChanged`, `Favicon`, `Request`, `AppDocument`, `OpenTab`, `PermissionRequest`, `Cursor`, `Status`, `ContextMenu`, `Download`, `Found`, `ChooseFiles`, `Fullscreen`, `Crashed` |
 
 Two of the reports exist only because of the app platform:
 
@@ -91,7 +91,21 @@ Chromium paints in software here, and each frame is copied once. Painting on the
 
 The shell owns the window, so it gets every key press and pointer move. When the tab shows a web page it translates them into `MouseMove`, `MouseButton`, `Wheel` and `Key` and sends them on. The engine feeds them to Chromium as if they came from a window of its own.
 
-This is why some things a browser normally gets for free are missing: Chromium's popups (`<select>` lists), cursor changes, context menus and file choosers all expect a native window, and each has to be carried over the protocol by hand. See *Current limits* in the top-level README.
+Chromium has no window of its own here, so what a browser normally gets from one is carried over the protocol by hand, a piece at a time:
+
+| What the page needs | How it gets it |
+| --- | --- |
+| The list of a `<select>` | Chromium paints the list apart from the page. The engine keeps that picture and lays it over each frame of the page, where Chromium says the list is, before the frame goes to the shell. The shell sees only frames. |
+| The pointer's shape | `Cursor`, when the shape changes. The shell sets it on the page area. |
+| Where a link goes | `Status` carries the address of the link under the pointer. The shell shows it in the page's corner, and uses it to open a link pressed with the command key in a tab behind. |
+| The menu of the other mouse button | Chromium's own menu is emptied, so it never shows. `ContextMenu` says what was pressed on (a link, an image, selected text, a field) and the shell draws the menu. What the menu does goes back as `Edit`, or is done by the shell (a new tab, the clipboard). |
+| Saving a file | The engine picks a free name in Downloads (or the folder `--downloads` names) and reports progress as `Download`. The shell lists the files under the page. |
+| Find | `Find` and `StopFind`; `Found` says how many matches there are and which is current. |
+| Choosing files | `ChooseFiles` asks, the shell shows the system's chooser, `FilesChosen` answers. Choosing none is an answer. |
+| Full screen | `Fullscreen` says the page went in or came out; the shell makes the window full screen and takes its bar away. Escape sends `ExitFullscreen`. |
+| A page that fails to load | `LoadFailed` with Chromium's name for why. The shell shows its own page saying so in words, with a button to try again. |
+
+Printing and a page's own alerts are not carried yet. See *Current limits* in the top-level README.
 
 ## What Chromium does not do here
 

@@ -1,0 +1,76 @@
+# Around the page
+
+Everything on screen that is not the page is the shell's: the bar, the tabs, the menus, and the screens that stand in the page's place. This page says what the shell does there and what it keeps.
+
+The shell treats both kinds of page alike wherever it can. A web page is pictures from Chromium and an app is a tree the shell draws itself, but the menu of the other mouse button, where a link goes, find, zoom and the keyboard shortcuts are the same over both. Only how the shell learns what is under the pointer differs.
+
+```mermaid
+flowchart TB
+    subgraph shell [Shell]
+        bar[Bar: address, tabs, star, menu]
+        over[Over the page: menu, link address, find bar, downloads]
+        sheets[In the page's place: History, Bookmarks, Settings, why a page failed]
+    end
+
+    web[Chromium] -- "Cursor, Status, ContextMenu, Download, Found, LoadFailed" --> over
+    app[App or document view] -- "LinkHovered, MenuAsked, LinkOpenedAside" --> over
+    over -- "Edit, Find, FilesChosen" --> web
+    over -- "edit(), find(), page_key()" --> app
+```
+
+## The address
+
+The active tab is the address field. Pressing it selects the address; from there it is an ordinary text field, with a caret, selection by keyboard and by dragging, and the clipboard. The same editing code (`platform_render::text_edit`) is behind the fields of apps, so they behave alike.
+
+What is typed is read in this order:
+
+1. With a scheme (`https://`, `about:`, `data:`) it is taken as written.
+2. If it looks like an address (a host with a dot, `localhost`, a number address) it gets `https://`, or `http://` for this machine.
+3. Anything else is searched for, by whoever Settings names.
+
+As you type, places you have been are suggested underneath: every word typed must be in the address or the title; an address that begins with what was typed comes first, then the more often visited. The arrows choose one and enter goes there.
+
+The reload button stops the page while it loads. The star marks the page as a bookmark.
+
+## Tabs
+
+| What | How |
+| --- | --- |
+| Choose | A press, `cmd-1` to `cmd-8`, `cmd-9` for the last. |
+| Move | Drag a tab onto another's place. |
+| Open behind | Press a link with `cmd` held (in a web page the middle button does it too), or use the link's menu. |
+| Bring back | `cmd-shift-t` opens the tab closed last, up to 25 back. |
+| Another window | `cmd-n`. Windows share history, bookmarks and settings. |
+
+## Screens in the page's place
+
+History (`cmd-y`), Bookmarks (`cmd-alt-b`) and Settings (`cmd-,`) are not pages with addresses. They are the shell's own, drawn where the page would be, and going anywhere puts the page back. Each has a field at its top: it narrows History and Bookmarks, and holds the home page in Settings.
+
+A web page that could not be loaded is shown the same way: Chromium reports its name for the failure (`ERR_NAME_NOT_RESOLVED`), and the shell says what that means in words, with a button to try again.
+
+## What the shell keeps
+
+All of it is plain text under `~/Library/Application Support/browser/` on macOS (`$XDG_DATA_HOME/browser/` elsewhere), beside the stores of app origins. Each file is written whole, to a file beside it that is then renamed over it, so a crash leaves the old one.
+
+| File | Holds | A line is |
+| --- | --- | --- |
+| `history` | Each address visited, once. Web addresses only; at most 5000, the longest unvisited dropped first. | count, time of the last visit, address, title |
+| `settings` | The home page, who searches, the size of each site not shown at its usual size, the bookmarks. | `home`, `search`, `zoom` or `bookmark`, then its parts |
+| `session` | The first window's tabs, to open again. | the place of the tab that was showing, then an address a tab |
+
+Parts of a line are separated by tabs. Anything in these files that does not read as it should is passed over, never trusted: a size outside what zoom allows is dropped, an unknown searcher becomes the first.
+
+A run started on an address does not touch `session`: last time's tabs stay written down for a start without one.
+
+## Start-up flags
+
+For looking at one state of the window without having to click to it, mostly so that it can be captured:
+
+| Flag | Starts with |
+| --- | --- |
+| `--edit-address` | The address being edited. |
+| `--menu` | The menu open. |
+| `--site-info` | What is known about the site showing. |
+| `--sheet=history`, `=bookmarks`, `=settings` | That screen. |
+| `--page-menu` | A page's menu open, and a file listed as saved. |
+| `--devtools`, `--devtools=network`, `--dock=right` | The developer tools, on a pane, at a side. |
