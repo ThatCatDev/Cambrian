@@ -34,12 +34,12 @@ enum Link {
 }
 
 impl Engine {
-    /// Starts the Servo engine process and returns it with the stream of
-    /// events it sends back.
-    pub fn spawn_servo() -> io::Result<(Self, UnboundedReceiver<EngineEvent>)> {
+    /// Starts the engine process, which shows the web with Chromium, and
+    /// returns it with the stream of events it sends back.
+    pub fn spawn() -> io::Result<(Self, UnboundedReceiver<EngineEvent>)> {
         let (ours, theirs) = UnixStream::pair()?;
         let (sender, receiver) = unbounded();
-        let mut command = Command::new(servo_binary());
+        let mut command = Command::new(engine_binary());
         // The engine receives its end of the socket as standard input, which
         // keeps its stdout and stderr free for logs and needs no socket file.
         command.stdin(Stdio::from(OwnedFd::from(theirs)));
@@ -49,7 +49,7 @@ impl Engine {
         #[cfg(target_os = "macos")]
         let surfaces = match surface_share::SurfaceReceiver::new() {
             Ok((surfaces, service)) => {
-                command.args(["--surface-service", &service]);
+                command.arg(format!("--surface-service={service}"));
                 Some(surfaces)
             }
             Err(error) => {
@@ -155,15 +155,17 @@ impl Drop for Engine {
     }
 }
 
-/// Finds the engine binary: an explicit override, then next to the shell's own
-/// executable (an installed layout), then the development build directory.
-fn servo_binary() -> PathBuf {
-    const NAME: &str = "browser-servo";
-    if let Some(path) = std::env::var_os("BROWSER_SERVO_BIN") {
+/// Finds the engine's program: an explicit override, then next to the
+/// shell's own executable (an installed layout), then the development build
+/// directory. Chromium only runs from inside its app bundle, which
+/// `engines/chromium/bundle.sh` assembles.
+fn engine_binary() -> PathBuf {
+    const BUNDLED: &str = "browser-chromium.app/Contents/MacOS/browser-chromium";
+    if let Some(path) = std::env::var_os("BROWSER_ENGINE_BIN") {
         return path.into();
     }
     if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name(NAME);
+        let sibling = exe.with_file_name(BUNDLED);
         if sibling.exists() {
             return sibling;
         }
@@ -174,7 +176,7 @@ fn servo_binary() -> PathBuf {
         "release"
     };
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../engines/servo/target")
+        .join("../../engines/chromium/target")
         .join(profile)
-        .join(NAME)
+        .join(BUNDLED)
 }

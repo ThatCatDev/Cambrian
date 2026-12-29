@@ -12,4 +12,4 @@
 mod macos;
 
 #[cfg(target_os = "macos")]
-pub use macos::{SharedSurface, SurfaceReceiver, SurfaceSender, surface_in_use};
+pub use macos::{OwnedSurface, SharedSurface, SurfaceReceiver, SurfaceSender, surface_in_use};

@@ -1,0 +1,34 @@
+# Separate workspace: Chromium's bindings bring their own large dependency
+# tree and a native build, which the shell's workspace has no use for.
+[workspace]
+
+[package]
+name = "engine-chromium"
+description = "Content process that renders the web with Chromium."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "browser-chromium"
+path = "src/main.rs"
+
+# Chromium runs its renderers, GPU and network code in processes of their
+# own; on macOS each must be an app bundle around this small program.
+[[bin]]
+name = "browser-chromium-helper"
+path = "src/bin/helper.rs"
+
+[dependencies]
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
+engine-ipc = { path = "../../crates/engine-ipc" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+surface-share = { path = "../../crates/surface-share" }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSResponder"] }
+objc2-foundation = "0.3"
+
+[dev-dependencies]
+surface-share = { path = "../../crates/surface-share" }

@@ -1996,7 +1996,7 @@ fn main() {
                     .first()
                     .map_or_else(|| HOME_URL.to_owned(), |address| normalize_address(address));
                 cx.new(|cx| {
-                    let spawn_engine = Box::new(Engine::spawn_servo);
+                    let spawn_engine = Box::new(Engine::spawn);
                     let start_app = start_apps_in_processes();
                     let mut browser =
                         Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);

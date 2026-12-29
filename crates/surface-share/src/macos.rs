@@ -52,6 +52,8 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(object: *const c_void);
+    #[cfg(test)]
+    fn CFRetain(object: *const c_void) -> *const c_void;
 }
 
 unsafe extern "C" {
@@ -329,6 +331,178 @@ impl Drop for SurfaceReceiver {
     }
 }
 
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceCreate(properties: *const c_void) -> IOSurfaceRef;
+    static kIOSurfaceWidth: *const c_void;
+    static kIOSurfaceHeight: *const c_void;
+    static kIOSurfaceBytesPerElement: *const c_void;
+    static kIOSurfacePixelFormat: *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDictionaryCreateMutable(
+        allocator: *const c_void,
+        capacity: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> *mut c_void;
+    fn CFDictionarySetValue(dictionary: *mut c_void, key: *const c_void, value: *const c_void);
+    fn CFNumberCreate(allocator: *const c_void, kind: isize, value: *const c_void)
+    -> *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+}
+
+/// `kCFNumberSInt32Type`.
+const NUMBER_I32: isize = 3;
+/// Four bytes a pixel: blue, green, red, alpha (`'BGRA'`).
+const FORMAT_BGRA: i32 = i32::from_be_bytes(*b"BGRA");
+
+/// A surface an engine makes for itself, to fill with a painted frame and
+/// send to the shell. Releases its reference on drop.
+pub struct OwnedSurface {
+    surface: IOSurfaceRef,
+    width: usize,
+    height: usize,
+}
+
+impl OwnedSurface {
+    /// Makes a surface of `width` by `height` pixels.
+    pub fn new(width: usize, height: usize) -> io::Result<Self> {
+        let (Ok(wide), Ok(high)) = (i32::try_from(width), i32::try_from(height)) else {
+            return Err(io::Error::other("the surface is too large"));
+        };
+        if wide == 0 || high == 0 {
+            return Err(io::Error::other("the surface has no size"));
+        }
+        // SAFETY: Core Foundation calls with live objects and the system's
+        // own callback tables and keys. Each number is released once the
+        // dictionary holds it, and the dictionary once the surface is made.
+        let surface = unsafe {
+            let properties = CFDictionaryCreateMutable(
+                std::ptr::null(),
+                0,
+                &raw const kCFTypeDictionaryKeyCallBacks,
+                &raw const kCFTypeDictionaryValueCallBacks,
+            );
+            let entries = [
+                (kIOSurfaceWidth, wide),
+                (kIOSurfaceHeight, high),
+                (kIOSurfaceBytesPerElement, 4),
+                (kIOSurfacePixelFormat, FORMAT_BGRA),
+            ];
+            for (key, value) in entries {
+                let number =
+                    CFNumberCreate(std::ptr::null(), NUMBER_I32, (&raw const value).cast());
+                CFDictionarySetValue(properties, key, number);
+                CFRelease(number);
+            }
+            let surface = IOSurfaceCreate(properties);
+            CFRelease(properties);
+            surface
+        };
+        if surface.is_null() {
+            return Err(io::Error::other("the system would not make a surface"));
+        }
+        Ok(Self {
+            surface,
+            width,
+            height,
+        })
+    }
+
+    /// The underlying `IOSurfaceRef`, valid while this value lives.
+    pub fn as_ptr(&self) -> *mut c_void {
+        self.surface
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Whether the shell, or anything else, still has the surface on screen.
+    pub fn in_use(&self) -> bool {
+        // SAFETY: The surface is live.
+        unsafe { surface_in_use(self.surface) }
+    }
+
+    /// Fills the surface from `pixels`: rows of `stride` bytes, of which the
+    /// first `width * 4` are a row's pixels, top row first. The surface keeps
+    /// them bottom row first, as the shell expects of a surface. Returns
+    /// whether `pixels` held a whole frame and it was copied.
+    pub fn fill_from_top_down(&mut self, pixels: &[u8], stride: usize) -> bool {
+        let row_bytes = self.width * 4;
+        if stride < row_bytes || pixels.len() < stride * (self.height - 1) + row_bytes {
+            return false;
+        }
+        // SAFETY: The surface is live. Between a successful lock and the
+        // unlock its base address points at `height` rows of
+        // `bytes_per_row >= width * 4` writable bytes, and every source row
+        // was checked above to lie inside `pixels`.
+        unsafe {
+            if IOSurfaceLock(self.surface, 0, std::ptr::null_mut()) != KERN_SUCCESS {
+                return false;
+            }
+            let base = IOSurfaceGetBaseAddress(self.surface).cast::<u8>();
+            let surface_stride = IOSurfaceGetBytesPerRow(self.surface);
+            let ok = !base.is_null() && surface_stride >= row_bytes;
+            if ok {
+                for row in 0..self.height {
+                    let source = pixels.as_ptr().add(row * stride);
+                    let target = base.add((self.height - 1 - row) * surface_stride);
+                    std::ptr::copy_nonoverlapping(source, target, row_bytes);
+                }
+            }
+            IOSurfaceUnlock(self.surface, 0, std::ptr::null_mut());
+            ok
+        }
+    }
+
+    /// Fills the surface from another one of the same size whose rows run
+    /// top row first, such as one a GPU process painted. Returns whether it
+    /// was copied.
+    ///
+    /// # Safety
+    ///
+    /// `source` must be a live `IOSurfaceRef` of four-byte pixels.
+    pub unsafe fn fill_from_surface(&mut self, source: *mut c_void) -> bool {
+        const READ_ONLY: u32 = 1;
+        // SAFETY: The caller guarantees `source` is live. While it is
+        // locked, its base address points at `height` rows of its own
+        // `bytes_per_row`, which `fill_from_top_down` checks against.
+        unsafe {
+            if IOSurfaceGetWidth(source) != self.width || IOSurfaceGetHeight(source) != self.height
+            {
+                return false;
+            }
+            if IOSurfaceLock(source, READ_ONLY, std::ptr::null_mut()) != KERN_SUCCESS {
+                return false;
+            }
+            let base = IOSurfaceGetBaseAddress(source).cast::<u8>();
+            let stride = IOSurfaceGetBytesPerRow(source);
+            let ok = !base.is_null() && {
+                let pixels = std::slice::from_raw_parts(base, stride * self.height);
+                self.fill_from_top_down(pixels, stride)
+            };
+            IOSurfaceUnlock(source, READ_ONLY, std::ptr::null_mut());
+            ok
+        }
+    }
+}
+
+impl Drop for OwnedSurface {
+    fn drop(&mut self) {
+        // SAFETY: `self.surface` holds the reference `IOSurfaceCreate` returned.
+        unsafe { CFRelease(self.surface) };
+    }
+}
+
 /// The engine's end: sends surfaces to the shell.
 pub struct SurfaceSender {
     port: mach_port_t,
@@ -412,78 +586,56 @@ impl Drop for SurfaceSender {
 mod tests {
     use super::*;
 
-    type CFTypeRef = *const c_void;
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        static kCFTypeDictionaryKeyCallBacks: c_void;
-        static kCFTypeDictionaryValueCallBacks: c_void;
-        fn CFDictionaryCreateMutable(
-            allocator: CFTypeRef,
-            capacity: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> *mut c_void;
-        fn CFDictionarySetValue(dictionary: *mut c_void, key: CFTypeRef, value: CFTypeRef);
-        fn CFNumberCreate(
-            allocator: CFTypeRef,
-            number_type: isize,
-            value: *const c_void,
-        ) -> CFTypeRef;
-    }
-
-    #[link(name = "IOSurface", kind = "framework")]
-    unsafe extern "C" {
-        static kIOSurfaceWidth: CFTypeRef;
-        static kIOSurfaceHeight: CFTypeRef;
-        static kIOSurfaceBytesPerElement: CFTypeRef;
-        static kIOSurfacePixelFormat: CFTypeRef;
-        fn IOSurfaceCreate(properties: *const c_void) -> IOSurfaceRef;
-    }
-
     /// Creates a 32-bit BGRA surface whose first pixel is `first_pixel`.
     fn create_surface(width: i32, height: i32, first_pixel: [u8; 4]) -> SharedSurface {
-        const CF_NUMBER_SINT32: isize = 3;
-        const BGRA: i32 = 0x4247_5241;
-        // SAFETY: Standard CoreFoundation and IOSurface calls with valid
-        // arguments; the dictionary and numbers are released after the surface
-        // has copied what it needs.
+        let surface = OwnedSurface::new(width as usize, height as usize).unwrap();
+        // SAFETY: The surface is live and, while locked, its base address
+        // points at its first pixel. The reference taken for the returned
+        // value is released when that value is dropped.
         unsafe {
-            let properties = CFDictionaryCreateMutable(
-                std::ptr::null(),
-                0,
-                &raw const kCFTypeDictionaryKeyCallBacks,
-                &raw const kCFTypeDictionaryValueCallBacks,
-            );
-            let entries = [
-                (kIOSurfaceWidth, width),
-                (kIOSurfaceHeight, height),
-                (kIOSurfaceBytesPerElement, 4),
-                (kIOSurfacePixelFormat, BGRA),
-            ];
-            for (key, value) in entries {
-                let number = CFNumberCreate(
-                    std::ptr::null(),
-                    CF_NUMBER_SINT32,
-                    (&raw const value).cast(),
-                );
-                CFDictionarySetValue(properties, key, number);
-                CFRelease(number);
-            }
-            let surface = IOSurfaceCreate(properties);
-            CFRelease(properties);
-            assert!(!surface.is_null());
-
             assert_eq!(
-                IOSurfaceLock(surface, 0, std::ptr::null_mut()),
+                IOSurfaceLock(surface.as_ptr(), 0, std::ptr::null_mut()),
                 KERN_SUCCESS
             );
-            IOSurfaceGetBaseAddress(surface)
+            IOSurfaceGetBaseAddress(surface.as_ptr())
                 .cast::<[u8; 4]>()
                 .write_unaligned(first_pixel);
-            IOSurfaceUnlock(surface, 0, std::ptr::null_mut());
-            SharedSurface(surface)
+            IOSurfaceUnlock(surface.as_ptr(), 0, std::ptr::null_mut());
+            CFRetain(surface.as_ptr());
+            SharedSurface(surface.as_ptr())
         }
+    }
+
+    #[test]
+    fn a_frame_fills_a_surface_bottom_row_first() {
+        // Two rows of two pixels with two bytes of padding after each row.
+        let frame = [
+            1, 1, 1, 255, 2, 2, 2, 255, 0, 0, //
+            3, 3, 3, 255, 4, 4, 4, 255, 0, 0,
+        ];
+        let mut surface = OwnedSurface::new(2, 2).unwrap();
+        assert!(surface.fill_from_top_down(&frame, 10));
+        // Too short to be a frame of this size: left alone.
+        assert!(!surface.fill_from_top_down(&frame[..12], 10));
+
+        let mut copy = OwnedSurface::new(2, 2).unwrap();
+        // SAFETY: `surface` is live. Its rows now run bottom first, so
+        // copying it as if they ran top first turns it over again.
+        assert!(unsafe { copy.fill_from_surface(surface.as_ptr()) });
+
+        let read = |surface: &OwnedSurface, x, y| {
+            // SAFETY: The surface is live; the extra reference is released
+            // when the reader is dropped.
+            let reader = unsafe {
+                CFRetain(surface.as_ptr());
+                SharedSurface(surface.as_ptr())
+            };
+            reader.read_pixel(x, y).unwrap()
+        };
+        assert_eq!(read(&surface, 0, 0), [3, 3, 3, 255]);
+        assert_eq!(read(&surface, 1, 1), [2, 2, 2, 255]);
+        assert_eq!(read(&copy, 0, 0), [1, 1, 1, 255]);
+        assert_eq!(read(&copy, 1, 1), [4, 4, 4, 255]);
     }
 
     #[test]
