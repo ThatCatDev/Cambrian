@@ -89,6 +89,17 @@ impl AppProcess {
         }
     }
 
+    /// Waits for the process to hand over what it compiled, which it does
+    /// on its own time, until `count` apps' worth has come.
+    fn await_compiled(&mut self, count: usize) {
+        while self.compiled.len() < count {
+            match read_message::<FromApp>(&mut self.socket).expect("compiled code") {
+                (FromApp::Compiled { key }, code) => self.compiled.push((key, code)),
+                (other, _) => panic!("expected compiled code, got {other:?}"),
+            }
+        }
+    }
+
     /// The next update, noting on the way anything apps asked to store.
     fn next_update(&mut self) -> (InstanceId, AppUpdate) {
         loop {
@@ -612,7 +623,8 @@ fn an_app_wanted_on_first_use_is_not_started_until_something_is_done() {
         },
         &counter(),
     );
-    // Nothing happens: the page is only being read.
+    // The app is made ready, and that is all: the page is only being read.
+    process.await_compiled(1);
     process
         .socket
         .set_read_timeout(Some(Duration::from_millis(1500)))
@@ -1170,6 +1182,8 @@ fn compiled_code_is_handed_over_to_be_kept_and_used_when_given_back() {
     first.send(ToApp::Storage, &[]);
     first.start(1, &counter, "http://site.example/counter.wasm");
     first.commit(1);
+    // The app started on quickly made code; the code worth keeping follows.
+    first.await_compiled(1);
     let [(named, code)] = &first.compiled[..] else {
         panic!("expected one app to have been compiled");
     };
@@ -1186,6 +1200,7 @@ fn compiled_code_is_handed_over_to_be_kept_and_used_when_given_back() {
     assert_eq!(second.compiled, []);
     second.start(2, &counter, "http://site.example/counter.wasm");
     second.commit(2);
+    second.await_compiled(1);
     assert_eq!(second.compiled.len(), 1);
 
     // Something that is not compiled code is passed over, not run.
@@ -1194,7 +1209,10 @@ fn compiled_code_is_handed_over_to_be_kept_and_used_when_given_back() {
     third.send(ToApp::Code { key }, b"not compiled code");
     third.start(1, &counter, "http://site.example/counter.wasm");
     assert!(texts_of(third.commit(1)).contains(&"A counter in Rust".to_owned()));
+    third.await_compiled(1);
     assert_eq!(third.compiled.len(), 1);
+    // What was handed over each time is code, not the word that none is coming.
+    assert!(!third.compiled[0].1.is_empty());
 }
 
 /// The text a batch of changes sets.

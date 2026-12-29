@@ -50,6 +50,8 @@ regalloc2 = { opt-level = 3 }
 wasmtime = { opt-level = 3 }
 wasmtime-environ = { opt-level = 3 }
 wasmtime-internal-cranelift = { opt-level = 3 }
+wasmtime-internal-winch = { opt-level = 3 }
+winch-codegen = { opt-level = 3 }
 wasmparser = { opt-level = 3 }
 gimli = { opt-level = 3 }
 object = { opt-level = 3 }

@@ -297,19 +297,28 @@ struct RunningApp {
     app: bindings::App,
 }
 
-fn engine() -> &'static Engine {
-    static ENGINE: OnceLock<Engine> = OnceLock::new();
-    ENGINE.get_or_init(|| {
-        let mut config = Config::new();
-        config.consume_fuel(true);
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config).expect("the engine configuration is fixed and valid");
-        // The clock that call deadlines are counted in.
-        let clock = engine.clone();
+fn compilers() -> &'static crate::code::Compilers {
+    static COMPILERS: OnceLock<crate::code::Compilers> = OnceLock::new();
+    COMPILERS.get_or_init(|| {
+        let engine = |strategy| {
+            let mut config = Config::new();
+            config.consume_fuel(true);
+            config.epoch_interruption(true);
+            config.strategy(strategy);
+            Engine::new(&config)
+        };
+        let best = engine(wasmtime::Strategy::Cranelift)
+            .expect("the engine configuration is fixed and valid");
+        // Where the quick compiler does not work, the other does both jobs.
+        let fast = engine(wasmtime::Strategy::Winch).unwrap_or_else(|_| best.clone());
+        // The clock that call deadlines are counted in, on both.
+        let clocks = [fast.clone(), best.clone()];
         let tick = move || {
             loop {
                 std::thread::sleep(TICK);
-                clock.increment_epoch();
+                for clock in &clocks {
+                    clock.increment_epoch();
+                }
             }
         };
         // Without the clock, calls are still bounded by fuel.
@@ -318,7 +327,7 @@ fn engine() -> &'static Engine {
                 .name("app-clock".into())
                 .spawn(tick),
         );
-        engine
+        crate::code::Compilers { fast, best }
     })
 }
 
@@ -343,12 +352,18 @@ impl RunningApp {
             answers,
             replayed: VecDeque::new(),
         };
-        let mut store = Store::new(engine(), state);
+        // Which compiler made the app decides which engine it runs on.
+        let compiled = crate::code::component(compilers(), bytes);
+        let engine = match &compiled {
+            Ok((engine, _)) => engine,
+            Err(_) => &compilers().best,
+        };
+        let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.limits);
 
         let prepared = (|| -> wasmtime::Result<_> {
-            let component = crate::code::component(engine(), bytes)?;
-            let mut linker = Linker::<State>::new(engine());
+            let (_, component) = compiled?;
+            let mut linker = Linker::<State>::new(engine);
             bindings::App::add_to_linker::<_, HasSelf<State>>(&mut linker, |state| state)?;
             add_random(&mut linker, &component)?;
             add_elapsed_time(&mut linker, &component)?;
@@ -474,7 +489,9 @@ fn add_output_room(linker: &mut Linker<State>, component: &Component) -> wasmtim
 /// The full name of the component's import that starts with `prefix`, if it has one.
 fn import_named(component: &Component, prefix: &str) -> Option<String> {
     let component_type = component.component_type();
-    let mut names = component_type.imports(engine()).map(|(name, _)| name);
+    let mut names = component_type
+        .imports(component.engine())
+        .map(|(name, _)| name);
     names
         .find(|name| name.starts_with(prefix))
         .map(str::to_owned)
@@ -514,7 +531,7 @@ fn refuse_everything_else(
             wasmtime::bail!("it used `{name}`, which apps are not given")
         }
     };
-    for (name, item) in component.component_type().imports(engine()) {
+    for (name, item) in component.component_type().imports(component.engine()) {
         let provided = name.starts_with("browser:ui/")
             || name.starts_with("wasi:random/random@")
             || name.starts_with("wasi:random/insecure-seed@");
@@ -527,7 +544,7 @@ fn refuse_everything_else(
             }
             ComponentItem::ComponentInstance(instance) => {
                 let mut linker = linker.instance(name)?;
-                for (function, item) in instance.exports(engine()) {
+                for (function, item) in instance.exports(component.engine()) {
                     // The elapsed-time functions are already there.
                     let provided = name.starts_with("wasi:clocks/monotonic-clock@")
                         && matches!(function, "now" | "resolution");

@@ -134,17 +134,20 @@ sequenceDiagram
     S->>P: Start (bytes, url)
     alt kept code matches
         Note over P: load it (about 5 ms)
-    else
-        Note over P: compile with Cranelift (about 140 ms)
-        P-->>S: Compiled (machine code, to keep)
+    else first visit
+        Note over P: compile quickly with Winch (about 20-30 ms)
+        Note over P: in the background: compile well with Cranelift
     end
     P->>W: init(url)
     W->>P: create-node ..., commit
     P-->>S: Update (Commit)
     Note over S: first frame
+    P-->>S: Compiled (Cranelift's machine code, to keep), when it is ready
 ```
 
-**Compiled code is kept.** WebAssembly is bytecode and has to be compiled to machine code before it runs, which is most of what starting takes. The app process cannot write files, so it hands what it compiled to the shell, which keeps it under the origin's name in `app-storage/compiled/` keyed by a hash of the app's bytes. Next time the same bytes are started, the shell hands it back and compiling is skipped. Machine code cannot be checked the way WebAssembly can, so it is only ever handed to a process of the origin whose process made it.
+**Two compilers.** WebAssembly is bytecode and has to be compiled to machine code before it runs, which is most of what starting takes. Winch compiles in a fraction of the time and makes slower code; Cranelift takes several times longer and makes fast code. An app seen for the first time starts on Winch's code so that it is on screen soon, while Cranelift compiles the same app on another thread. The app keeps running on Winch's code for that visit.
+
+**Compiled code is kept.** Only Cranelift's code is kept, so every later visit both starts fast and runs fast. The app process cannot write files, so it hands that code to the shell, which keeps it under the origin's name in `app-storage/compiled/` keyed by a hash of the app's bytes. Next time the same bytes are started, the shell hands it back and compiling is skipped. Machine code cannot be checked the way WebAssembly can, so it is only ever handed to a process of the origin whose process made it.
 
 **Waiting for data.** An app that fetches what it shows can call `cx.wait_to_render()` in `start`. Its first commit is then held until it says it changed, so the browser keeps showing the previous page instead of an empty one.
 

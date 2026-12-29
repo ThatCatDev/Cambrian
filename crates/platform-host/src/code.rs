@@ -4,6 +4,10 @@
 //! runs, which takes far longer than anything else about starting it. The
 //! compiled code can be kept and used again for the same app.
 //!
+//! There are two compilers. An app with no kept code is compiled by the
+//! quick one, so that it starts soon, and by the thorough one meanwhile, on
+//! another thread; only the thorough one's code is kept.
+//!
 //! The app process cannot keep anything: it has no files. It gives what it
 //! compiles to the browser ([`on_compiled`]), and the browser hands it back
 //! before the same app is next started ([`offer`]).
@@ -53,9 +57,25 @@ pub fn on_compiled(keep: impl Fn(Key, Vec<u8>) + Send + Sync + 'static) {
     let _ = COMPILED.set(Box::new(keep));
 }
 
-/// The app's component: from compiled code offered for it, or compiled now
-/// and passed on to be kept.
-pub(crate) fn component(engine: &Engine, app: &[u8]) -> wasmtime::Result<Component> {
+/// The two compilers an app can be made ready with.
+pub(crate) struct Compilers {
+    /// Compiles in a fraction of the time, to code that runs slower. An
+    /// app seen for the first time starts on this.
+    pub fast: Engine,
+    /// Takes its time over code that runs fast. Its code is what is kept.
+    pub best: Engine,
+}
+
+/// The app's component, and the engine it runs on.
+///
+/// With compiled code offered for it, that is used. Otherwise the app is
+/// compiled the quick way so that it can start, and the better code is
+/// made on another thread and passed on to be kept: the app runs on the
+/// quick code this once, and on the better code every time after.
+pub(crate) fn component(
+    compilers: &'static Compilers,
+    app: &[u8],
+) -> wasmtime::Result<(&'static Engine, Component)> {
     let key = key(app);
     let offered = {
         let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -67,16 +87,51 @@ pub(crate) fn component(engine: &Engine, app: &[u8]) -> wasmtime::Result<Compone
         // process is: the browser hands a process only what a process of
         // the same origin compiled (see the module's notes). Code from
         // another build of the compiler is refused, not run.
-        if let Ok(component) = unsafe { Component::deserialize(engine, &code) } {
-            return Ok(component);
+        if let Ok(component) = unsafe { Component::deserialize(&compilers.best, &code) } {
+            return Ok((&compilers.best, component));
         }
     }
-    let component = Component::from_binary(engine, app)?;
-    if let Some(keep) = COMPILED.get()
-        && let Ok(code) = component.serialize()
-        && code.len() <= MAX_SIZE
-    {
-        keep(key, code);
+    let Ok(quick) = Component::from_binary(&compilers.fast, app) else {
+        // What the quick compiler cannot take, the other may; and if the
+        // app is not an app at all, its error is the one worth showing.
+        let component = Component::from_binary(&compilers.best, app)?;
+        keep(key, &component);
+        return Ok((&compilers.best, component));
+    };
+    if COMPILED.get().is_some() {
+        let app = app.to_vec();
+        let better = move || {
+            match Component::from_binary(&compilers.best, &app) {
+                Ok(component) => keep(key, &component),
+                // Nothing to keep, said so that nobody waits for it.
+                Err(_) => nothing_to_keep(key),
+            }
+        };
+        // Without the thread nothing is kept, and the next visit compiles again.
+        drop(
+            std::thread::Builder::new()
+                .name("app-compile".into())
+                .spawn(better),
+        );
     }
-    Ok(component)
+    Ok((&compilers.fast, quick))
+}
+
+/// Passes the better compiler's code for an app on to be kept.
+fn keep(key: Key, component: &Component) {
+    match component.serialize() {
+        Ok(code) if code.len() <= MAX_SIZE => {
+            if let Some(keep) = COMPILED.get() {
+                keep(key, code);
+            }
+        }
+        _ => nothing_to_keep(key),
+    }
+}
+
+/// Says that no code is coming for an app: no code at all stands for that.
+fn nothing_to_keep(key: Key) {
+    if let Some(keep) = COMPILED.get() {
+        keep(key, Vec::new());
+    }
 }

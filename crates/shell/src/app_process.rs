@@ -54,7 +54,7 @@ pub struct RunningApp {
 }
 
 struct Process {
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
     link: Arc<Link>,
 }
 
@@ -70,6 +70,9 @@ struct Link {
     /// Cleared when the process is found to have gone.
     alive: AtomicBool,
     requests_in_flight: AtomicUsize,
+    /// Apps the process was given with no compiled code, and has not yet
+    /// handed its own back for.
+    code_awaited: Mutex<Vec<code::Key>>,
 }
 
 /// One app or document, as the browser's end of the link knows it.
@@ -215,7 +218,7 @@ impl Process {
             .stdin(Stdio::from(OwnedFd::from(theirs)))
             .spawn()?;
         let process = Self {
-            child: Mutex::new(child),
+            child: Arc::new(Mutex::new(child)),
             link: Arc::new(Link {
                 origin,
                 code,
@@ -223,6 +226,7 @@ impl Process {
                 apps: Mutex::default(),
                 alive: AtomicBool::new(true),
                 requests_in_flight: AtomicUsize::new(0),
+                code_awaited: Mutex::new(Vec::new()),
             }),
         };
         // The process cannot read files, so it is handed its origin's store.
@@ -252,10 +256,20 @@ impl Link {
     /// be compiled again.
     fn offer_code(&self, app: &[u8]) {
         let key = code::key(app);
-        if let Some(file) = self.code_file(key)
-            && let Ok(kept) = std::fs::read(file)
-        {
-            let _ = self.send(&ToApp::Code { key }, &kept);
+        let Some(file) = self.code_file(key) else {
+            return;
+        };
+        match std::fs::read(file) {
+            Ok(kept) => {
+                let _ = self.send(&ToApp::Code { key }, &kept);
+            }
+            // The process will compile it, and say when it has.
+            Err(_) => {
+                let mut awaited = lock(&self.code_awaited);
+                if !awaited.contains(&key) {
+                    awaited.push(key);
+                }
+            }
         }
     }
 
@@ -263,6 +277,7 @@ impl Link {
     /// process of this origin, which is all that makes it safe to run: the
     /// browser cannot check machine code.
     fn keep_code(&self, key: code::Key, compiled: &[u8]) {
+        lock(&self.code_awaited).retain(|awaited| *awaited != key);
         let (Some(directory), Some(file)) = (&self.code, self.code_file(key)) else {
             return;
         };
@@ -451,13 +466,38 @@ impl Link {
     }
 }
 
+/// How long a process whose apps have all closed is left to finish compiling
+/// what it was given, so that a short visit still leaves compiled code.
+const TIME_TO_FINISH_COMPILING: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Drop for Process {
     fn drop(&mut self) {
-        // Closing the socket ends the process; kill covers one that is stuck.
-        let _ = lock(&self.link.socket).shutdown(std::net::Shutdown::Both);
-        let mut child = lock(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        let (link, child) = (self.link.clone(), self.child.clone());
+        let end = move || {
+            // Closing the socket ends the process; kill covers one that is stuck.
+            let _ = lock(&link.socket).shutdown(std::net::Shutdown::Both);
+            let mut child = lock(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+        };
+        let compiling = |link: &Link| {
+            link.alive.load(Ordering::Relaxed) && !lock(&link.code_awaited).is_empty()
+        };
+        if !compiling(&self.link) {
+            return end();
+        }
+        // It has no apps left to run: all it can still do is hand over code.
+        let link = self.link.clone();
+        let later = move || {
+            let deadline = std::time::Instant::now() + TIME_TO_FINISH_COMPILING;
+            while compiling(&link) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            end();
+        };
+        let _ = std::thread::Builder::new()
+            .name("app-process-end".into())
+            .spawn(later);
     }
 }
 
