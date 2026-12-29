@@ -29,7 +29,7 @@ use crate::fetch::Content;
 use crate::tab::{Tab, TabId, TabRequest};
 use platform_host::ipc::Program;
 use platform_render::network::NetworkLog;
-use platform_render::{AppView, DevTools, FindStatus, LinkFollowed};
+use platform_render::{AppView, DevTools, FindStatus, LinkFollowed, PageColourChanged};
 
 const HOME_URL: &str = "https://servo.org/";
 const NEW_TAB_URL: &str = "about:blank";
@@ -147,6 +147,8 @@ struct Browser {
     find_focus: FocusHandle,
     /// Whether the developer tools are showing.
     devtools_open: bool,
+    /// Whether the row of things the menu button offers is showing.
+    menu_open: bool,
     /// The tools for the app the active tab shows, while they are open.
     devtools: Option<gpui::Entity<DevTools>>,
 }
@@ -174,6 +176,7 @@ impl Browser {
             find: None,
             find_focus: cx.focus_handle(),
             devtools_open: false,
+            menu_open: false,
             devtools: None,
         };
         browser.open_tab(start_url, window, cx);
@@ -483,6 +486,9 @@ impl Browser {
                         (this.start_app)(source, url.clone(), program, network.clone(), cx)
                     });
                     cx.subscribe_in(&view, window, Self::follow_link).detach();
+                    // The bar takes its colour from the page.
+                    cx.subscribe(&view, |_, _, _: &PageColourChanged, cx| cx.notify())
+                        .detach();
                     let zoom = this.tabs[index].zoom;
                     view.update(cx, |view, cx| view.set_zoom(zoom, cx));
                     this.tabs[index].show_app(url, view, engine_is_there);
@@ -737,134 +743,109 @@ impl Browser {
         cx.notify();
     }
 
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let active = index == self.active;
-            div()
-                .id(("tab", tab.id as usize))
-                .group("tab")
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .max_w(px(220.0))
-                .h_7()
-                .px_2()
-                .gap_2()
-                .items_center()
-                .rounded_md()
-                .text_sm()
-                .text_color(rgb(if active { 0xf0f0f0 } else { 0xa0a0a0 }))
-                .when(active, |tab| tab.bg(rgb(0x3a3a3a)))
-                .when(!active, |tab| tab.hover(|style| style.bg(rgb(0x2c2c2c))))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.activate_tab(index, window, cx);
-                }))
-                .child(match (tab.favicon(), tab.is_loading()) {
-                    (_, true) => div()
-                        .flex_none()
-                        .size_2()
-                        .mx_1()
-                        .rounded_full()
-                        .bg(rgb(0x4a90d9))
-                        .into_any_element(),
-                    (Some(icon), false) => {
-                        img(icon.clone()).flex_none().size_4().into_any_element()
-                    }
-                    (None, false) => div().flex_none().size_4().into_any_element(),
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(tab.label().to_owned()),
-                )
-                .child(
-                    div()
-                        .id(("close-tab", tab.id as usize))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size_5()
-                        .rounded_sm()
-                        .text_color(rgb(0xa0a0a0))
-                        .hover(|style| style.bg(rgb(0x555555)).text_color(rgb(0xffffff)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            // Closing must not also activate the tab underneath.
-                            cx.stop_propagation();
-                            this.close_tab(index, window, cx);
-                        }))
-                        .child("×"),
-                )
-        });
-
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .h_9()
-            // Leaves room for the window's close, minimise and zoom buttons.
-            .pl(px(78.0))
-            .pr_2()
-            .bg(rgb(0x1e1e1e))
-            .children(tabs)
-            .child(
-                div()
-                    .id("new-tab")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size_7()
-                    .rounded_md()
-                    .text_color(rgb(0xdddddd))
-                    .hover(|style| style.bg(rgb(0x3a3a3a)))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
-                    .child("+"),
-            )
-    }
-
     fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_tab(NEW_TAB_URL.into(), window, cx);
         self.focus_address_bar(window, cx);
     }
 
-    fn toolbar_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        enabled: bool,
-        direction: Travel,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size_7()
-            .rounded_md()
-            .text_color(rgb(if enabled { 0xdddddd } else { 0x666666 }))
-            .when(enabled, |button| {
-                button
-                    .hover(|style| style.bg(rgb(0x3a3a3a)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.travel(direction, window, cx);
-                    }))
-            })
-            .child(label)
+    /// The colours of the bar: a shade of the colour at the top of the page
+    /// the active tab shows, so that the bar reads as part of the page.
+    fn palette(&self, cx: &Context<Self>) -> Palette {
+        let tab = self.active_tab();
+        // A page of the engine's does not say what colour it is.
+        let page = tab.app().map(|app| app.read(cx).page_colour());
+        Palette::of(page)
     }
 
-    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The one row above the page: the window's buttons, back, forward and
+    /// home, the tabs, and the menu. The active tab is the address.
+    fn render_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.palette(cx);
+        let tabs = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                if index == self.active {
+                    return self.render_address(look, window, cx).into_any_element();
+                }
+                div()
+                    .id(("tab", tab.id as usize))
+                    .group("tab")
+                    .flex()
+                    .flex_none()
+                    .max_w(px(150.0))
+                    .h_7()
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(rgb(look.dim))
+                    .hover(|style| style.bg(rgb(look.pill)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_tab(index, window, cx);
+                    }))
+                    .child(match (tab.favicon(), tab.is_loading()) {
+                        (_, true) => div()
+                            .flex_none()
+                            .size_2()
+                            .mx_1()
+                            .rounded_full()
+                            .bg(rgb(look.accent))
+                            .into_any_element(),
+                        (Some(icon), false) => {
+                            img(icon.clone()).flex_none().size_4().into_any_element()
+                        }
+                        (None, false) => div()
+                            .flex_none()
+                            .size(px(14.0))
+                            .rounded_sm()
+                            .bg(rgb(look.edge))
+                            .into_any_element(),
+                    })
+                    .child(div().min_w_0().truncate().child(tab.label().to_owned()))
+                    .child(
+                        div()
+                            .id(("close-tab", tab.id as usize))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size_4()
+                            .rounded_sm()
+                            .text_color(rgb(look.dim))
+                            .hover(|style| style.bg(rgb(look.edge)).text_color(rgb(look.text)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // Closing must not also activate the tab underneath.
+                                cx.stop_propagation();
+                                this.close_tab(index, window, cx);
+                            }))
+                            .child("×"),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         let tab = self.active_tab();
-        let editing = self.editing_address(window);
-        let (address, all_selected) = match &self.address_draft {
-            Some(draft) if editing => (draft.text.clone(), draft.all_selected),
-            _ if tab.display_url() == NEW_TAB_URL => (String::new(), false),
-            _ => (tab.display_url().to_owned(), false),
+        let button = |id: &'static str, label: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size_7()
+                .rounded_md()
+                .text_color(rgb(if enabled { look.text } else { look.off }))
+                .when(enabled, |button| {
+                    button.hover(|style| style.bg(rgb(look.pill)))
+                })
+                .child(label)
+        };
+        let travel = |direction: Travel| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                this.travel(direction, window, cx);
+            })
         };
 
         div()
@@ -873,59 +854,224 @@ impl Browser {
             .items_center()
             .gap_1()
             .h_10()
-            .px_2()
-            .bg(rgb(0x262626))
+            // Leaves room for the window's close, minimise and zoom buttons.
+            .pl(px(78.0))
+            .pr_2()
+            .bg(rgb(look.bar))
             .border_b_1()
-            .border_color(rgb(0x3a3a3a))
-            .child(self.toolbar_button("back", "‹", tab.can_go_back(), Travel::Back, cx))
-            .child(self.toolbar_button("forward", "›", tab.can_go_forward(), Travel::Forward, cx))
-            .child(self.toolbar_button("reload", "↻", true, Travel::Reload, cx))
+            .border_color(rgb(look.line))
             .child(
-                div()
-                    .id("address")
-                    .track_focus(&self.address_focus)
-                    .on_key_down(cx.listener(Self::on_address_key))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if !this.editing_address(window) {
-                            this.focus_address_bar(window, cx);
-                        }
-                    }))
-                    .flex_1()
-                    .min_w_0()
-                    .h_7()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .bg(rgb(0x1a1a1a))
-                    .border_1()
-                    .border_color(rgb(if editing { 0x4a90d9 } else { 0x3a3a3a }))
-                    .text_sm()
-                    .text_color(rgb(0xe6e6e6))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .when(all_selected && !address.is_empty(), |text| {
-                                text.bg(rgb(0x264f78))
-                            })
-                            .child(address),
-                    )
-                    // A caret at the end of the text, where typing goes.
-                    .when(editing && !all_selected, |bar| {
-                        bar.child(div().w(px(1.0)).h_4().bg(rgb(0xe6e6e6)))
-                    }),
+                button("back", "‹", tab.can_go_back()).when(tab.can_go_back(), |button| {
+                    button.on_click(travel(Travel::Back))
+                }),
             )
+            .child(
+                button("forward", "›", tab.can_go_forward()).when(tab.can_go_forward(), |button| {
+                    button.on_click(travel(Travel::Forward))
+                }),
+            )
+            .child(
+                button("home", "⌂", true).on_click(cx.listener(|this, _, window, cx| {
+                    this.navigate(this.active, HOME_URL.into(), false, window, cx);
+                })),
+            )
+            .child(div().flex_none().w_1())
+            .children(tabs)
+            .child(
+                button("new-tab", "+", true)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                button("menu", "≡", true)
+                    .when(self.menu_open, |button| button.bg(rgb(look.pill)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_open = !this.menu_open;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// The active tab, which is also where its address is shown and typed:
+    /// whether the page is to be trusted, the site, and the rest of the
+    /// address more quietly.
+    fn render_address(
+        &self,
+        look: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tab = self.active_tab();
+        let editing = self.editing_address(window);
+        let (address, all_selected) = match &self.address_draft {
+            Some(draft) if editing => (draft.text.clone(), draft.all_selected),
+            _ if tab.display_url() == NEW_TAB_URL => (String::new(), false),
+            _ => (tab.display_url().to_owned(), false),
+        };
+        let trust = Trust::of(tab.display_url());
+        let (site, rest) = site_and_rest(&address);
+        let mark = match trust {
+            Trust::Secure => lock(look.good, true).into_any_element(),
+            Trust::NotSecure => div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1p5()
+                .text_color(rgb(look.warning))
+                .child(lock(look.warning, false))
+                .child("Not secure")
+                .into_any_element(),
+            // This machine, or nothing loaded: nothing to say.
+            Trust::Local => div().into_any_element(),
+        };
+
+        div()
+            .id("address")
+            .track_focus(&self.address_focus)
+            .on_key_down(cx.listener(Self::on_address_key))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if !this.editing_address(window) {
+                    this.focus_address_bar(window, cx);
+                }
+            }))
+            .flex_1()
+            .min_w(px(160.0))
+            .max_w(px(520.0))
+            .h_7()
+            .px_2p5()
+            .gap_2()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(rgb(look.pill))
+            .border_1()
+            .border_color(rgb(if editing { look.accent } else { look.edge }))
+            .text_sm()
+            .text_color(rgb(look.text))
+            .overflow_hidden()
+            .child(mark)
+            .when(editing, |bar| {
+                bar.child(
+                    div()
+                        .when(all_selected && !address.is_empty(), |text| {
+                            text.bg(rgb(look.selection))
+                        })
+                        .child(address.clone()),
+                )
+                // A caret at the end of the text, where typing goes.
+                .when(!all_selected, |bar| {
+                    bar.child(div().ml(px(-6.0)).w(px(1.0)).h_4().bg(rgb(look.text)))
+                })
+            })
+            .when(!editing, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(site),
+                        )
+                        .child(div().truncate().text_color(rgb(look.dim)).child(rest)),
+                )
+            })
+            .child(div().flex_1())
             // The zoom, when it is not the usual size.
-            .when((self.active_tab().zoom - 1.0).abs() > 0.001, |bar| {
-                let percent = (self.active_tab().zoom * 100.0).round();
+            .when((tab.zoom - 1.0).abs() > 0.001, |bar| {
+                let percent = (tab.zoom * 100.0).round();
                 bar.child(
                     div()
                         .flex_none()
-                        .text_sm()
-                        .text_color(rgb(0xa0a0a0))
+                        .text_xs()
+                        .text_color(rgb(look.dim))
                         .child(format!("{percent}%")),
                 )
             })
+            .child(
+                div()
+                    .id("reload")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size_5()
+                    .rounded_sm()
+                    .text_color(rgb(look.dim))
+                    .hover(|style| style.bg(rgb(look.edge)).text_color(rgb(look.text)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.travel(Travel::Reload, window, cx);
+                    }))
+                    .child("↻"),
+            )
+    }
+
+    /// What the menu button offers, as a row under the bar. A row, not a
+    /// panel over the page, because a web page is drawn above the browser's
+    /// own layer and would hide one.
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.menu_open {
+            return None;
+        }
+        let look = self.palette(cx);
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .text_sm()
+                .text_color(rgb(look.text))
+                .hover(|style| style.bg(rgb(look.pill)))
+                .child(label)
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_end()
+                .gap_1()
+                .h_9()
+                .px_2()
+                .bg(rgb(look.bar))
+                .border_b_1()
+                .border_color(rgb(look.line))
+                .child(item("menu-new-tab", "New tab").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.menu_open = false;
+                        this.open_new_tab(window, cx);
+                    },
+                )))
+                .child(item("menu-find", "Find in page").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.menu_open = false;
+                        this.open_find(window, cx);
+                    },
+                )))
+                .child(
+                    item("menu-zoom-out", "Zoom −")
+                        .on_click(cx.listener(|this, _, _, cx| this.zoom(Some(false), cx))),
+                )
+                .child(
+                    item("menu-zoom-in", "Zoom +")
+                        .on_click(cx.listener(|this, _, _, cx| this.zoom(Some(true), cx))),
+                )
+                .child(
+                    item("menu-zoom-reset", "Actual size")
+                        .on_click(cx.listener(|this, _, _, cx| this.zoom(None, cx))),
+                )
+                .child(item("menu-tools", "Developer tools").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.menu_open = false;
+                        this.toggle_devtools(cx);
+                    },
+                ))),
+        )
     }
 
     /// A bar asking the user to answer the active tab's oldest permission request.
@@ -1152,13 +1298,171 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step_tab(false, window, cx);
             }))
-            .child(self.render_tab_strip(cx))
-            .child(self.render_toolbar(window, cx))
+            .child(self.render_bar(window, cx))
+            .children(self.render_menu(cx))
             .children(self.render_find_bar(window, cx))
             .children(self.render_permission_prompt(cx))
             .child(self.render_page(cx))
             .children(self.render_devtools())
     }
+}
+
+/// The colours of the browser's bar, each as `0xRRGGBB`.
+#[derive(Clone, Copy)]
+struct Palette {
+    bar: u32,
+    /// The line under the bar.
+    line: u32,
+    text: u32,
+    /// Text that matters less.
+    dim: u32,
+    /// What cannot be used just now.
+    off: u32,
+    /// The address field, and what the pointer is over.
+    pill: u32,
+    edge: u32,
+    selection: u32,
+    accent: u32,
+    /// The mark of a page that came safely.
+    good: u32,
+    warning: u32,
+}
+
+impl Palette {
+    /// The colours for a bar over a page whose top is `page`. With no page
+    /// colour to go by, the bar is the browser's own dark.
+    fn of(page: Option<(u8, u8, u8)>) -> Self {
+        const BLACK: (u8, u8, u8) = (0, 0, 0);
+        const WHITE: (u8, u8, u8) = (255, 255, 255);
+        let page = page.unwrap_or((11, 13, 17));
+        let light = luminance(page) > 0.45;
+        // A shade of the page, not the page: the bar has to read as the
+        // browser's. Pale pages give a slightly greyer bar, black ones a
+        // slightly lifted one, and colours a deeper one.
+        let bar = match luminance(page) {
+            brightness if brightness > 0.8 => mix(page, BLACK, 0.05),
+            brightness if brightness < 0.02 => mix(page, WHITE, 0.04),
+            _ => mix(page, BLACK, 0.22),
+        };
+        let text = if light { (16, 20, 26) } else { (242, 245, 251) };
+        let pack = |(r, g, b): (u8, u8, u8)| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+        Self {
+            bar: pack(bar),
+            line: pack(mix(bar, text, 0.09)),
+            text: pack(text),
+            dim: pack(mix(text, bar, 0.38)),
+            off: pack(mix(text, bar, 0.7)),
+            pill: pack(if light {
+                mix(bar, WHITE, 0.85)
+            } else {
+                mix(bar, WHITE, 0.08)
+            }),
+            edge: pack(mix(bar, text, 0.16)),
+            selection: pack(mix(bar, (74, 144, 217), 0.45)),
+            accent: if light { 0x1d4fd8 } else { 0x7aa7ff },
+            good: if light { 0x0b6b5f } else { 0x7fe3cf },
+            warning: if light { 0x8a5a00 } else { 0xf0b45a },
+        }
+    }
+}
+
+/// How bright a colour looks, from 0 to 1.
+fn luminance((r, g, b): (u8, u8, u8)) -> f32 {
+    let linear = |channel: u8| {
+        let channel = f32::from(channel) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+/// `from` moved `amount` of the way to `to`.
+fn mix(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
+    let channel = |from: u8, to: u8| {
+        (f32::from(from) + (f32::from(to) - f32::from(from)) * amount).round() as u8
+    };
+    (
+        channel(from.0, to.0),
+        channel(from.1, to.1),
+        channel(from.2, to.2),
+    )
+}
+
+/// What the address bar says about how a page came.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Trust {
+    /// Over an encrypted connection.
+    Secure,
+    /// In the clear, from another machine: anyone between could have read
+    /// or changed it.
+    NotSecure,
+    /// From this machine, or not from anywhere.
+    Local,
+}
+
+impl Trust {
+    fn of(url: &str) -> Self {
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return Self::Local;
+        };
+        let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        // Without the port, and without the brackets of an IPv6 address.
+        let name = match host.strip_prefix('[') {
+            Some(bracketed) => bracketed.split(']').next().unwrap_or(bracketed),
+            None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+        };
+        let here = name == "localhost"
+            || name.ends_with(".localhost")
+            || name == "::1"
+            || name.starts_with("127.");
+        match scheme {
+            "https" => Self::Secure,
+            "http" if !here => Self::NotSecure,
+            _ => Self::Local,
+        }
+    }
+}
+
+/// An address as the bar shows it: the site, and the rest of it.
+fn site_and_rest(url: &str) -> (String, String) {
+    let Some((_, rest)) = url.split_once("://") else {
+        return (url.to_owned(), String::new());
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (site, rest) = rest.split_at(end);
+    // A bare `/` says nothing.
+    let rest = if rest == "/" { "" } else { rest };
+    (site.to_owned(), rest.to_owned())
+}
+
+/// A small padlock, closed or open.
+fn lock(colour: u32, closed: bool) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .items_center()
+        .child(
+            div()
+                .w(px(7.0))
+                .h(px(5.0))
+                .border_1()
+                .border_b_0()
+                .border_color(rgb(colour))
+                .rounded_t(px(4.0))
+                // An open one has swung to the side.
+                .when(!closed, |shackle| shackle.ml(px(6.0))),
+        )
+        .child(
+            div()
+                .w(px(10.0))
+                .h(px(7.0))
+                .rounded(px(2.0))
+                .bg(rgb(colour)),
+        )
 }
 
 /// Turns what was typed in the address bar into a URL to load. Empty input
@@ -1812,6 +2116,53 @@ mod tests {
             )),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn the_bar_says_how_a_page_came() {
+        assert_eq!(Trust::of("https://example.org/a"), Trust::Secure);
+        assert_eq!(Trust::of("http://example.org/a"), Trust::NotSecure);
+        assert_eq!(Trust::of("http://localhost:8000/a"), Trust::Local);
+        assert_eq!(Trust::of("http://127.0.0.1/"), Trust::Local);
+        assert_eq!(Trust::of("http://[::1]:8000/"), Trust::Local);
+        assert_eq!(Trust::of("http://localhost.example.org/"), Trust::NotSecure);
+        assert_eq!(Trust::of("about:blank"), Trust::Local);
+    }
+
+    #[test]
+    fn the_bar_shows_the_site_apart_from_the_rest_of_the_address() {
+        let parts = |url| {
+            let (site, rest) = site_and_rest(url);
+            format!("{site}|{rest}")
+        };
+        assert_eq!(parts("https://example.org/"), "example.org|");
+        assert_eq!(
+            parts("http://localhost:8000/a.page?slow"),
+            "localhost:8000|/a.page?slow"
+        );
+        assert_eq!(parts("about:blank"), "about:blank|");
+    }
+
+    #[test]
+    fn the_bar_is_a_shade_of_the_page_with_text_that_can_be_read_on_it() {
+        let contrast = |look: Palette| {
+            let unpack = |colour: u32| ((colour >> 16) as u8, (colour >> 8) as u8, colour as u8);
+            let (bar, text) = (luminance(unpack(look.bar)), luminance(unpack(look.text)));
+            (bar.max(text) + 0.05) / (bar.min(text) + 0.05)
+        };
+        for page in [
+            (255, 255, 255),
+            (0, 0, 0),
+            (232, 85, 45),
+            (11, 31, 58),
+            (128, 128, 128),
+        ] {
+            let look = Palette::of(Some(page));
+            assert!(contrast(look) > 4.5, "{page:?}");
+        }
+        // A white page gives a pale bar, but not the page's own white.
+        assert_eq!(Palette::of(Some((255, 255, 255))).bar, 0xf2f2f2);
+        assert!(contrast(Palette::of(None)) > 4.5);
     }
 
     #[test]

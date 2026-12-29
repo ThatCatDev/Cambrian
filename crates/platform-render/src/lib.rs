@@ -39,6 +39,36 @@ pub struct LinkFollowed(pub String);
 
 impl gpui::EventEmitter<LinkFollowed> for AppView {}
 
+/// The colour at the top of the page is another than it was.
+pub struct PageColourChanged;
+
+impl gpui::EventEmitter<PageColourChanged> for AppView {}
+
+/// The colour a page has until it says otherwise.
+const PAGE_WHITE: (u8, u8, u8) = (255, 255, 255);
+
+/// The colour at the top of a page: the background of the outermost node
+/// that has one. The browser tints its own bar with it.
+fn top_colour(tree: &Tree) -> (u8, u8, u8) {
+    let mut id = ROOT;
+    // Pages set it on the root or on what fills the root; no deeper.
+    for _ in 0..4 {
+        let Some(node) = tree.node(id) else { break };
+        let background = node.style.iter().rev().find_map(|prop| match prop {
+            StyleProp::Background(colour) if colour.a == 255 => Some(*colour),
+            _ => None,
+        });
+        if let Some(colour) = background {
+            return (colour.r, colour.g, colour.b);
+        }
+        let Some(first) = node.children.first() else {
+            break;
+        };
+        id = *first;
+    }
+    PAGE_WHITE
+}
+
 pub struct AppView {
     tree: Tree,
     send_event: SendEvent,
@@ -56,6 +86,8 @@ pub struct AppView {
     zoom: f32,
     /// Where each scroll node is scrolled to.
     scroll: HashMap<NodeId, ScrollHandle>,
+    /// The colour at the top of the page.
+    page_colour: (u8, u8, u8),
     /// What is being searched for, and where it was found.
     find: Option<find::Find>,
     /// Whether the current match has yet to be scrolled into view.
@@ -120,6 +152,7 @@ impl AppView {
             pressed_surface: None,
             zoom: 1.0,
             scroll: HashMap::new(),
+            page_colour: PAGE_WHITE,
             find: None,
             reveal_pending: false,
             journal: VecDeque::new(),
@@ -236,6 +269,11 @@ impl AppView {
         self.stopped.as_deref()
     }
 
+    /// The colour at the top of the page, as red, green and blue.
+    pub fn page_colour(&self) -> (u8, u8, u8) {
+        self.page_colour
+    }
+
     fn handle_update(&mut self, update: AppUpdate, cx: &mut Context<Self>) {
         if self.stopped.is_some() {
             return;
@@ -268,6 +306,11 @@ impl AppView {
             }
             AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
             AppUpdate::Stopped(reason) => self.stop(reason),
+        }
+        let colour = top_colour(&self.tree);
+        if colour != self.page_colour {
+            self.page_colour = colour;
+            cx.emit(PageColourChanged);
         }
         cx.notify();
     }
