@@ -89,6 +89,8 @@ pub enum ToEngine {
         allow: bool,
     },
     Shutdown,
+    /// Gives up loading the page, leaving what has arrived of it.
+    Stop,
 }
 
 /// Messages an engine process sends to the shell.

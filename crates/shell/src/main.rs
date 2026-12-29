@@ -8,6 +8,7 @@ mod history;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod tab;
+mod visited;
 
 use std::io;
 use std::sync::Arc;
@@ -54,6 +55,7 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
+        StopLoading,
         ToggleDevTools,
         Quit
     ]
@@ -132,7 +134,15 @@ struct AddressDraft {
     drawn: text_edit::Drawn,
     /// Whether a press in the text is being dragged to select.
     selecting: bool,
+    /// Whether the text has been changed since the bar was focused. Until
+    /// then it is the page's own address and nothing is suggested for it.
+    typed: bool,
+    /// Which of the places suggested the arrow keys have chosen.
+    chosen: Option<usize>,
 }
+
+/// How many places the address bar suggests at once.
+const MAX_SUGGESTIONS: usize = 6;
 
 struct Browser {
     /// Never empty while the window is open.
@@ -146,6 +156,8 @@ struct Browser {
     page_bounds: Bounds<Pixels>,
     /// `Some` while the address bar is being edited.
     address_draft: Option<AddressDraft>,
+    /// Where the user has been.
+    visited: visited::Visited,
     address_focus: FocusHandle,
     page_focus: FocusHandle,
     /// The find bar, while it is open.
@@ -191,6 +203,7 @@ impl Browser {
             start_app,
             page_bounds: Bounds::default(),
             address_draft: None,
+            visited: visited::Visited::default(),
             address_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
             find: None,
@@ -666,6 +679,7 @@ impl Browser {
                     if this.tabs[index].is_holding() {
                         this.hold_until_drawn(this.tabs[index].id, view, cx);
                     }
+                    this.note_visit(index);
                 }
                 window.set_window_title(this.active_tab().label());
                 cx.notify();
@@ -673,6 +687,12 @@ impl Browser {
         })
         .detach();
         window.set_window_title(self.active_tab().label());
+        cx.notify();
+    }
+
+    /// Gives up on what the active tab is loading.
+    fn stop_loading(&mut self, cx: &mut Context<Self>) {
+        self.active_tab_mut().stop();
         cx.notify();
     }
 
@@ -744,6 +764,31 @@ impl Browser {
         self.activate_tab(index, window, cx);
     }
 
+    /// Writes down where a tab has got to, once for each place, and what
+    /// the page there is called.
+    fn note_visit(&mut self, index: usize) {
+        let tab = &mut self.tabs[index];
+        if tab.is_loading() || tab.error.is_some() {
+            return;
+        }
+        let url = tab.display_url().to_owned();
+        if tab.recorded.as_deref() != Some(&url) {
+            tab.recorded = Some(url.clone());
+            self.visited.record(&url);
+        }
+        if let Some(title) = self.tabs[index].page_title() {
+            self.visited.name(&url, title);
+        }
+    }
+
+    /// The places to suggest for what has been typed in the address bar.
+    fn suggestions(&self) -> Vec<visited::Visit> {
+        match &self.address_draft {
+            Some(draft) if draft.typed => self.visited.suggest(draft.edit.text(), MAX_SUGGESTIONS),
+            _ => Vec::new(),
+        }
+    }
+
     fn handle_engine_event(
         &mut self,
         id: TabId,
@@ -766,6 +811,7 @@ impl Browser {
                     Some(TabRequest::OpenApp(url)) => self.navigate(index, url, true, window, cx),
                     None => {}
                 }
+                self.note_visit(index);
                 if is_active {
                     window.set_window_title(self.active_tab().label());
                 }
@@ -814,6 +860,8 @@ impl Browser {
             edit,
             drawn: text_edit::Drawn::default(),
             selecting: false,
+            typed: false,
+            chosen: None,
         });
         window.focus(&self.address_focus, cx);
         cx.notify();
@@ -832,12 +880,29 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        let suggestions = self.suggestions();
         let Some(draft) = &mut self.address_draft else {
             return;
         };
         match keystroke.key.as_str() {
+            // The arrows go through what is suggested, and off either end
+            // back to what was typed.
+            "down" | "up" if !suggestions.is_empty() => {
+                let last = suggestions.len() - 1;
+                draft.chosen = match (keystroke.key.as_str(), draft.chosen) {
+                    ("down", None) => Some(0),
+                    ("down", Some(at)) if at < last => Some(at + 1),
+                    ("up", None) => Some(last),
+                    ("up", Some(at)) if at > 0 => Some(at - 1),
+                    _ => None,
+                };
+            }
             "enter" => {
-                let url = normalize_address(draft.edit.text());
+                let chosen = draft.chosen.and_then(|at| suggestions.get(at));
+                let url = match chosen {
+                    Some(visit) => visit.url.clone(),
+                    None => normalize_address(draft.edit.text()),
+                };
                 if !url.is_empty() {
                     self.navigate(self.active, url, false, window, cx);
                 }
@@ -847,8 +912,13 @@ impl Browser {
             _ => {
                 // Anything that is not for a text field, such as a
                 // shortcut, is not the address bar's to handle.
-                if draft.edit.key(keystroke, cx) == text_edit::Outcome::Ignored {
-                    return;
+                match draft.edit.key(keystroke, cx) {
+                    text_edit::Outcome::Ignored => return,
+                    text_edit::Outcome::Moved => {}
+                    text_edit::Outcome::Edited => {
+                        draft.typed = true;
+                        draft.chosen = None;
+                    }
                 }
             }
         }
@@ -860,6 +930,10 @@ impl Browser {
         // Command shortcuts belong to the shell, not the page.
         if keystroke.modifiers.platform {
             return;
+        }
+        // Escape stops a page that is loading, and reaches the page as well.
+        if down && keystroke.key == "escape" && self.active_tab().is_loading() {
+            self.stop_loading(cx);
         }
         let Some(key) = engine_key(keystroke) else {
             return;
@@ -1288,11 +1362,16 @@ impl Browser {
                     .rounded_sm()
                     .text_color(rgb(look.dim))
                     .hover(|style| style.bg(rgb(look.edge)).text_color(rgb(look.text)))
+                    .debug_selector(|| "reload".into())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.travel(Travel::Reload, window, cx);
+                        // While the page loads, the button stops it.
+                        match this.active_tab().is_loading() {
+                            true => this.stop_loading(cx),
+                            false => this.travel(Travel::Reload, window, cx),
+                        }
                     }))
-                    .child("↻"),
+                    .child(if tab.is_loading() { "×" } else { "↻" }),
             )
             // The tab the address belongs to closes from here. The last
             // tab has no such button: closing it would close the window.
@@ -1325,6 +1404,81 @@ impl Browser {
             .max_w(px(520.0))
             .child(field)
             .children(info)
+            .children(self.render_suggestions(look, cx))
+    }
+
+    /// The places suggested for what has been typed, under the address.
+    fn render_suggestions(
+        &self,
+        look: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let suggestions = self.suggestions();
+        if suggestions.is_empty() {
+            return None;
+        }
+        let chosen = self.address_draft.as_ref().and_then(|draft| draft.chosen);
+        let rows = suggestions.into_iter().enumerate().map(|(at, visit)| {
+            let address = visited::bare(&visit.url).trim_end_matches('/').to_owned();
+            let (first, second) = match visit.title.is_empty() {
+                true => (address, String::new()),
+                false => (visit.title.clone(), address),
+            };
+            let url = visit.url;
+            div()
+                .id(("suggestion", at))
+                .debug_selector(move || format!("suggestion-{at}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .mx_1()
+                .px_2()
+                .h_7()
+                .rounded_md()
+                .text_sm()
+                .when(chosen == Some(at), |row| row.bg(rgb(look.hover)))
+                .hover(|style| style.bg(rgb(look.hover)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.navigate(this.active, url.clone(), false, window, cx);
+                    this.stop_editing_address(window, cx);
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(gpui::relative(0.6))
+                        .truncate()
+                        .text_color(rgb(look.text))
+                        .child(first),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(look.dim))
+                        .child(second),
+                )
+        });
+        let panel = div()
+            .id("suggestions")
+            .occlude()
+            .flex()
+            .flex_col()
+            .w_full()
+            .py_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(look.edge))
+            .bg(rgb(look.sheet))
+            .shadow_lg()
+            .children(rows);
+        Some(
+            div()
+                .absolute()
+                .top(px(34.0))
+                .left_0()
+                .right_0()
+                .child(gpui::deferred(panel).with_priority(1)),
+        )
     }
 
     /// What is known about the site the page came from, dropping down from
@@ -1747,6 +1901,7 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &Reload, window, cx| {
                 this.travel(Travel::Reload, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &StopLoading, _, cx| this.stop_loading(cx)))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 this.travel(Travel::Back, window, cx);
             }))
@@ -2215,6 +2370,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-l", FocusAddressBar, None),
         KeyBinding::new("cmd-r", Reload, None),
+        KeyBinding::new("cmd-.", StopLoading, None),
         KeyBinding::new("cmd-[", GoBack, None),
         KeyBinding::new("cmd-]", GoForward, None),
         KeyBinding::new("cmd-t", NewTab, None),
@@ -2280,6 +2436,12 @@ fn main() {
                     let start_app = start_apps_in_processes();
                     let mut browser =
                         Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
+                    // Where the user has been is kept beside the origins' stores.
+                    if let Some(storage) = broker::default_storage_directory()
+                        && let Some(directory) = storage.parent()
+                    {
+                        browser.visited = visited::Visited::load(directory.join("history"));
+                    }
                     // `--devtools=network` opens them on the requests, and
                     // `--devtools=log` on the log.
                     let tools = flags.iter().find_map(|flag| {
@@ -2392,6 +2554,87 @@ mod tests {
         harness.cx.simulate_input("example.com");
         harness.cx.simulate_keystrokes("enter");
         assert_eq!(harness.tabs(), (vec!["https://example.com".to_owned()], 0));
+    }
+
+    #[gpui::test]
+    fn places_visited_are_suggested_for_what_is_typed(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let go = |harness: &mut Harness, address: &str| {
+            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_input(address);
+            harness.cx.simulate_keystrokes("enter");
+            harness.cx.run_until_parked();
+        };
+        let suggested = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                let urls: Vec<String> = browser
+                    .suggestions()
+                    .into_iter()
+                    .map(|visit| visit.url)
+                    .collect();
+                urls
+            })
+        };
+        go(&mut harness, "example.org/one");
+        harness.engine_says(
+            0,
+            FromEngine::TitleChanged {
+                title: Some("The first page".into()),
+            },
+        );
+        go(&mut harness, "example.org/two");
+        harness.engine_says(0, FromEngine::Ready);
+
+        // Nothing is suggested for the page's own address, before typing.
+        harness.cx.simulate_keystrokes("cmd-l");
+        assert_eq!(suggested(&mut harness), [""; 0]);
+        // By its title as well as its address.
+        harness.cx.simulate_input("first");
+        assert_eq!(suggested(&mut harness), ["https://example.org/one"]);
+        assert!(harness.cx.debug_bounds("suggestion-0").is_some());
+        // Chosen with the arrow, enter goes there and not to what was typed.
+        harness.cx.simulate_keystrokes("down enter");
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().0, ["https://example.org/one"]);
+        assert!(harness.cx.debug_bounds("suggestion-0").is_none());
+
+        // A press on one goes there too.
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("exam");
+        assert_eq!(suggested(&mut harness).len(), 2);
+        let row = harness.cx.debug_bounds("suggestion-1").expect("a row");
+        let there = suggested(&mut harness)[1].clone();
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().0, [there]);
+    }
+
+    #[gpui::test]
+    fn a_page_that_is_loading_can_be_stopped(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let started = FromEngine::LoadStatus {
+            status: engine_ipc::LoadStatus::Started,
+        };
+        // The reload button is the stop button while the page loads.
+        harness.engine_says(0, started.clone());
+        let button = harness.cx.debug_bounds("reload").expect("the button");
+        harness
+            .cx
+            .simulate_click(button.center(), Modifiers::default());
+        assert_eq!(harness.sent(0), [ToEngine::Stop]);
+        // Once stopped it reloads again.
+        harness
+            .cx
+            .simulate_click(button.center(), Modifiers::default());
+        assert_eq!(harness.sent(0), [ToEngine::Reload]);
+        // The shortcut does it too, and only when there is something to stop.
+        harness.engine_says(0, started);
+        harness.cx.dispatch_action(StopLoading);
+        harness.cx.dispatch_action(StopLoading);
+        assert_eq!(harness.sent(0), [ToEngine::Stop]);
     }
 
     #[test]

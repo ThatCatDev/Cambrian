@@ -929,6 +929,11 @@ fn obey(view: ViewId, command: ToEngine) {
                 browser.reload();
             }
         }
+        ToEngine::Stop => {
+            if let Some(browser) = browser(view) {
+                browser.stop_load();
+            }
+        }
         ToEngine::SetZoom { factor } => {
             if let Some(host) = host(view) {
                 // Chromium counts zoom in steps of a fifth: level n shows

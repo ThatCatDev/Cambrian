@@ -61,6 +61,8 @@ pub struct Tab {
     /// until the new one has drawn, so that going from one page of a site
     /// to the next does not pass through an empty page.
     held: Option<Entity<AppView>>,
+    /// The address last written down as visited, so that it is written once.
+    pub recorded: Option<String>,
     /// A URL being looked up, before it is known which engine it is for.
     pending_url: Option<String>,
     /// Counts navigations, to tell the answer to an old lookup from the current one.
@@ -147,6 +149,7 @@ impl Tab {
             favicon: None,
             loading: false,
             held: None,
+            recorded: None,
             error,
             permission_requests: VecDeque::new(),
         }
@@ -163,6 +166,14 @@ impl Tab {
         match (&self.pending_url, &self.app) {
             (Some(url), _) | (None, Some((url, _))) => url,
             (None, None) => &self.url,
+        }
+    }
+
+    /// The page's own name for itself, if it is a page with one.
+    pub fn page_title(&self) -> Option<&str> {
+        match (&self.pending_url, &self.app) {
+            (None, None) => self.title.as_deref().filter(|title| !title.is_empty()),
+            _ => None,
         }
     }
 
@@ -321,6 +332,17 @@ impl Tab {
             self.sync_engine_visibility();
         }
         step.app
+    }
+
+    /// Gives up on what is loading: a lookup is dropped, and the engine
+    /// keeps what it has of a page.
+    pub fn stop(&mut self) {
+        if self.pending_url.is_some() {
+            self.cancel_navigation();
+        } else if self.app.is_none() && self.loading {
+            self.loading = false;
+            self.send(ToEngine::Stop);
+        }
     }
 
     /// Reloads a page. For an app, returns its URL to be navigated to again.
