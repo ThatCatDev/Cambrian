@@ -44,6 +44,12 @@ pub const MAX_COMPONENT_SIZE: usize = 64 << 20;
 pub enum AppUpdate {
     /// The app committed these changes; apply them to its tree together.
     Commit(Vec<Mutation>),
+    /// The app has taken over a page that a document was showing: these
+    /// changes build the page anew, in place of what was there.
+    Takeover(Vec<Mutation>),
+    /// Something worth writing down about the page that changes nothing on
+    /// it, for the developer tools.
+    Notice(String),
     /// The app has stopped and will do nothing more: it failed to load, broke
     /// a rule, ran out of time or memory, or crashed.
     Stopped(String),
@@ -69,6 +75,18 @@ pub trait AppHost: Send + 'static {
     }
 
     fn storage_remove(&self, _key: &str) {}
+
+    /// The app's start-up has run and it is waiting for something to do.
+    fn started(&self) {}
+
+    /// Whether an event that was kept for the app from before it started is
+    /// still one to give it.
+    fn accepts_kept(&self, _node: NodeId, _event: &Event) -> bool {
+        true
+    }
+
+    /// The events kept from before the app started have all been dealt with.
+    fn kept_events_done(&self) {}
 }
 
 /// A host that only listens: no requests, no storage.
@@ -81,6 +99,8 @@ impl<F: Fn(AppUpdate) + Send + 'static> AppHost for F {
 /// Something for the app to handle.
 enum Input {
     Event(NodeId, Event),
+    /// Events from before the app started, oldest first.
+    Kept(Vec<(NodeId, Event)>),
     Response(u32, Result<Response, String>),
 }
 
@@ -93,6 +113,12 @@ impl AppHandle {
     /// Queues an event for the app. Has no effect once the app has stopped.
     pub fn send_event(&self, node: NodeId, event: Event) {
         let _ = self.inputs.send(Input::Event(node, event));
+    }
+
+    /// Queues events that were kept for the app from before it started.
+    /// Each is given to the app only if its host still accepts it then.
+    pub fn send_kept(&self, events: Vec<(NodeId, Event)>) {
+        let _ = self.inputs.send(Input::Kept(events));
     }
 
     /// Queues the answer to a request the app made.
@@ -112,6 +138,9 @@ pub fn start(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
         };
         drop(bytes);
         let mut result = app.call(|app, store| app.call_init(store, &url));
+        if result.is_ok() {
+            app.store.data().host.started();
+        }
         // Ends when the handle is dropped.
         while result.is_ok()
             && let Ok(input) = queue.recv()
@@ -119,6 +148,18 @@ pub fn start(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
             result = match input {
                 Input::Event(node, event) => {
                     app.call(|app, store| app.call_on_event(store, node, &event))
+                }
+                Input::Kept(events) => {
+                    let mut result = Ok(());
+                    for (node, event) in events {
+                        // Asked each time: an earlier one may have changed
+                        // what the app is listening for.
+                        if result.is_ok() && app.store.data().host.accepts_kept(node, &event) {
+                            result = app.call(|app, store| app.call_on_event(store, node, &event));
+                        }
+                    }
+                    app.store.data().host.kept_events_done();
+                    result
                 }
                 Input::Response(id, response) => {
                     let state = app.store.data_mut();

@@ -80,7 +80,7 @@ pub enum Mutation {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Node {
     pub kind: NodeKind,
     pub text: String,
@@ -177,8 +177,20 @@ impl fmt::Display for TreeError {
 
 impl std::error::Error for TreeError {}
 
+#[derive(Debug, PartialEq)]
 pub struct Tree {
     nodes: HashMap<NodeId, Node>,
+}
+
+/// The kind of event an event is, as nodes listen for them.
+pub fn kind_of(event: &crate::Event) -> EventKind {
+    use crate::Event;
+    match event {
+        Event::Click => EventKind::Click,
+        Event::TextChanged(_) => EventKind::TextChanged,
+        Event::Resized(_) => EventKind::Resized,
+        Event::PointerDown(_) | Event::PointerMoved(_) | Event::PointerUp(_) => EventKind::Pointer,
+    }
 }
 
 impl Default for Tree {
@@ -201,6 +213,21 @@ impl Tree {
 
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Every node, in no particular order.
+    pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &Node)> {
+        self.nodes.iter().map(|(&id, node)| (id, node))
+    }
+
+    /// Whether node `id` is there and listens for events of `kind`.
+    pub fn listens(&self, id: NodeId, kind: EventKind) -> bool {
+        self.nodes.get(&id).is_some_and(|node| match kind {
+            EventKind::Click => node.listens_click,
+            EventKind::TextChanged => node.listens_text_changed,
+            EventKind::Resized => node.listens_resized,
+            EventKind::Pointer => node.listens_pointer,
+        })
     }
 
     /// The node `id` is inside, if it is in the tree and not the root.

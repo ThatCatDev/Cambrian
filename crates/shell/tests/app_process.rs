@@ -386,3 +386,240 @@ fn refuses_to_run_without_the_browser() {
         .unwrap();
     assert!(!output.status.success());
 }
+
+/// Shows the counter as a document made of its own first commit, naming the
+/// counter as its app: a page rendered ahead of time. Returns the node of
+/// its "Add one" button.
+fn show_rendered_counter(
+    process: &mut AppProcess,
+    instance: InstanceId,
+    start: platform_host::document::Start,
+) -> (NodeId, Tree) {
+    use platform_host::document::{AppLine, Format, stream};
+    use platform_host::ipc::Program;
+
+    // What the counter builds when it starts, taken from a run of it.
+    let rendering = instance + 100;
+    process.start(rendering, &counter(), "http://localhost/counter.pagec");
+    let built = process.commit(rendering);
+    process.send(
+        ToApp::Close {
+            instance: rendering,
+        },
+        &[],
+    );
+    let mut tree = Tree::new();
+    tree.apply(built.clone()).unwrap();
+
+    let app = AppLine {
+        url: "counter-rs.wasm".into(),
+        start,
+    };
+    let document = stream::encode(Some(&app), &[built]);
+    process.send(
+        ToApp::Start {
+            instance,
+            url: "http://localhost/counter.pagec".into(),
+            program: Program::Document(Format::Stream),
+        },
+        &document,
+    );
+    let complete = true;
+    process.send(ToApp::End { instance, complete }, &[]);
+    // The page is shown, and the browser is asked for the app.
+    let mut shown = Tree::new();
+    shown.apply(process.commit(instance)).unwrap();
+    assert_eq!(texts(&shown)[1], "0");
+    match process.next_message() {
+        (
+            FromApp::WantsApp {
+                instance: from,
+                url,
+            },
+            _,
+        ) => {
+            assert_eq!((from, url.as_str()), (instance, "counter-rs.wasm"));
+        }
+        (other, _) => panic!("expected the document to want its app, got {other:?}"),
+    }
+    (node_labelled(&tree, "Add one"), shown)
+}
+
+fn click(process: &mut AppProcess, instance: InstanceId, node: NodeId) {
+    let event = Event::Click;
+    process.send(
+        ToApp::Event {
+            instance,
+            node,
+            event,
+        },
+        &[],
+    );
+}
+
+/// The next update, which must be a note from `instance`.
+fn notice(process: &mut AppProcess, instance: InstanceId) -> String {
+    match process.next_update() {
+        (from, AppUpdate::Notice(text)) if from == instance => text,
+        other => panic!("expected a note from {instance}, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_app_takes_over_the_page_its_document_showed_and_hears_what_was_kept_for_it() {
+    use platform_host::document::Start;
+
+    let mut process = AppProcess::spawn();
+    let (add, mut tree) = show_rendered_counter(&mut process, 1, Start::Load);
+    // Clicked before the app has even arrived. A click on something that
+    // listens for nothing is not kept.
+    click(&mut process, 1, add);
+    click(&mut process, 1, ROOT);
+    click(&mut process, 1, add);
+
+    process.send(
+        ToApp::Attach {
+            instance: 1,
+            found: true,
+        },
+        &counter(),
+    );
+    // The app built the page the document showed, so the page is not
+    // touched: the first thing to change it is the first kept click.
+    assert_eq!(
+        notice(&mut process, 1),
+        "The page's app took over. It built the page the document showed."
+    );
+    // Only the differences are sent from here on, to the page as it stood.
+    tree.apply(process.commit(1)).unwrap();
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts(&tree)[1], "2");
+    // It is an app like any other from now on.
+    click(&mut process, 1, add);
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts(&tree)[1], "3");
+}
+
+#[test]
+fn an_app_that_builds_something_else_replaces_the_page_in_one_go() {
+    use platform_host::document::Format;
+    use platform_host::ipc::Program;
+
+    let mut process = AppProcess::spawn();
+    let page = "document 1 app counter-rs.wasm \"Loading the counter\" listens=click";
+    process.send(
+        ToApp::Start {
+            instance: 1,
+            url: "http://localhost/counter.page".into(),
+            program: Program::Document(Format::Text),
+        },
+        page.as_bytes(),
+    );
+    let complete = true;
+    process.send(
+        ToApp::End {
+            instance: 1,
+            complete,
+        },
+        &[],
+    );
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    assert!(matches!(
+        process.next_message(),
+        (FromApp::WantsApp { instance: 1, .. }, _)
+    ));
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts(&tree), ["Loading the counter"]);
+
+    process.send(
+        ToApp::Attach {
+            instance: 1,
+            found: true,
+        },
+        &counter(),
+    );
+    let rebuilt = match process.next_update() {
+        (1, AppUpdate::Takeover(changes)) => changes,
+        other => panic!("expected the app to take the page over, got {other:?}"),
+    };
+    let mut tree = Tree::new();
+    tree.apply(rebuilt).unwrap();
+    assert_eq!(texts(&tree)[1], "0");
+}
+
+#[test]
+fn a_page_whose_app_cannot_be_had_stays_as_its_document_showed_it() {
+    use platform_host::document::Start;
+
+    let mut process = AppProcess::spawn();
+    let (add, _) = show_rendered_counter(&mut process, 1, Start::Load);
+    click(&mut process, 1, add);
+    process.send(
+        ToApp::Attach {
+            instance: 1,
+            found: false,
+        },
+        b"the server answered 404",
+    );
+    assert_eq!(
+        notice(&mut process, 1),
+        "The page's app could not be loaded: the server answered 404"
+    );
+
+    // Something that is not a component fails to start: the page stays too.
+    let (add, _) = show_rendered_counter(&mut process, 2, Start::Load);
+    click(&mut process, 2, add);
+    process.send(
+        ToApp::Attach {
+            instance: 2,
+            found: true,
+        },
+        b"not a component",
+    );
+    let note = notice(&mut process, 2);
+    assert!(
+        note.starts_with("The page's app stopped before it took over: This is not a valid app"),
+        "{note}"
+    );
+    // Neither stopped the process.
+    process.start(3, &counter(), "http://localhost/counter.wasm");
+    let mut tree = Tree::new();
+    tree.apply(process.commit(3)).unwrap();
+    assert_eq!(texts(&tree)[1], "0");
+}
+
+#[test]
+fn an_app_wanted_on_first_use_is_not_started_until_something_is_done() {
+    use platform_host::document::Start;
+
+    let mut process = AppProcess::spawn();
+    let (add, _) = show_rendered_counter(&mut process, 1, Start::FirstUse);
+    process.send(
+        ToApp::Attach {
+            instance: 1,
+            found: true,
+        },
+        &counter(),
+    );
+    // Nothing happens: the page is only being read.
+    process
+        .socket
+        .set_read_timeout(Some(Duration::from_millis(1500)))
+        .unwrap();
+    assert!(read_message::<FromApp>(&mut process.socket).is_err());
+    process
+        .socket
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+
+    click(&mut process, 1, add);
+    assert!(notice(&mut process, 1).starts_with("The page's app took over."));
+    let changed = process.commit(1);
+    assert!(
+        changed
+            .iter()
+            .any(|change| matches!(change, Mutation::SetText { text, .. } if text == "1")),
+        "{changed:?}"
+    );
+}

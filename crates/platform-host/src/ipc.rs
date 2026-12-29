@@ -45,6 +45,9 @@ pub enum ToApp {
         instance: InstanceId,
         complete: bool,
     },
+    /// The answer to [`FromApp::WantsApp`]. With `found`, the payload is the
+    /// component; without, it is text saying why there is none.
+    Attach { instance: InstanceId, found: bool },
     /// An event for an app, as it asked to hear.
     Event {
         instance: InstanceId,
@@ -65,6 +68,12 @@ pub enum FromApp {
     /// [`AppUpdate`], which can be large.
     Update {
         instance: InstanceId,
+    },
+    /// A document names an app to take its page over, at `url` relative to
+    /// the document. Answered with [`ToApp::Attach`].
+    WantsApp {
+        instance: InstanceId,
+        url: String,
     },
     /// An app wants a request made. The payload is an encoded [`Request`].
     Fetch {

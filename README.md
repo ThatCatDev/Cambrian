@@ -98,7 +98,9 @@ row gap=8 {
 }
 ```
 
-The app is a component at the document's own origin. `listens=` (`click`, `text-changed`, `resized`, `pointer`) marks the nodes that are for the app; only a document that names an app may have them, in either format. So far the line is read, carried through compiling and shown by `browser-doc show`; starting the app and handing the page to it is the next step of the plan and is not built yet.
+The app is a component at the document's own origin. `listens=` (`click`, `text-changed`, `resized`, `pointer`) marks the nodes that are for the app; only a document that names an app may have them, in either format. `browser-doc show` prints the line.
+
+The document is shown as it arrives, as any document is. The browser fetches the app meanwhile (it is in the Network pane), and it must be served as `application/wasm`. When both the document and the app are whole, the app is started in the origin's process and builds its page out of sight. If that page is the one the document showed, nothing on screen changes; otherwise the page is replaced in one step, and text typed into an input stays with the input of the same number. Clicks and other events on `listens=` nodes from before the app started are kept (up to 256) and given to it afterwards, each only if the node is still there and still listens for it. With `start=first-use` the app is not started until the first such event. If the app cannot be fetched or fails while starting, the document's page stays and the Log pane says why. `examples/docs/counter.page` is an example; `--devtools=log` opens the tools on the log.
 
 `browser-doc` turns one into the other and shows what a document says:
 

@@ -1264,16 +1264,17 @@ fn main() {
                     let start_app = start_apps_in_processes();
                     let mut browser =
                         Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
-                    // `--devtools=network` opens them on the requests.
+                    // `--devtools=network` opens them on the requests, and
+                    // `--devtools=log` on the log.
                     let tools = flags.iter().find_map(|flag| {
                         let rest = flag.strip_prefix("--devtools")?;
                         rest.is_empty().then_some("").or(rest.strip_prefix('='))
                     });
                     browser.devtools_open = tools.is_some();
-                    if tools == Some("network") {
+                    if let Some(pane) = tools.filter(|pane| !pane.is_empty()) {
                         browser.sync_devtools(cx);
                         if let Some(tools) = &browser.devtools {
-                            tools.update(cx, |tools, cx| tools.show_network(cx));
+                            tools.update(cx, |tools, cx| tools.show_pane(pane, cx));
                         }
                     }
                     browser

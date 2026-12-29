@@ -247,36 +247,59 @@ impl AppView {
                 if let Err(error) = self.tree.apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
-                if self
-                    .inspected
-                    .is_some_and(|id| self.tree.node(id).is_none())
-                {
-                    self.inspected = None;
-                    self.inspected_bounds = None;
-                }
-                self.input_focus
-                    .retain(|id, _| self.tree.node(*id).is_some());
-                self.scroll.retain(|id, _| self.tree.node(*id).is_some());
-                // The text may have changed under the search.
-                if let Some(find) = &mut self.find {
-                    find.search_again(&self.tree);
-                }
-                let is_surface = |tree: &Tree, id: NodeId| {
-                    tree.node(id)
-                        .is_some_and(|node| node.kind == NodeKind::Surface)
-                };
-                self.surface_bounds
-                    .retain(|id, _| is_surface(&self.tree, *id));
-                // A surface that stops listening and starts again is told its
-                // size again, as is a new node that reuses a number.
-                self.surface_told.retain(|id, _| {
-                    is_surface(&self.tree, *id)
-                        && self.tree.node(*id).is_some_and(|node| node.listens_resized)
-                });
+                self.tree_changed();
             }
+            AppUpdate::Takeover(batch) => {
+                self.commits += 1;
+                self.note(devtools::Entry::takeover(&batch));
+                // The page is built anew in one go. What the browser holds
+                // about a node (where it is scrolled to, what was typed in
+                // it) stays with the node of the same number.
+                let before = std::mem::replace(&mut self.tree, Tree::new());
+                if let Err(error) = self.tree.apply(batch) {
+                    self.stop(format!("The app was stopped: {error}."));
+                }
+                for (id, node) in before.nodes() {
+                    if node.kind == NodeKind::TextInput {
+                        self.tree.set_input_text(id, node.text.clone());
+                    }
+                }
+                self.tree_changed();
+            }
+            AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
             AppUpdate::Stopped(reason) => self.stop(reason),
         }
         cx.notify();
+    }
+
+    /// Lets go of what was held about nodes that are no longer there.
+    fn tree_changed(&mut self) {
+        if self
+            .inspected
+            .is_some_and(|id| self.tree.node(id).is_none())
+        {
+            self.inspected = None;
+            self.inspected_bounds = None;
+        }
+        self.input_focus
+            .retain(|id, _| self.tree.node(*id).is_some());
+        self.scroll.retain(|id, _| self.tree.node(*id).is_some());
+        // The text may have changed under the search.
+        if let Some(find) = &mut self.find {
+            find.search_again(&self.tree);
+        }
+        let is_surface = |tree: &Tree, id: NodeId| {
+            tree.node(id)
+                .is_some_and(|node| node.kind == NodeKind::Surface)
+        };
+        self.surface_bounds
+            .retain(|id, _| is_surface(&self.tree, *id));
+        // A surface that stops listening and starts again is told its
+        // size again, as is a new node that reuses a number.
+        self.surface_told.retain(|id, _| {
+            is_surface(&self.tree, *id)
+                && self.tree.node(*id).is_some_and(|node| node.listens_resized)
+        });
     }
 
     fn stop(&mut self, reason: String) {

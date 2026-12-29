@@ -59,11 +59,24 @@ struct Link {
     /// The origin the process serves, as the browser recorded it.
     origin: String,
     socket: Mutex<UnixStream>,
-    /// Where each app's updates go, and where its requests are written down.
-    apps: Mutex<HashMap<InstanceId, (UnboundedSender<AppUpdate>, NetworkLog)>>,
+    /// What the browser holds for each app or document in the process.
+    apps: Mutex<HashMap<InstanceId, Shown>>,
     /// Cleared when the process is found to have gone.
     alive: AtomicBool,
     requests_in_flight: AtomicUsize,
+}
+
+/// One app or document, as the browser's end of the link knows it.
+struct Shown {
+    /// Where its updates go.
+    updates: UnboundedSender<AppUpdate>,
+    /// Where its requests are written down.
+    network: NetworkLog,
+    /// Where it was loaded from.
+    url: String,
+    /// Whether the app a document names has been fetched for it. It is
+    /// fetched once, however often the process asks.
+    app_fetched: bool,
 }
 
 impl AppProcesses {
@@ -103,7 +116,13 @@ impl AppProcesses {
         let instance = self.next_instance;
         self.next_instance += 1;
         let (sender, updates) = unbounded();
-        lock(&process.link.apps).insert(instance, (sender, network));
+        let shown = Shown {
+            updates: sender,
+            network,
+            url: url.to_owned(),
+            app_fetched: false,
+        };
+        lock(&process.link.apps).insert(instance, shown);
         let app = RunningApp { process, instance };
         let link = &app.process.link;
         let start = ToApp::Start {
@@ -243,8 +262,8 @@ impl Link {
                     let Some(update) = decode_update(&payload) else {
                         break;
                     };
-                    if let Some((app, _)) = lock(&self.apps).get(&instance) {
-                        let _ = app.unbounded_send(update);
+                    if let Some(app) = lock(&self.apps).get(&instance) {
+                        let _ = app.updates.unbounded_send(update);
                     }
                 }
                 FromApp::Fetch { instance, id } => {
@@ -253,6 +272,7 @@ impl Link {
                     };
                     self.clone().fetch(instance, id, request);
                 }
+                FromApp::WantsApp { instance, url } => self.clone().attach(instance, url),
                 FromApp::StorageSet { key } => storage.set(key, payload),
                 FromApp::StorageRemove { key } => storage.remove(&key),
             }
@@ -260,8 +280,44 @@ impl Link {
         // The process has gone, or sent something that is not a message.
         self.alive.store(false, Ordering::Relaxed);
         let _ = lock(&self.socket).shutdown(std::net::Shutdown::Both);
-        for (_, (app, _)) in lock(&self.apps).drain() {
-            let _ = app.unbounded_send(AppUpdate::Stopped("The app's process exited.".into()));
+        for (_, app) in lock(&self.apps).drain() {
+            let _ = app
+                .updates
+                .unbounded_send(AppUpdate::Stopped("The app's process exited.".into()));
+        }
+    }
+
+    /// Fetches the app a document names, off this thread, and hands it to
+    /// the process. The app has to be at the document's own origin: it is
+    /// run in the origin's process with the origin's store.
+    fn attach(self: Arc<Self>, instance: InstanceId, wanted: String) {
+        let (page, log) = match lock(&self.apps).get_mut(&instance) {
+            Some(shown) if !shown.app_fetched => {
+                shown.app_fetched = true;
+                (shown.url.clone(), shown.network.clone())
+            }
+            _ => return,
+        };
+        let answer = move |link: &Self, component: Result<Vec<u8>, String>| {
+            let found = component.is_ok();
+            let payload = component.unwrap_or_else(String::into_bytes);
+            let _ = link.send(&ToApp::Attach { instance, found }, &payload);
+        };
+        let link = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("app-download".into())
+            .spawn(move || {
+                let url = broker::resolve_link(&page, &wanted)
+                    .filter(|url| origin(url) == link.origin)
+                    .ok_or_else(|| format!("`{wanted}` is not at the page's own origin"));
+                let component = url.and_then(|url| crate::fetch::component(&url, &log));
+                // The page may have gone while it was on its way.
+                if lock(&link.apps).contains_key(&instance) {
+                    answer(&link, component);
+                }
+            });
+        if spawned.is_err() {
+            answer(&self, Err("the browser could not fetch it".into()));
         }
     }
 
@@ -274,7 +330,10 @@ impl Link {
                 &encode_response(&response),
             );
         };
-        let Some(log) = lock(&self.apps).get(&instance).map(|(_, log)| log.clone()) else {
+        let Some(log) = lock(&self.apps)
+            .get(&instance)
+            .map(|app| app.network.clone())
+        else {
             return;
         };
         let refuse = |link: &Self, request: &platform_host::Request, why: &str| {
@@ -463,6 +522,7 @@ mod tests {
             match next(&mut updates) {
                 AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
                 AppUpdate::Stopped(reason) => panic!("the app stopped: {reason}"),
+                other => panic!("expected a commit, got {other:?}"),
             }
             let text = tree
                 .node(1)
@@ -627,6 +687,7 @@ mod tests {
             let mut show = |tree: &mut platform_host::Tree| match next(&mut updates) {
                 AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
                 AppUpdate::Stopped(reason) => panic!("{reason}"),
+                other => panic!("expected a commit, got {other:?}"),
             };
 
             // Half of it is shown while the other half has not been sent.
@@ -681,7 +742,7 @@ mod tests {
                 reason,
                 "This document cannot be shown: it stopped arriving before its end."
             ),
-            AppUpdate::Commit(_) => panic!("expected the document to stop"),
+            other => panic!("expected the document to stop, got {other:?}"),
         }
     }
 

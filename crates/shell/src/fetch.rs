@@ -123,6 +123,32 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
     })
 }
 
+/// Downloads the component at `url`, for a document that names it as its
+/// app. Blocks. It has to be served as one.
+pub fn component(url: &str, log: &NetworkLog) -> Result<Vec<u8>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .max_redirects(5)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let (id, response) =
+        ask(&agent, "GET", url, Initiator::Navigation, log).map_err(|error| error.to_string())?;
+    if platform(&response) != Some(Platform::App) {
+        log.finished(id);
+        return Err(match response.status().is_success() {
+            true => "it is not served as application/wasm".into(),
+            false => format!("the server answered {}", response.status().as_u16()),
+        });
+    }
+    let body = response.into_body().into_with_config();
+    let mut bytes = Vec::new();
+    Recorded::new(body.limit(MAX_APP_SIZE).reader(), log.clone(), id)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
 /// What the app platform makes of an answer. An error is Servo's to show,
 /// whatever type it claims.
 fn platform<T>(response: &ureq::http::Response<T>) -> Option<Platform> {

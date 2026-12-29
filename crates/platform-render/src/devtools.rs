@@ -86,6 +86,20 @@ impl Entry {
         Self::new(format!("→ node {node}: {what}"))
     }
 
+    pub(crate) fn takeover(batch: &[Mutation]) -> Self {
+        let created = batch
+            .iter()
+            .filter(|change| matches!(change, Mutation::CreateNode { .. }))
+            .count();
+        Self::new(format!(
+            "⇄ the page's app took over and built the page anew: {created} nodes"
+        ))
+    }
+
+    pub(crate) fn notice(text: &str) -> Self {
+        Self::new(format!("· {text}"))
+    }
+
     pub(crate) fn stopped(reason: &str) -> Self {
         Self::new(format!("✕ stopped: {reason}"))
     }
@@ -223,9 +237,15 @@ impl DevTools {
         }
     }
 
-    /// Turns to the requests made for the tab.
-    pub fn show_network(&mut self, cx: &mut Context<Self>) {
-        self.pane = Pane::Network;
+    /// Turns to the pane called `name`: `tree`, `log` or `network`. Any
+    /// other name changes nothing.
+    pub fn show_pane(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.pane = match name {
+            "tree" => Pane::Tree,
+            "log" => Pane::Log,
+            "network" => Pane::Network,
+            _ => return,
+        };
         cx.notify();
     }
 

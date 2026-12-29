@@ -13,14 +13,14 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use crate::document::Reader;
+use crate::document::{Reader, Start};
 use crate::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_response, encode_request, encode_update,
     read_message, write_message,
 };
 use crate::storage::Storage;
-use crate::tree::Mutation;
-use crate::{AppHandle, AppHost, AppUpdate, Request, start};
+use crate::tree::{Mutation, Tree, kind_of};
+use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, start};
 
 /// The body of the app process's `main`.
 pub fn run() -> ExitCode {
@@ -60,6 +60,7 @@ pub fn run() -> ExitCode {
 
 /// What one app in this process is given: its link to the browser and the
 /// origin's store, which every app in the process shares.
+#[derive(Clone)]
 struct Host {
     instance: InstanceId,
     browser: Arc<Mutex<UnixStream>>,
@@ -119,29 +120,232 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The most events kept for an app that has not started.
+const MAX_KEPT_EVENTS: usize = 256;
+
+/// A document being shown, and the app that is to take its page over, if it
+/// names one.
+struct Document {
+    /// `None` once the document has all arrived.
+    reader: Option<Reader>,
+    host: Host,
+    /// Where the document came from: what its app is told it was loaded from.
+    url: String,
+    /// The page as the document has built it so far.
+    tree: Tree,
+    app: Wanted,
+    /// Events for the app from before it started, oldest first.
+    kept: Vec<(NodeId, Event)>,
+}
+
+/// Where a document's app has got to.
+enum Wanted {
+    /// The document names none, or the one it named could not be had.
+    Nothing,
+    /// The browser has been asked for it.
+    Asked(Start),
+    Arrived(Vec<u8>, Start),
+}
+
+impl Document {
+    /// Shows what a piece of the document added, or says why it cannot be
+    /// shown. Returns whether the document is still good.
+    fn show(&mut self, read: Result<Vec<Vec<Mutation>>, String>) -> bool {
+        let shown = read.and_then(|batches| {
+            for batch in batches {
+                // Kept here too, to compare with what the app builds.
+                self.tree
+                    .apply(batch.clone())
+                    .map_err(|error| error.to_string())?;
+                self.host.update(AppUpdate::Commit(batch));
+            }
+            Ok(())
+        });
+        if let Err(error) = &shown {
+            let reason = format!("This document cannot be shown: {error}.");
+            self.host.update(AppUpdate::Stopped(reason));
+        }
+        shown.is_ok()
+    }
+
+    /// Asks the browser for the document's app, the first time it is known.
+    fn ask_for_app(&mut self) {
+        let named = self.reader.as_ref().and_then(|reader| reader.app());
+        if let (Wanted::Nothing, Some(app)) = (&self.app, named) {
+            let (instance, url) = (self.host.instance, app.url.clone());
+            self.app = Wanted::Asked(app.start);
+            self.host
+                .tell_browser(&FromApp::WantsApp { instance, url }, &[]);
+        }
+    }
+
+    /// Keeps an event for the app, if it is one the page listens for.
+    fn keep(&mut self, node: NodeId, event: Event) {
+        if matches!(self.app, Wanted::Nothing) || !self.tree.listens(node, kind_of(&event)) {
+            return;
+        }
+        // Only the latest size or position matters.
+        if matches!(event, Event::Resized(_) | Event::PointerMoved(_)) {
+            let same = std::mem::discriminant(&event);
+            self.kept
+                .retain(|(kept, old)| *kept != node || std::mem::discriminant(old) != same);
+        }
+        if self.kept.len() < MAX_KEPT_EVENTS {
+            self.kept.push((node, event));
+        }
+    }
+
+    /// Whether the app can be started now: it has arrived, the page it takes
+    /// over is whole, and it is wanted yet.
+    fn ready(&self) -> bool {
+        self.reader.is_none()
+            && match &self.app {
+                Wanted::Arrived(_, Start::Load) => true,
+                Wanted::Arrived(_, Start::FirstUse) => !self.kept.is_empty(),
+                _ => false,
+            }
+    }
+
+    /// Whether there is nothing more to wait for: the document has all
+    /// arrived and no app is coming.
+    fn done(&self) -> bool {
+        self.reader.is_none() && matches!(self.app, Wanted::Nothing)
+    }
+
+    /// Starts the app on the page the document built.
+    fn take_over(self) -> AppHandle {
+        let Wanted::Arrived(component, _) = self.app else {
+            unreachable!("only called when the app has arrived");
+        };
+        let host = TakingOver {
+            host: self.host,
+            page: self.tree,
+            phase: Mutex::new(Phase::Starting {
+                built: Tree::new(),
+                changes: Vec::new(),
+            }),
+        };
+        let app = start(component, self.url, host);
+        app.send_kept(self.kept);
+        app
+    }
+}
+
+/// What an app that takes a page over is given: what any app is, with its
+/// start-up held back until it can replace the page in one go.
+struct TakingOver {
+    host: Host,
+    /// The page as the document left it.
+    page: Tree,
+    phase: Mutex<Phase>,
+}
+
+enum Phase {
+    /// Start-up is running. What the app commits is gathered, not shown.
+    Starting {
+        built: Tree,
+        changes: Vec<Mutation>,
+    },
+    /// The page is the app's. Events kept from before are being given to
+    /// it, each checked against the page as the app has it now.
+    Catching {
+        built: Tree,
+    },
+    Running,
+    /// The app failed before it took over. The document's page stays.
+    Failed,
+}
+
+impl TakingOver {
+    fn fail(&self, phase: &mut Phase, reason: &str) {
+        *phase = Phase::Failed;
+        self.host.update(AppUpdate::Notice(format!(
+            "The page's app stopped before it took over: {reason}"
+        )));
+    }
+}
+
+impl AppHost for TakingOver {
+    fn update(&self, update: AppUpdate) {
+        let mut phase = lock(&self.phase);
+        match (&mut *phase, update) {
+            (Phase::Starting { built, changes }, AppUpdate::Commit(batch)) => {
+                match built.apply(batch.clone()) {
+                    Ok(()) => changes.extend(batch),
+                    Err(error) => self.fail(&mut phase, &error.to_string()),
+                }
+            }
+            (Phase::Starting { .. }, AppUpdate::Stopped(reason)) => self.fail(&mut phase, &reason),
+            (Phase::Catching { built }, AppUpdate::Commit(batch)) => {
+                // The browser finds any fault in it; here it only has to be
+                // followed.
+                let _ = built.apply(batch.clone());
+                self.host.update(AppUpdate::Commit(batch));
+            }
+            (Phase::Failed, _) => {}
+            (_, update) => self.host.update(update),
+        }
+    }
+
+    fn started(&self) {
+        let mut phase = lock(&self.phase);
+        let Phase::Starting { built, changes } = std::mem::replace(&mut *phase, Phase::Running)
+        else {
+            *phase = Phase::Failed;
+            return;
+        };
+        self.host.update(match built == self.page {
+            true => AppUpdate::Notice(
+                "The page's app took over. It built the page the document showed.".into(),
+            ),
+            false => AppUpdate::Takeover(changes),
+        });
+        *phase = Phase::Catching { built };
+    }
+
+    fn accepts_kept(&self, node: NodeId, event: &Event) -> bool {
+        match &*lock(&self.phase) {
+            Phase::Catching { built } => built.listens(node, kind_of(event)),
+            _ => false,
+        }
+    }
+
+    fn kept_events_done(&self) {
+        let mut phase = lock(&self.phase);
+        if matches!(*phase, Phase::Catching { .. }) {
+            *phase = Phase::Running;
+        }
+    }
+
+    fn fetch(&self, id: u32, request: Request) {
+        self.host.fetch(id, request);
+    }
+
+    fn storage_get(&self, key: &str) -> Option<Vec<u8>> {
+        self.host.storage_get(key)
+    }
+
+    fn storage_set(&self, key: String, value: Vec<u8>) -> Result<(), String> {
+        self.host.storage_set(key, value)
+    }
+
+    fn storage_remove(&self, key: &str) {
+        self.host.storage_remove(key);
+    }
+}
+
 fn serve(socket: UnixStream) -> io::Result<()> {
     let mut reader = socket.try_clone()?;
     let browser = Arc::new(Mutex::new(socket));
     let storage = Arc::new(Mutex::new(Storage::default()));
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
-    // Documents that are still arriving.
-    let mut documents: HashMap<InstanceId, (Reader, Host)> = HashMap::new();
-    // Shows what a piece of a document added, or says why it cannot be shown.
-    let show = |host: &Host, read: Result<Vec<Vec<Mutation>>, String>| match read {
-        Ok(batches) => {
-            for batch in batches {
-                host.update(AppUpdate::Commit(batch));
-            }
-            true
-        }
-        Err(error) => {
-            let reason = format!("This document cannot be shown: {error}.");
-            host.update(AppUpdate::Stopped(reason));
-            false
-        }
-    };
+    // Documents that are still arriving, or waiting for their app.
+    let mut documents: HashMap<InstanceId, Document> = HashMap::new();
     loop {
         let (message, payload) = read_message::<ToApp>(&mut reader)?;
+        // The document this message is about, taken out while it is dealt
+        // with and put back if there is more to come for it.
+        let mut about = None;
         match message {
             ToApp::Storage => {
                 if let Some(stored) = Storage::decode(&payload) {
@@ -166,26 +370,59 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     // nothing, and shown piece by piece as it arrives.
                     Program::Document(format) => {
                         let mut reader = Reader::new(format);
-                        if show(&host, reader.feed(&payload)) {
-                            documents.insert(instance, (reader, host));
+                        let read = reader.feed(&payload);
+                        let mut document = Document {
+                            reader: Some(reader),
+                            host,
+                            url,
+                            tree: Tree::new(),
+                            app: Wanted::Nothing,
+                            kept: Vec::new(),
+                        };
+                        if document.show(read) {
+                            about = Some((instance, document));
                         }
                     }
                 }
             }
             ToApp::More { instance } => {
-                if let Some((reader, host)) = documents.get_mut(&instance)
-                    && !show(host, reader.feed(&payload))
-                {
-                    documents.remove(&instance);
+                if let Some(mut document) = documents.remove(&instance) {
+                    let read = document.reader.as_mut().map(|reader| reader.feed(&payload));
+                    if read.is_none_or(|read| document.show(read)) {
+                        about = Some((instance, document));
+                    }
                 }
             }
             ToApp::End { instance, complete } => {
-                if let Some((reader, host)) = documents.remove(&instance) {
-                    let rest = match complete {
-                        true => reader.finish(),
-                        false => Err("it stopped arriving before its end".into()),
+                if let Some(mut document) = documents.remove(&instance) {
+                    document.ask_for_app();
+                    let rest = match (document.reader.take(), complete) {
+                        (Some(reader), true) => reader.finish(),
+                        (Some(_), false) => Err("it stopped arriving before its end".into()),
+                        (None, _) => Ok(Vec::new()),
                     };
-                    show(&host, rest);
+                    if document.show(rest) {
+                        about = Some((instance, document));
+                    }
+                }
+            }
+            ToApp::Attach { instance, found } => {
+                if let Some(mut document) = documents.remove(&instance) {
+                    // One that was not asked for, or came twice, is ignored.
+                    if let Wanted::Asked(start) = document.app {
+                        document.app = match found {
+                            true => Wanted::Arrived(payload, start),
+                            false => {
+                                let why = String::from_utf8_lossy(&payload);
+                                document.host.update(AppUpdate::Notice(format!(
+                                    "The page's app could not be loaded: {why}"
+                                )));
+                                document.kept.clear();
+                                Wanted::Nothing
+                            }
+                        };
+                    }
+                    about = Some((instance, document));
                 }
             }
             ToApp::Event {
@@ -195,6 +432,9 @@ fn serve(socket: UnixStream) -> io::Result<()> {
             } => {
                 if let Some(app) = apps.get(&instance) {
                     app.send_event(node, event);
+                } else if let Some(mut document) = documents.remove(&instance) {
+                    document.keep(node, event);
+                    about = Some((instance, document));
                 }
             }
             ToApp::Response { instance, id } => {
@@ -207,6 +447,14 @@ fn serve(socket: UnixStream) -> io::Result<()> {
             ToApp::Close { instance } => {
                 apps.remove(&instance);
                 documents.remove(&instance);
+            }
+        }
+        if let Some((instance, mut document)) = about {
+            document.ask_for_app();
+            if document.ready() {
+                apps.insert(instance, document.take_over());
+            } else if !document.done() {
+                documents.insert(instance, document);
             }
         }
     }

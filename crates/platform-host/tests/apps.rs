@@ -56,6 +56,7 @@ impl Running {
         match self.next_update() {
             AppUpdate::Commit(batch) => self.tree.apply(batch).expect("a valid batch"),
             AppUpdate::Stopped(reason) => panic!("the app stopped: {reason}"),
+            other => panic!("expected a commit, got {other:?}"),
         }
     }
 

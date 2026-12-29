@@ -19,7 +19,7 @@ mod tree;
 
 pub use runtime::{AppHandle, AppHost, AppUpdate, start};
 pub use tree::{
-    MAX_DRAW_COMMANDS, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError,
+    MAX_DRAW_COMMANDS, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError, kind_of,
 };
 
 pub use runtime::bindings::browser::ui::http::{Method, Request, Response};
