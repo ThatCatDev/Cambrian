@@ -1482,7 +1482,7 @@ mod tests {
             ]
         }));
         harness.commit(batch);
-        harness.cx.simulate_event(gpui::ScrollWheelEvent {
+        harness.cx.simulate_event(gpui::ScrollEvent {
             position: point(px(200.0), px(100.0)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-400.0))),
             ..Default::default()
