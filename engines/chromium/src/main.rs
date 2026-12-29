@@ -42,7 +42,8 @@ use std::sync::{LazyLock, Mutex};
 
 use cef::{args::Args, *};
 use engine_ipc::{
-    FromEngine, LoadStatus, OpenView, Permission, ToEngine, read_message, write_message,
+    DownloadState, Edit, FromEngine, LoadStatus, OpenView, Permission, ToEngine, read_message,
+    write_message,
 };
 
 /// Media types the app platform shows and this engine cannot.
@@ -88,6 +89,46 @@ struct View {
     /// the shell.
     permissions: HashMap<u64, Asked>,
     next_permission: u64,
+    /// A list the page has opened over itself (a select's choices): where
+    /// it is, in points, and what Chromium last painted for it.
+    popup_at: Option<Rect>,
+    popup: Option<Popup>,
+    /// File choosers waiting for the user's answer, by the id sent to the shell.
+    choosers: HashMap<u64, FileDialogCallback>,
+    next_chooser: u64,
+    /// The shape of pointer last told to the shell.
+    cursor: engine_ipc::Cursor,
+}
+
+/// What Chromium painted for a list a page opened over itself.
+struct Popup {
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+}
+
+/// Draws `popup` over a frame of `width` by `height` pixels, its top left
+/// corner at `left`, `top`, leaving out what falls outside the frame.
+fn lay_over(
+    frame: &mut [u8],
+    (width, height): (usize, usize),
+    popup: &Popup,
+    (left, top): (i64, i64),
+) {
+    for row in 0..popup.height {
+        let y = top + row as i64;
+        if y < 0 || y >= height as i64 {
+            continue;
+        }
+        let from = (-left).clamp(0, popup.width as i64) as usize;
+        let to = (width as i64 - left).clamp(0, popup.width as i64) as usize;
+        if from >= to {
+            continue;
+        }
+        let source = &popup.pixels[(row * popup.width + from) * 4..(row * popup.width + to) * 4];
+        let start = (y as usize * width + (left + from as i64) as usize) * 4;
+        frame[start..start + source.len()].copy_from_slice(source);
+    }
 }
 
 /// A permission request Chromium is waiting on.
@@ -179,6 +220,220 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> {
             Some(Permissions::new(self.view))
         }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(Menus::new(self.view))
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(Downloads::new(self.view))
+        }
+
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(Finds::new(self.view))
+        }
+
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(Dialogs::new(self.view))
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct Menus {
+        view: ViewId,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            // Chromium's own menu needs a window of its own, which there
+            // is none of here. With nothing in it, it is not shown; the
+            // shell is told what was pressed on and shows one itself.
+            if let Some(model) = model {
+                model.clear();
+            }
+            let Some(params) = params else {
+                return;
+            };
+            let said = |text: CefStringUserfree| {
+                Some(CefString::from(&text).to_string()).filter(|text| !text.is_empty())
+            };
+            let image = (params.media_type() == ContextMenuMediaType::IMAGE)
+                .then(|| said(params.source_url()))
+                .flatten();
+            let menu = FromEngine::ContextMenu {
+                x: params.xcoord() as f32,
+                y: params.ycoord() as f32,
+                link: said(params.link_url()),
+                image,
+                selection: said(params.selection_text()).unwrap_or_default(),
+                editable: params.is_editable() != 0,
+            };
+            send(self.view, menu, &[]);
+        }
+    }
+}
+
+/// Where a download called `name` is saved: the folder `--downloads` names,
+/// or else the user's Downloads folder, under a name nothing there has yet.
+fn download_path(name: &str) -> Option<std::path::PathBuf> {
+    let folder = match argument("downloads") {
+        Some(folder) => std::path::PathBuf::from(folder),
+        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join("Downloads"),
+    };
+    std::fs::create_dir_all(&folder).ok()?;
+    // The name comes from the site: only its last part is used.
+    let name = std::path::Path::new(name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.starts_with('.'))
+        .unwrap_or("download");
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    (0..1000)
+        .map(|copy| match copy {
+            0 => folder.join(name),
+            copy => folder.join(format!("{stem} ({copy}){extension}")),
+        })
+        .find(|path| !path.exists())
+}
+
+wrap_download_handler! {
+    struct Downloads {
+        view: ViewId,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> ::std::os::raw::c_int {
+            let path = download_path(&text(suggested_name));
+            if let (Some(path), Some(callback)) = (path, callback) {
+                let path = path.to_string_lossy();
+                callback.cont(Some(&path.as_ref().into()), 0);
+            }
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            _callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else {
+                return;
+            };
+            let path = CefString::from(&item.full_path()).to_string();
+            // Before it has somewhere to go there is nothing to show.
+            if path.is_empty() {
+                return;
+            }
+            let state = if item.is_complete() != 0 {
+                DownloadState::Complete
+            } else if item.is_canceled() != 0 || item.is_interrupted() != 0 {
+                DownloadState::Failed
+            } else {
+                DownloadState::Arriving
+            };
+            let download = FromEngine::Download {
+                id: item.id(),
+                path,
+                received: item.received_bytes().max(0) as u64,
+                total: Some(item.total_bytes()).filter(|total| *total > 0).map(|total| total as u64),
+                state,
+            };
+            send(self.view, download, &[]);
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct Finds {
+        view: ViewId,
+    }
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: ::std::os::raw::c_int,
+            count: ::std::os::raw::c_int,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: ::std::os::raw::c_int,
+            _final_update: ::std::os::raw::c_int,
+        ) {
+            // Chromium says how many before it says which one is current,
+            // and not always in its last word: each is passed on.
+            let found = FromEngine::Found {
+                matches: count.max(0) as u32,
+                current: active_match_ordinal.max(0) as u32,
+            };
+            send(self.view, found, &[]);
+        }
+    }
+}
+
+wrap_dialog_handler! {
+    struct Dialogs {
+        view: ViewId,
+    }
+
+    impl DialogHandler {
+        fn on_file_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            mode: FileDialogMode,
+            _title: Option<&CefString>,
+            _default_file_path: Option<&CefString>,
+            _accept_filters: Option<&mut CefStringList>,
+            _accept_extensions: Option<&mut CefStringList>,
+            _accept_descriptions: Option<&mut CefStringList>,
+            callback: Option<&mut FileDialogCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(callback) = callback else {
+                return 0;
+            };
+            // Only choosing files to hand to the page; a page asking where
+            // to save is refused.
+            let multiple = mode == FileDialogMode::OPEN_MULTIPLE;
+            if !multiple && mode != FileDialogMode::OPEN {
+                callback.cancel();
+                return 1;
+            }
+            let id = with_view(self.view, |view| {
+                let id = view.next_chooser;
+                view.next_chooser += 1;
+                view.choosers.insert(id, callback.clone());
+                id
+            });
+            match id {
+                Some(id) => send(self.view, FromEngine::ChooseFiles { id, multiple }, &[]),
+                None => callback.cancel(),
+            }
+            1
+        }
     }
 }
 
@@ -215,6 +470,25 @@ wrap_render_handler! {
             1
         }
 
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+            if show == 0 {
+                with_view(self.view, |view| {
+                    view.popup_at = None;
+                    view.popup = None;
+                });
+                // The page as it is without the list.
+                if let Some(host) = host(self.view) {
+                    host.invalidate(PaintElementType::VIEW);
+                }
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                with_view(self.view, |view| view.popup_at = Some(rect.clone()));
+            }
+        }
+
         fn on_paint(
             &self,
             _browser: Option<&mut Browser>,
@@ -224,15 +498,40 @@ wrap_render_handler! {
             width: ::std::os::raw::c_int,
             height: ::std::os::raw::c_int,
         ) {
-            // Only the page itself; a pop-up such as a select's list is
-            // painted apart and not shown yet.
-            if type_ != PaintElementType::VIEW || buffer.is_null() || width <= 0 || height <= 0 {
+            if buffer.is_null() || width <= 0 || height <= 0 {
                 return;
             }
             let (width, height) = (width as usize, height as usize);
             // SAFETY: Chromium hands over `width * height` four-byte pixels
             // that stay valid for this call.
             let pixels = unsafe { std::slice::from_raw_parts(buffer, width * height * 4) };
+            // A list the page opened over itself is painted apart. It is
+            // kept, and the page asked for again to be shown with it.
+            if type_ != PaintElementType::VIEW {
+                let popup = Popup {
+                    pixels: pixels.to_vec(),
+                    width,
+                    height,
+                };
+                with_view(self.view, |view| view.popup = Some(popup));
+                if let Some(host) = host(self.view) {
+                    host.invalidate(PaintElementType::VIEW);
+                }
+                return;
+            }
+            // The page with its list laid over it, if it has one open.
+            let with_popup = with_view(self.view, |view| {
+                let (at, popup) = (view.popup_at.as_ref()?, view.popup.as_ref()?);
+                let mut frame = pixels.to_vec();
+                let corner = (
+                    (at.x as f32 * view.scale).round() as i64,
+                    (at.y as f32 * view.scale).round() as i64,
+                );
+                lay_over(&mut frame, (width, height), popup, corner);
+                Some(frame)
+            })
+            .flatten();
+            let pixels = with_popup.as_deref().unwrap_or(pixels);
 
             #[cfg(target_os = "macos")]
             {
@@ -279,6 +578,49 @@ wrap_display_handler! {
                 send(self.view, no_icon, &[]);
                 report_history(self.view);
             }
+        }
+
+        fn on_cursor_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cursor: *mut u8,
+            type_: CursorType,
+            _custom_cursor_info: Option<&CursorInfo>,
+        ) -> ::std::os::raw::c_int {
+            use engine_ipc::Cursor;
+            let kind = match type_ {
+                CursorType::HAND => Cursor::Pointer,
+                CursorType::IBEAM => Cursor::Text,
+                CursorType::CROSS => Cursor::Crosshair,
+                CursorType::GRAB => Cursor::Grab,
+                CursorType::GRABBING => Cursor::Grabbing,
+                CursorType::NOTALLOWED => Cursor::NotAllowed,
+                CursorType::COLUMNRESIZE => Cursor::ResizeColumn,
+                CursorType::ROWRESIZE => Cursor::ResizeRow,
+                CursorType::EASTWESTRESIZE => Cursor::ResizeLeftRight,
+                CursorType::NORTHSOUTHRESIZE => Cursor::ResizeUpDown,
+                _ => Cursor::Default,
+            };
+            let changed = with_view(self.view, |view| {
+                std::mem::replace(&mut view.cursor, kind) != kind
+            });
+            if changed == Some(true) {
+                send(self.view, FromEngine::Cursor { kind }, &[]);
+            }
+            1
+        }
+
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            send(self.view, FromEngine::Status { text: text(value) }, &[]);
+        }
+
+        fn on_fullscreen_mode_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            fullscreen: ::std::os::raw::c_int,
+        ) {
+            let on = fullscreen != 0;
+            send(self.view, FromEngine::Fullscreen { on }, &[]);
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -710,6 +1052,11 @@ wrap_task! {
                         surfaces,
                         permissions: HashMap::new(),
                         next_permission: 1,
+                        popup_at: None,
+                        popup: None,
+                        choosers: HashMap::new(),
+                        next_chooser: 1,
+                        cursor: engine_ipc::Cursor::Default,
                     },
                 );
             });
@@ -932,6 +1279,57 @@ fn obey(view: ViewId, command: ToEngine) {
         ToEngine::Stop => {
             if let Some(browser) = browser(view) {
                 browser.stop_load();
+            }
+        }
+        ToEngine::Edit { action } => {
+            if let Some(frame) = browser(view).and_then(|browser| browser.focused_frame()) {
+                match action {
+                    Edit::Undo => frame.undo(),
+                    Edit::Redo => frame.redo(),
+                    Edit::Cut => frame.cut(),
+                    Edit::Copy => frame.copy(),
+                    Edit::Paste => frame.paste(),
+                    Edit::SelectAll => frame.select_all(),
+                }
+            }
+        }
+        ToEngine::Find {
+            query,
+            forward,
+            next,
+        } => {
+            if let Some(host) = host(view) {
+                let query = query.as_str().into();
+                host.find(Some(&query), forward.into(), 0, next.into());
+                // A new search marks the matches and settles on none of
+                // them; a step from there is the first.
+                if !next {
+                    host.find(Some(&query), forward.into(), 0, 1);
+                }
+            }
+        }
+        ToEngine::StopFind => {
+            if let Some(host) = host(view) {
+                host.stop_finding(1);
+            }
+        }
+        ToEngine::FilesChosen { id, paths } => {
+            let waiting = with_view(view, |view| view.choosers.remove(&id)).flatten();
+            if let Some(callback) = waiting {
+                if paths.is_empty() {
+                    callback.cancel();
+                } else {
+                    let mut chosen = CefStringList::new();
+                    for path in &paths {
+                        chosen.append(path);
+                    }
+                    callback.cont(Some(&mut chosen));
+                }
+            }
+        }
+        ToEngine::ExitFullscreen => {
+            if let Some(host) = host(view) {
+                host.exit_fullscreen(1);
             }
         }
         ToEngine::SetZoom { factor } => {

@@ -21,6 +21,36 @@ pub enum TabRequest {
     OpenTab(String),
     /// The engine's page went to a URL that it says is an app.
     OpenApp(String),
+    /// The user asked for the menu of what is under the pointer.
+    Menu(PageMenu),
+    /// News of a file being saved.
+    Download(Download),
+    /// The page asks the user to choose files.
+    ChooseFiles { id: u64, multiple: bool },
+    /// The page went into full screen, or came out.
+    Fullscreen(bool),
+}
+
+/// What the user pressed on when they asked for a page's menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageMenu {
+    /// Where in the page, in points from its top left corner.
+    pub x: f32,
+    pub y: f32,
+    pub link: Option<String>,
+    pub image: Option<String>,
+    pub selection: String,
+    pub editable: bool,
+}
+
+/// A file being saved, or one that has been.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Download {
+    pub id: u32,
+    pub path: String,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub state: engine_ipc::DownloadState,
 }
 
 pub struct Tab {
@@ -76,6 +106,15 @@ pub struct Tab {
     pub error: Option<String>,
     /// Permission requests the user has not answered, oldest first.
     pub permission_requests: VecDeque<(u64, Permission)>,
+    /// The shape the engine's page wants the pointer to have.
+    pub cursor: engine_ipc::Cursor,
+    /// What the engine's page says the pointer is over: a link's address.
+    pub status: String,
+    /// How many matches a search of the engine's page has, and which is
+    /// the current one.
+    pub found: (u32, u32),
+    /// Whether the engine's page has asked to fill the screen.
+    pub fullscreen: bool,
 }
 
 /// The native view that displays shared GPU surfaces, once one has arrived.
@@ -152,6 +191,10 @@ impl Tab {
             recorded: None,
             error,
             permission_requests: VecDeque::new(),
+            cursor: engine_ipc::Cursor::Default,
+            status: String::new(),
+            found: (0, 0),
+            fullscreen: false,
         }
     }
 
@@ -438,7 +481,52 @@ impl Tab {
                     replace_image(&mut self.frame, Some(frame), window, cx);
                 }
             }
-            FromEngine::UrlChanged { url } => self.url = url,
+            FromEngine::UrlChanged { url } => {
+                self.url = url;
+                self.status.clear();
+            }
+            FromEngine::Cursor { kind } => self.cursor = kind,
+            FromEngine::Status { text } => self.status = text,
+            FromEngine::Found { matches, current } => self.found = (matches, current),
+            FromEngine::ContextMenu {
+                x,
+                y,
+                link,
+                image,
+                selection,
+                editable,
+            } => {
+                return Some(TabRequest::Menu(PageMenu {
+                    x,
+                    y,
+                    link,
+                    image,
+                    selection,
+                    editable,
+                }));
+            }
+            FromEngine::Download {
+                id,
+                path,
+                received,
+                total,
+                state,
+            } => {
+                return Some(TabRequest::Download(Download {
+                    id,
+                    path,
+                    received,
+                    total,
+                    state,
+                }));
+            }
+            FromEngine::ChooseFiles { id, multiple } => {
+                return Some(TabRequest::ChooseFiles { id, multiple });
+            }
+            FromEngine::Fullscreen { on } => {
+                self.fullscreen = on;
+                return Some(TabRequest::Fullscreen(on));
+            }
             FromEngine::TitleChanged { title } => self.title = title,
             FromEngine::LoadStatus { status } => {
                 self.loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);

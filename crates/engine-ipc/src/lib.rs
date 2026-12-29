@@ -91,6 +91,65 @@ pub enum ToEngine {
     Shutdown,
     /// Gives up loading the page, leaving what has arrived of it.
     Stop,
+    /// Does to the page's selection or focused field what the Edit menu does.
+    Edit {
+        action: Edit,
+    },
+    /// Looks for `query` in the page and marks what is found: the first
+    /// match, or with `next` the one after (or before) the current one.
+    Find {
+        query: String,
+        forward: bool,
+        next: bool,
+    },
+    /// Ends a search and takes its marks away.
+    StopFind,
+    /// The user's answer to a [`FromEngine::ChooseFiles`]: the files
+    /// chosen, or none if they chose not to.
+    FilesChosen {
+        id: u64,
+        paths: Vec<String>,
+    },
+    /// Takes the page out of full screen.
+    ExitFullscreen,
+}
+
+/// What the Edit menu can do to a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edit {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// The shape the pointer should take over the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Cursor {
+    #[default]
+    Default,
+    /// Over a link or button.
+    Pointer,
+    /// Over text that can be selected or edited.
+    Text,
+    Crosshair,
+    Grab,
+    Grabbing,
+    NotAllowed,
+    ResizeColumn,
+    ResizeRow,
+    ResizeLeftRight,
+    ResizeUpDown,
+}
+
+/// How far a download has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DownloadState {
+    Arriving,
+    Complete,
+    Failed,
 }
 
 /// Messages an engine process sends to the shell.
@@ -155,6 +214,55 @@ pub enum FromEngine {
     },
     Crashed {
         reason: String,
+    },
+    /// The pointer should look like this while it is over the page.
+    Cursor {
+        kind: Cursor,
+    },
+    /// What the page says about what the pointer is over: the address of a
+    /// link, usually. Empty when there is nothing to say.
+    Status {
+        text: String,
+    },
+    /// The user asked for the menu of what is under the pointer, at this
+    /// place in the page, in points.
+    ContextMenu {
+        x: f32,
+        y: f32,
+        /// The address of the link there, if it is one.
+        link: Option<String>,
+        /// The address of the image there, if it is one.
+        image: Option<String>,
+        /// The text selected in the page.
+        selection: String,
+        /// Whether it is somewhere text can be typed.
+        editable: bool,
+    },
+    /// A file is being saved, or has been, or could not be.
+    Download {
+        id: u32,
+        /// Where it is being saved.
+        path: String,
+        received: u64,
+        /// Its whole size, when the server said.
+        total: Option<u64>,
+        state: DownloadState,
+    },
+    /// How a search of the page stands: how many matches, and which of
+    /// them is the current one, counting from one.
+    Found {
+        matches: u32,
+        current: u32,
+    },
+    /// The page asks the user to choose a file, or with `multiple` several.
+    /// Answered with [`ToEngine::FilesChosen`].
+    ChooseFiles {
+        id: u64,
+        multiple: bool,
+    },
+    /// The page went into full screen, or came out of it.
+    Fullscreen {
+        on: bool,
     },
 }
 

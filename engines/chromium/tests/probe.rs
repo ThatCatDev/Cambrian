@@ -50,7 +50,31 @@ struct State {
     opened_tabs: Vec<String>,
     app_documents: Vec<String>,
     permission_requests: Vec<(u64, engine_ipc::Permission)>,
+    /// Blue, green and red of the latest full-size frame's pixel at
+    /// [`LIST_AT`], where a select's list opens.
+    list_pixel: Option<[u8; 3]>,
+    cursor: Option<engine_ipc::Cursor>,
+    status: String,
+    menus: Vec<(Option<String>, String, bool)>,
+    finds: Vec<(u32, u32)>,
+    downloads: Vec<(String, u64, engine_ipc::DownloadState)>,
+    file_requests: Vec<(u64, bool)>,
 }
+
+/// A place under the select of [`BASICS`], which its open list covers.
+const LIST_AT: (usize, usize) = (60, 175);
+
+/// A link, a select with a long list, a field, and words to look for.
+const BASICS: &str = r#"<!doctype html><title>Probe basics</title>
+<style>body{margin:0;background:#0f0} a{display:block;height:100px;background:#f00}
+select{display:block;width:400px;height:40px;margin:0} input{display:block;width:400px;height:40px;box-sizing:border-box;margin:60px 0 0}</style>
+<a href="/second">go</a>
+<select><option>one<option>two<option>three<option>four<option>five<option>six</select>
+<input type="file" multiple>
+<p>needle and needle and one more needle</p>"#;
+
+/// Something to save, not to show.
+const FILE: &str = "saved by the probe";
 
 /// Repaints the whole page on every animation frame.
 const ANIMATED: &str = r#"<!doctype html><title>Probe animated</title>
@@ -110,6 +134,7 @@ impl Process {
         let child = Command::new(engine_program())
             .arg(format!("--profile={}", profile.display()))
             .arg("--ephemeral")
+            .arg(format!("--downloads={}", profile.join("saved").display()))
             .stdin(Stdio::from(OwnedFd::from(listener)))
             .spawn()
             .unwrap();
@@ -231,6 +256,8 @@ impl Engine {
                     height: HEIGHT,
                 } => {
                     self.state.top_left = Some([payload[0], payload[1], payload[2]]);
+                    let at = (LIST_AT.1 * WIDTH as usize + LIST_AT.0) * 4;
+                    self.state.list_pixel = Some([payload[at], payload[at + 1], payload[at + 2]]);
                     self.state.frames += 1;
                 }
                 FromEngine::Frame { .. } => self.state.frames += 1,
@@ -261,6 +288,25 @@ impl Engine {
                     self.state.permission_requests.push((id, feature));
                 }
                 FromEngine::Crashed { reason } => panic!("engine reported a crash: {reason}"),
+                FromEngine::Cursor { kind } => self.state.cursor = Some(kind),
+                FromEngine::Status { text } => self.state.status = text,
+                FromEngine::ContextMenu {
+                    link,
+                    selection,
+                    editable,
+                    ..
+                } => self.state.menus.push((link, selection, editable)),
+                FromEngine::Found { matches, current } => self.state.finds.push((matches, current)),
+                FromEngine::Download {
+                    path,
+                    received,
+                    state,
+                    ..
+                } => self.state.downloads.push((path, received, state)),
+                FromEngine::ChooseFiles { id, multiple } => {
+                    self.state.file_requests.push((id, multiple));
+                }
+                FromEngine::Fullscreen { .. } => {}
             }
         }
     }
@@ -323,6 +369,8 @@ fn respond(mut stream: TcpStream) {
         Some("/doc.page") => DOCUMENT,
         Some("/doc.pagec") => COMPILED_DOCUMENT,
         Some("/links-to-app") => LINKS_TO_APP,
+        Some("/basics") => BASICS,
+        Some("/file.bin") => FILE,
         _ => "",
     };
     let status = if body.is_empty() {
@@ -334,6 +382,9 @@ fn respond(mut stream: TcpStream) {
         APP => "application/wasm",
         DOCUMENT => "text/vnd.browser.document",
         COMPILED_DOCUMENT => "Application/Vnd.Browser.Document-Stream",
+        FILE => {
+            "application/octet-stream\r\nContent-Disposition: attachment; filename=\"probe.bin\""
+        }
         _ => "text/html",
     };
     let _ = write!(
@@ -635,6 +686,103 @@ fn reports_the_icon_and_hands_new_views_to_the_shell() {
     engine.wait_until("a new tab request", |state| !state.opened_tabs.is_empty());
     assert_eq!(engine.state.opened_tabs, [format!("{base}/second")]);
     assert_eq!(engine.state.url, format!("{base}/extras"));
+}
+
+#[test]
+fn does_what_pages_expect_of_a_browser() {
+    use engine_ipc::{Cursor, DownloadState};
+    let base = serve_pages();
+    let mut engine = Engine::spawn(None);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/basics"),
+    });
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 0, 255]) && state.list_pixel == Some([0, 255, 0])
+    });
+    let press = |engine: &mut Engine, x: f32, y: f32, button: MouseButton| {
+        engine.send(ToEngine::MouseMove { x, y });
+        for down in [true, false] {
+            engine.send(ToEngine::MouseButton { x, y, button, down });
+        }
+    };
+
+    // Over a link the pointer is a hand, and the page says where it goes.
+    engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
+    engine.wait_until("the pointer to change", |state| {
+        state.cursor == Some(Cursor::Pointer)
+    });
+    let link = format!("{base}/second");
+    engine.wait_until("where the link goes", |state| state.status == link);
+
+    // The other button asks the shell for a menu, saying what is there.
+    press(&mut engine, 200.0, 50.0, MouseButton::Secondary);
+    engine.wait_until("a menu", |state| !state.menus.is_empty());
+    assert_eq!(engine.state.menus, [(Some(link), String::new(), false)]);
+    assert_eq!(engine.state.url, format!("{base}/basics"));
+
+    // A select's list is painted over the page.
+    press(&mut engine, 200.0, 120.0, MouseButton::Primary);
+    engine.wait_until("the list to open", |state| {
+        state.list_pixel.is_some_and(|pixel| pixel != [0, 255, 0])
+    });
+    engine.send(ToEngine::Key {
+        key: engine_ipc::Key::Named(engine_ipc::NamedKey::Escape),
+        modifiers: engine_ipc::Modifiers::default(),
+        down: true,
+    });
+    engine.wait_until("the list to close", |state| {
+        state.list_pixel == Some([0, 255, 0])
+    });
+
+    // Looking for words says how many there are.
+    engine.send(ToEngine::Find {
+        query: "needle".into(),
+        forward: true,
+        next: false,
+    });
+    engine.wait_until("what was found", |state| {
+        state.finds.last() == Some(&(3, 1))
+    });
+    engine.send(ToEngine::Find {
+        query: "needle".into(),
+        forward: true,
+        next: true,
+    });
+    engine.wait_until("the next one", |state| state.finds.last() == Some(&(3, 2)));
+    engine.send(ToEngine::StopFind);
+
+    // A field for files asks the shell which, and waits.
+    press(&mut engine, 60.0, 220.0, MouseButton::Primary);
+    engine.wait_until("a request for files", |state| {
+        !state.file_requests.is_empty()
+    });
+    let (id, multiple) = engine.state.file_requests[0];
+    assert!(multiple);
+    engine.send(ToEngine::FilesChosen {
+        id,
+        paths: Vec::new(),
+    });
+
+    // What cannot be shown is saved, and the page stays.
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/file.bin"),
+    });
+    engine.wait_until("the file to be saved", |state| {
+        state
+            .downloads
+            .iter()
+            .any(|(_, _, state)| *state == DownloadState::Complete)
+    });
+    let (path, received, _) = engine.state.downloads.last().unwrap().clone();
+    assert!(path.ends_with("/saved/probe.bin"), "{path}");
+    assert_eq!(received as usize, FILE.len());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
 }
 
 #[test]

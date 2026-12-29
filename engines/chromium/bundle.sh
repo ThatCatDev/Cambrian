@@ -57,7 +57,15 @@ PLIST
 }
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
-cp "$built/browser-chromium" "$app/Contents/MacOS/browser-chromium"
+# A program is put in place as a new file, never written over the old one:
+# macOS remembers the signature of a file it has run, and kills a program
+# whose contents changed under that memory.
+place() { # <from> <to>
+    rm -f "$2"
+    cp "$1" "$2"
+}
+
+place "$built/browser-chromium" "$app/Contents/MacOS/browser-chromium"
 plist "$app/Contents/Info.plist" browser-chromium dev.browser.chromium
 
 # The framework is large and does not change between builds: copied once,
@@ -71,7 +79,7 @@ for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
     name="browser-chromium Helper$kind"
     helper="$app/Contents/Frameworks/$name.app"
     mkdir -p "$helper/Contents/MacOS"
-    cp "$built/browser-chromium-helper" "$helper/Contents/MacOS/$name"
+    place "$built/browser-chromium-helper" "$helper/Contents/MacOS/$name"
     plist "$helper/Contents/Info.plist" "$name" dev.browser.chromium.helper
 done
 

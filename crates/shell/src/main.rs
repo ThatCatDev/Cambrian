@@ -7,6 +7,7 @@ mod fetch;
 mod history;
 #[cfg(target_os = "macos")]
 mod page_layer;
+mod page_ui;
 mod tab;
 mod visited;
 
@@ -183,6 +184,12 @@ struct Browser {
     tools_window: Option<gpui::WindowHandle<ToolsWindow>>,
     /// The tools for the app the active tab shows, while they are open.
     devtools: Option<gpui::Entity<DevTools>>,
+    /// The menu of what the user pressed on in the page, while it shows.
+    page_menu: Option<tab::PageMenu>,
+    /// Files saved in this run, the newest last, and whether the bar that
+    /// lists them is showing.
+    downloads: Vec<tab::Download>,
+    downloads_shown: bool,
 }
 
 impl Browser {
@@ -213,6 +220,9 @@ impl Browser {
             menu_closed: None,
             site_info_open: false,
             site_info_closed: None,
+            page_menu: None,
+            downloads: Vec::new(),
+            downloads_shown: false,
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -491,21 +501,42 @@ impl Browser {
     /// the matches when `step` says which way.
     fn find(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
         let app = self.active_tab().app().cloned();
-        let (Some(bar), Some(app)) = (&mut self.find, app) else {
+        let Some(bar) = &mut self.find else {
             return;
         };
-        bar.status = app.update(cx, |app, cx| match step {
-            Some(forward) => app.find_step(forward, cx),
-            None => app.find(&bar.query, cx),
-        });
+        match app {
+            Some(app) => {
+                bar.status = app.update(cx, |app, cx| match step {
+                    Some(forward) => app.find_step(forward, cx),
+                    None => app.find(&bar.query, cx),
+                });
+            }
+            // A web page is searched by its engine, which says what it found.
+            None => {
+                let command = match bar.query.is_empty() {
+                    true => ToEngine::StopFind,
+                    false => ToEngine::Find {
+                        query: bar.query.clone(),
+                        forward: step.unwrap_or(true),
+                        next: step.is_some(),
+                    },
+                };
+                let tab = self.active_tab_mut();
+                tab.found = (0, 0);
+                tab.send(command);
+            }
+        }
         cx.notify();
     }
 
     /// Closes the find bar and clears its marks from the page.
     fn end_find(&mut self, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
-            if let Some(app) = self.active_tab().app().cloned() {
-                app.update(cx, |app, cx| app.find("", cx));
+            match self.active_tab().app().cloned() {
+                Some(app) => {
+                    app.update(cx, |app, cx| app.find("", cx));
+                }
+                None => self.send(ToEngine::StopFind),
             }
             cx.notify();
         }
@@ -548,14 +579,17 @@ impl Browser {
 
     fn render_find_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bar = self.find.as_ref()?;
-        let status = if self.active_tab().app().is_none() {
-            "Find works in apps and documents so far, not in web pages".to_owned()
-        } else if bar.query.is_empty() {
+        let tab = self.active_tab();
+        let (current, total) = match tab.app() {
+            Some(_) => (bar.status.current, bar.status.total),
+            None => (tab.found.1 as usize, tab.found.0 as usize),
+        };
+        let status = if bar.query.is_empty() {
             String::new()
-        } else if bar.status.total == 0 {
+        } else if total == 0 {
             "No matches".to_owned()
         } else {
-            format!("{} of {}", bar.status.current, bar.status.total)
+            format!("{current} of {total}")
         };
         let focused = self.find_focus.is_focused(window);
         Some(
@@ -809,6 +843,20 @@ impl Browser {
                 match request {
                     Some(TabRequest::OpenTab(url)) => self.open_tab(url, window, cx),
                     Some(TabRequest::OpenApp(url)) => self.navigate(index, url, true, window, cx),
+                    Some(TabRequest::Menu(menu)) if is_active => {
+                        self.page_menu = Some(menu);
+                    }
+                    Some(TabRequest::Menu(_)) => {}
+                    Some(TabRequest::Download(download)) => self.note_download(download),
+                    Some(TabRequest::ChooseFiles { id, multiple }) => {
+                        self.choose_files(self.tabs[index].id, id, multiple, window, cx);
+                    }
+                    Some(TabRequest::Fullscreen(on)) if is_active => {
+                        if window.is_fullscreen() != on {
+                            window.toggle_fullscreen();
+                        }
+                    }
+                    Some(TabRequest::Fullscreen(_)) => {}
                     None => {}
                 }
                 self.note_visit(index);
@@ -935,6 +983,13 @@ impl Browser {
         if down && keystroke.key == "escape" && self.active_tab().is_loading() {
             self.stop_loading(cx);
         }
+        if down && keystroke.key == "escape" {
+            self.page_menu = None;
+            if self.active_tab().fullscreen {
+                self.send(ToEngine::ExitFullscreen);
+            }
+            cx.notify();
+        }
         let Some(key) = engine_key(keystroke) else {
             return;
         };
@@ -962,8 +1017,20 @@ impl Browser {
     ) {
         if down {
             self.address_draft = None;
+            self.page_menu = None;
             window.focus(&self.page_focus, cx);
             cx.notify();
+        }
+        // A link pressed with the command key held, or with the middle
+        // button, opens in a tab behind this one, and the page hears
+        // nothing of the press.
+        let aside = button == MouseButton::Middle
+            || (button == MouseButton::Left && window.modifiers().platform);
+        if aside && let Some(link) = self.hovered_link() {
+            if down {
+                self.open_tab_behind(link, window, cx);
+            }
+            return;
         }
         let button = match button {
             MouseButton::Left => engine_ipc::MouseButton::Primary,
@@ -1786,6 +1853,7 @@ impl Browser {
             .absolute()
             .size_full()
             .occlude()
+            .cursor(page_ui::cursor_style(tab.cursor))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
                 let (x, y) = this.page_point(event.position, window);
                 this.send(ToEngine::MouseMove { x, y });
@@ -1870,6 +1938,8 @@ impl Browser {
                 page.child(div().absolute().size_full().child(view))
             })
             .child(input)
+            .children(self.render_link_preview(cx))
+            .children(self.render_page_menu(cx))
             .when_some(tab.error.clone(), |page, error| {
                 page.child(
                     div()
@@ -1923,7 +1993,10 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step_tab(false, window, cx);
             }))
-            .child(self.render_bar(window, cx))
+            // A page that fills the screen has it to itself.
+            .when(!self.active_tab().fullscreen, |root| {
+                root.child(self.render_bar(window, cx))
+            })
             .children(self.render_find_bar(window, cx))
             .children(self.render_permission_prompt(cx))
             .child({
@@ -1941,6 +2014,7 @@ impl Render for Browser {
                     Dock::Bottom | Dock::Window => body.flex_col().child(page).children(tools),
                 }
             })
+            .children(self.render_downloads(cx))
     }
 }
 
@@ -2635,6 +2709,211 @@ mod tests {
         harness.cx.dispatch_action(StopLoading);
         harness.cx.dispatch_action(StopLoading);
         assert_eq!(harness.sent(0), [ToEngine::Stop]);
+    }
+
+    #[gpui::test]
+    fn a_page_has_a_menu_for_what_was_pressed_on(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let on_a_link = FromEngine::ContextMenu {
+            x: 40.0,
+            y: 30.0,
+            link: Some("https://example.org/next".into()),
+            image: None,
+            selection: String::new(),
+            editable: false,
+        };
+        harness.engine_says(0, on_a_link.clone());
+        // The link opens in a tab behind the one showing.
+        let row = harness.cx.debug_bounds("page-menu-OpenLink").expect("row");
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        let (tabs, active) = harness.tabs();
+        assert_eq!(tabs[1], "https://example.org/next");
+        assert_eq!(active, 0);
+        assert!(harness.cx.debug_bounds("page-menu").is_none());
+
+        // Its address can be copied instead.
+        harness.engine_says(0, on_a_link);
+        let row = harness.cx.debug_bounds("page-menu-CopyLink").expect("row");
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        let copied = harness
+            .cx
+            .read_from_clipboard()
+            .and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("https://example.org/next"));
+
+        // In a field, the menu edits; what it does is the engine's to do.
+        harness.sent(0);
+        let in_a_field = FromEngine::ContextMenu {
+            x: 40.0,
+            y: 30.0,
+            link: None,
+            image: None,
+            selection: String::new(),
+            editable: true,
+        };
+        harness.engine_says(0, in_a_field);
+        assert!(harness.cx.debug_bounds("page-menu-OpenLink").is_none());
+        let paste = harness
+            .cx
+            .debug_bounds("page-menu-Edit(Paste)")
+            .expect("row");
+        harness
+            .cx
+            .simulate_click(paste.center(), Modifiers::default());
+        let edit = ToEngine::Edit {
+            action: engine_ipc::Edit::Paste,
+        };
+        assert!(harness.sent(0).contains(&edit));
+    }
+
+    #[test]
+    fn a_menu_offers_what_suits_what_was_pressed_on() {
+        use page_ui::{MenuAct, menu_rows};
+        let menu = |link: bool, selection: &str, editable| tab::PageMenu {
+            x: 0.0,
+            y: 0.0,
+            link: link.then(|| "https://example.org/".to_owned()),
+            image: None,
+            selection: selection.to_owned(),
+            editable,
+        };
+        let acts = |menu: &tab::PageMenu| -> Vec<MenuAct> {
+            menu_rows(menu, (true, false))
+                .into_iter()
+                .flatten()
+                .filter(|row| row.2)
+                .map(|row| row.0)
+                .collect()
+        };
+        // On nothing in particular: moving about. Forward has nowhere to go.
+        assert_eq!(
+            acts(&menu(false, "", false)),
+            [MenuAct::Back, MenuAct::Reload, MenuAct::Inspect]
+        );
+        assert_eq!(
+            acts(&menu(false, "some words", false)),
+            [
+                MenuAct::Edit(engine_ipc::Edit::Copy),
+                MenuAct::Search,
+                MenuAct::Inspect
+            ]
+        );
+        // With nothing selected in a field there is nothing to cut or copy.
+        assert_eq!(
+            acts(&menu(false, "", true)),
+            [
+                MenuAct::Edit(engine_ipc::Edit::Paste),
+                MenuAct::Edit(engine_ipc::Edit::SelectAll),
+                MenuAct::Inspect
+            ]
+        );
+        assert_eq!(
+            acts(&menu(true, "", false))[..2],
+            [MenuAct::OpenLink, MenuAct::CopyLink]
+        );
+    }
+
+    #[gpui::test]
+    fn a_link_pressed_with_the_command_key_opens_behind(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        harness.engine_says(
+            0,
+            FromEngine::Status {
+                text: "https://example.org/aside".into(),
+            },
+        );
+        // Where it goes is shown while the pointer is over it.
+        assert!(harness.cx.debug_bounds("link-preview").is_some());
+        let middle = harness.page_bounds().center();
+        harness.cx.simulate_click(middle, Modifiers::command());
+        harness.cx.run_until_parked();
+        let (tabs, active) = harness.tabs();
+        assert_eq!(tabs[1], "https://example.org/aside");
+        assert_eq!(active, 0);
+        // The page heard nothing of the press.
+        let pressed = |command: &ToEngine| matches!(command, ToEngine::MouseButton { .. });
+        assert!(!harness.sent(0).iter().any(pressed));
+    }
+
+    #[gpui::test]
+    fn a_web_page_is_searched_by_its_engine(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        harness.cx.simulate_keystrokes("cmd-f");
+        harness.cx.simulate_input("ab");
+        let find = |query: &str, next| ToEngine::Find {
+            query: query.into(),
+            forward: true,
+            next,
+        };
+        // (The find bar takes room from the page, which is told its new size.)
+        let mut sent = harness.sent(0);
+        sent.retain(|command| !matches!(command, ToEngine::Resize { .. }));
+        assert_eq!(sent, [find("a", false), find("ab", false)]);
+        harness.engine_says(
+            0,
+            FromEngine::Found {
+                matches: 7,
+                current: 2,
+            },
+        );
+        let found = harness
+            .browser
+            .read_with(harness.cx, |browser, _| browser.active_tab().found);
+        assert_eq!(found, (7, 2));
+        harness.cx.simulate_keystrokes("enter");
+        assert_eq!(harness.sent(0), [find("ab", true)]);
+        harness.cx.simulate_keystrokes("escape");
+        assert!(harness.sent(0).contains(&ToEngine::StopFind));
+    }
+
+    #[gpui::test]
+    fn files_being_saved_are_listed_under_the_page(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let news = |received, state| FromEngine::Download {
+            id: 4,
+            path: "/Users/someone/Downloads/report.pdf".into(),
+            received,
+            total: Some(2_000_000),
+            state,
+        };
+        assert!(harness.cx.debug_bounds("downloads").is_none());
+        harness.engine_says(0, news(500_000, engine_ipc::DownloadState::Arriving));
+        harness.engine_says(0, news(2_000_000, engine_ipc::DownloadState::Complete));
+        assert!(harness.cx.debug_bounds("download-4").is_some());
+        let (count, said) = harness.browser.read_with(harness.cx, |browser, _| {
+            (
+                browser.downloads.len(),
+                page_ui::progress(&browser.downloads[0]),
+            )
+        });
+        assert_eq!((count, said.as_str()), (1, "2.0 MB"));
+        let close = harness.cx.debug_bounds("downloads-close").expect("button");
+        harness
+            .cx
+            .simulate_click(close.center(), Modifiers::default());
+        assert!(harness.cx.debug_bounds("downloads").is_none());
+    }
+
+    #[gpui::test]
+    fn a_page_that_fills_the_screen_has_no_bar_over_it(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        assert!(harness.cx.debug_bounds("reload").is_some());
+        harness.engine_says(0, FromEngine::Fullscreen { on: true });
+        assert!(harness.cx.debug_bounds("reload").is_none());
+        // Escape asks the page to come out of it.
+        harness.cx.simulate_keystrokes("escape");
+        assert!(harness.sent(0).contains(&ToEngine::ExitFullscreen));
+        harness.engine_says(0, FromEngine::Fullscreen { on: false });
+        assert!(harness.cx.debug_bounds("reload").is_some());
     }
 
     #[test]
