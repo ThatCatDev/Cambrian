@@ -347,7 +347,7 @@ impl RunningApp {
         store.limiter(|state| &mut state.limits);
 
         let prepared = (|| -> wasmtime::Result<_> {
-            let component = Component::from_binary(engine(), bytes)?;
+            let component = crate::code::component(engine(), bytes)?;
             let mut linker = Linker::<State>::new(engine());
             bindings::App::add_to_linker::<_, HasSelf<State>>(&mut linker, |state| state)?;
             add_random(&mut linker, &component)?;

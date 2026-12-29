@@ -272,6 +272,16 @@ pub fn default_storage_directory() -> Option<PathBuf> {
     Some(data.join("browser/app-storage"))
 }
 
+/// Where an origin's compiled apps are kept between runs, among the stores.
+pub fn code_directory(storage_directory: &Path, origin: &str) -> Option<PathBuf> {
+    let name = file_name(origin)?;
+    Some(
+        storage_directory
+            .join("compiled")
+            .join(name.trim_end_matches(".store")),
+    )
+}
+
 /// One origin's store, as the browser holds it and keeps it on disk.
 pub struct OriginStorage {
     storage: Storage,

@@ -369,12 +369,18 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
     // Documents that are still arriving, or waiting for their app.
     let mut documents: HashMap<InstanceId, Document> = HashMap::new();
+    // This process has no files: what it compiles, the browser keeps.
+    let keeper = browser.clone();
+    crate::code::on_compiled(move |key, code| {
+        let _ = write_message(&mut *lock(&keeper), &FromApp::Compiled { key }, &code);
+    });
     loop {
         let (message, payload) = read_message::<ToApp>(&mut reader)?;
         // The document this message is about, taken out while it is dealt
         // with and put back if there is more to come for it.
         let mut about = None;
         match message {
+            ToApp::Code { key } => crate::code::offer(key, payload),
             ToApp::Storage => {
                 if let Some(stored) = Storage::decode(&payload) {
                     *lock(&storage) = stored;

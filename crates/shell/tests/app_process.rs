@@ -42,6 +42,8 @@ struct AppProcess {
     socket: UnixStream,
     /// What apps asked the browser to keep, in order.
     stored: Vec<(String, String)>,
+    /// What the process compiled and gave the browser to keep.
+    compiled: Vec<(platform_host::code::Key, Vec<u8>)>,
 }
 
 impl AppProcess {
@@ -57,6 +59,7 @@ impl AppProcess {
             child,
             socket: ours,
             stored: Vec::new(),
+            compiled: Vec::new(),
         }
     }
 
@@ -75,8 +78,15 @@ impl AppProcess {
         );
     }
 
+    /// The next message, keeping on the way what the process compiled.
     fn next_message(&mut self) -> (FromApp, Vec<u8>) {
-        read_message::<FromApp>(&mut self.socket).expect("a message from the app process")
+        loop {
+            match read_message::<FromApp>(&mut self.socket).expect("a message from the app process")
+            {
+                (FromApp::Compiled { key }, code) => self.compiled.push((key, code)),
+                other => return other,
+            }
+        }
     }
 
     /// The next update, noting on the way anything apps asked to store.
@@ -1147,4 +1157,53 @@ fn the_islands_of_a_page_each_get_the_answers_to_their_own_requests() {
     );
     process.start(2, &counter(), "http://localhost/counter.wasm");
     process.commit(2);
+}
+
+/// Compiling an app is most of what starting it takes. The process hands
+/// what it compiles to the browser, and uses it when it is handed back.
+#[test]
+fn compiled_code_is_handed_over_to_be_kept_and_used_when_given_back() {
+    let counter = counter();
+    let key = platform_host::code::key(&counter);
+
+    let mut first = AppProcess::spawn();
+    first.send(ToApp::Storage, &[]);
+    first.start(1, &counter, "http://site.example/counter.wasm");
+    first.commit(1);
+    let [(named, code)] = &first.compiled[..] else {
+        panic!("expected one app to have been compiled");
+    };
+    assert_eq!(*named, key);
+
+    // Given back to a new process, the app starts from it: nothing is
+    // compiled, so nothing is handed over.
+    let mut second = AppProcess::spawn();
+    second.send(ToApp::Storage, &[]);
+    second.send(ToApp::Code { key }, code);
+    second.start(1, &counter, "http://site.example/counter.wasm");
+    assert!(texts_of(second.commit(1)).contains(&"A counter in Rust".to_owned()));
+    // The same app again, with nothing kept for it now, is compiled.
+    assert_eq!(second.compiled, []);
+    second.start(2, &counter, "http://site.example/counter.wasm");
+    second.commit(2);
+    assert_eq!(second.compiled.len(), 1);
+
+    // Something that is not compiled code is passed over, not run.
+    let mut third = AppProcess::spawn();
+    third.send(ToApp::Storage, &[]);
+    third.send(ToApp::Code { key }, b"not compiled code");
+    third.start(1, &counter, "http://site.example/counter.wasm");
+    assert!(texts_of(third.commit(1)).contains(&"A counter in Rust".to_owned()));
+    assert_eq!(third.compiled.len(), 1);
+}
+
+/// The text a batch of changes sets.
+fn texts_of(batch: Vec<Mutation>) -> Vec<String> {
+    batch
+        .into_iter()
+        .filter_map(|change| match change {
+            Mutation::SetText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
 }

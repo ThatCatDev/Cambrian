@@ -59,6 +59,9 @@ pub enum ToApp {
     Response { instance: InstanceId, id: u32 },
     /// The app's page is gone; stop the app.
     Close { instance: InstanceId },
+    /// Compiled code for the app named `key`, kept from an earlier visit,
+    /// sent before that app. The payload is the code.
+    Code { key: crate::code::Key },
     /// The answer to [`FromApp::WantsIsland`] for the same `url`. With
     /// `found`, the payload is the component; without, it is text saying
     /// why there is none.
@@ -94,6 +97,12 @@ pub enum FromApp {
     },
     StorageRemove {
         key: String,
+    },
+    /// The process compiled the app named `key`. The payload is the
+    /// compiled code, for the browser to keep and send back with
+    /// [`ToApp::Code`] when the app is next wanted.
+    Compiled {
+        key: crate::code::Key,
     },
     /// A document gives part of its page to the app at `url`, relative to
     /// the document. Asked once for each address a document names, and

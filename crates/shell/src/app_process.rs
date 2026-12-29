@@ -16,13 +16,16 @@ use platform_host::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_request, decode_update, encode_response,
     read_message, write_message,
 };
-use platform_host::{AppUpdate, Event, NodeId};
+use platform_host::{AppUpdate, Event, NodeId, code};
 use platform_render::network::{Asked, Initiator, NetworkLog};
 
 use crate::broker::{self, OriginStorage, origin};
 
 /// The most requests the browser makes at once for one origin's apps.
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
+
+/// How many apps' compiled code is kept for one origin.
+const MAX_KEPT_APPS: usize = 64;
 
 /// How much of a document is handed to its process at a time, in bytes.
 const DOCUMENT_PIECE: usize = 16 << 10;
@@ -59,6 +62,8 @@ struct Process {
 struct Link {
     /// The origin the process serves, as the browser recorded it.
     origin: String,
+    /// Where the origin's compiled apps are kept, if anywhere.
+    code: Option<PathBuf>,
     socket: Mutex<UnixStream>,
     /// What the browser holds for each app or document in the process.
     apps: Mutex<HashMap<InstanceId, Shown>>,
@@ -111,7 +116,11 @@ impl AppProcesses {
             Some(process) => process,
             None => {
                 let storage = OriginStorage::load(self.storage_directory.as_deref(), &origin);
-                let process = Arc::new(Process::spawn(origin.clone(), storage)?);
+                let code = self
+                    .storage_directory
+                    .as_deref()
+                    .and_then(|directory| broker::code_directory(directory, &origin));
+                let process = Arc::new(Process::spawn(origin.clone(), storage, code)?);
                 self.by_origin.insert(origin, Arc::downgrade(&process));
                 process
             }
@@ -138,6 +147,9 @@ impl AppProcesses {
         let is_document = matches!(program, Program::Document(_));
         match source {
             Source::Whole(bytes) => {
+                if !is_document {
+                    link.offer_code(&bytes);
+                }
                 link.send(&start, &bytes)?;
                 if is_document {
                     let complete = true;
@@ -197,7 +209,7 @@ impl Drop for RunningApp {
 }
 
 impl Process {
-    fn spawn(origin: String, storage: OriginStorage) -> io::Result<Self> {
+    fn spawn(origin: String, storage: OriginStorage, code: Option<PathBuf>) -> io::Result<Self> {
         let (ours, theirs) = UnixStream::pair()?;
         let child = Command::new(app_binary())
             .stdin(Stdio::from(OwnedFd::from(theirs)))
@@ -206,6 +218,7 @@ impl Process {
             child: Mutex::new(child),
             link: Arc::new(Link {
                 origin,
+                code,
                 socket: Mutex::new(ours.try_clone()?),
                 apps: Mutex::default(),
                 alive: AtomicBool::new(true),
@@ -226,6 +239,47 @@ impl Process {
 impl Link {
     fn send(&self, message: &ToApp, payload: &[u8]) -> io::Result<()> {
         write_message(&mut *lock(&self.socket), message, payload)
+    }
+
+    /// Where the compiled code of the app named `key` is kept.
+    fn code_file(&self, key: code::Key) -> Option<PathBuf> {
+        let name: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        Some(self.code.as_ref()?.join(name))
+    }
+
+    /// Before an app is handed to the process: hands over the compiled code
+    /// kept from the last time, if there is any, so that the app need not
+    /// be compiled again.
+    fn offer_code(&self, app: &[u8]) {
+        let key = code::key(app);
+        if let Some(file) = self.code_file(key)
+            && let Ok(kept) = std::fs::read(file)
+        {
+            let _ = self.send(&ToApp::Code { key }, &kept);
+        }
+    }
+
+    /// Keeps what the process compiled. It is only ever handed back to a
+    /// process of this origin, which is all that makes it safe to run: the
+    /// browser cannot check machine code.
+    fn keep_code(&self, key: code::Key, compiled: &[u8]) {
+        let (Some(directory), Some(file)) = (&self.code, self.code_file(key)) else {
+            return;
+        };
+        if compiled.is_empty() || compiled.len() > code::MAX_SIZE {
+            return;
+        }
+        let _ = std::fs::create_dir_all(directory);
+        // An origin may not fill the disk with apps nobody will see again.
+        let kept = std::fs::read_dir(directory).map_or(0, Iterator::count);
+        if kept >= MAX_KEPT_APPS && !file.exists() {
+            return;
+        }
+        // Written whole or not at all: a half-written file would be offered.
+        let arriving = file.with_extension("arriving");
+        if std::fs::write(&arriving, compiled).is_ok() {
+            let _ = std::fs::rename(arriving, file);
+        }
     }
 
     /// Hands a document to the process as it arrives, until it ends or the
@@ -281,6 +335,7 @@ impl Link {
                 FromApp::WantsIsland { instance, url } => self.clone().attach(instance, url, true),
                 FromApp::StorageSet { key } => storage.set(key, payload),
                 FromApp::StorageRemove { key } => storage.remove(&key),
+                FromApp::Compiled { key } => self.keep_code(key, &payload),
             }
         }
         // The process has gone, or sent something that is not a message.
@@ -316,6 +371,9 @@ impl Link {
         };
         let answer = move |link: &Self, url: String, component: Result<Vec<u8>, String>| {
             let found = component.is_ok();
+            if let Ok(app) = &component {
+                link.offer_code(app);
+            }
             let payload = component.unwrap_or_else(String::into_bytes);
             let message = match island {
                 true => ToApp::AttachIsland {
@@ -662,6 +720,31 @@ mod tests {
             "None"
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn what_an_origins_process_compiles_is_kept_for_that_origin() {
+        let directory =
+            std::env::temp_dir().join(format!("browser-app-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let kept = |origin: &str| {
+            let kept = broker::code_directory(&directory, origin).unwrap();
+            std::fs::read_dir(kept).map_or(0, Iterator::count)
+        };
+        let any = |text: &str| !text.is_empty();
+        for _ in 0..2 {
+            // The second time round the app starts from what was kept.
+            let mut processes = AppProcesses::new(Some(directory.clone()));
+            shown(&mut processes, "https://one.example/a.wasm?stored", any);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while kept("https://one.example") == 0 {
+                assert!(std::time::Instant::now() < deadline, "nothing was kept");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(kept("https://one.example"), 1);
+            assert_eq!(kept("https://two.example"), 0);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

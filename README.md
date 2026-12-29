@@ -188,6 +188,8 @@ Code from the web runs only in the two sandboxed kinds of process. On macOS each
 - **`browser-app`** can compute and talk to the browser over the socket it was started with. It cannot open a file, make a connection, or start a program. Requests and storage are done by the browser on its behalf, which is where the origin checks are. Apps of one origin share a process (and so can be no better isolated from each other than they are by WebAssembly); apps of different origins never do. The process ends when its last app closes.
 - **Chromium's renderer processes** are confined by Chromium's own sandbox, which the helper program switches on before any of Chromium's code runs in it. They exit when the engine does.
 
+An app arrives as WebAssembly and is compiled to machine code before it runs, which is most of what starting it takes (about 140 ms for the counter in a development build). The app process hands what it compiles to the browser, which keeps it under the origin's name in `app-storage/compiled` and hands it back before the same app, byte for byte, is next started: then starting takes about 5 ms. Machine code cannot be checked the way WebAssembly is, so what keeps this safe is that compiled code is only ever handed to a process of the origin whose process made it. Code from another build of the compiler is refused and the app compiled afresh.
+
 The shell treats everything these processes send as untrusted: messages are decoded strictly, tree changes are validated, storage limits are enforced again on the browser's side, and a request's origin is the one the browser recorded, not one the process names.
 
 
@@ -270,6 +272,7 @@ App platform:
 - No text selection or copying in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
 - Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
 - An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
+- An app is compiled whole, after all of it has arrived, the first time it is seen; nothing is compiled while it downloads. Compiled code is kept for 64 apps an origin and never cleared, and there is no interface for the user to see or clear it. A process that an app broke out of (within its sandbox) could leave compiled code that its origin's later processes would run.
 - An app that asks for a file or the environment finds nothing rather than failing to load, because language runtimes (Go's in particular) ask as they start. Sockets and the time of day stop the app.
 - The Go example calls the interface directly; there is no Go SDK yet.
 - Text inputs edit at the end only, as the address bar does.

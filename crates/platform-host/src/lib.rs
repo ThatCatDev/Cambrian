@@ -10,6 +10,7 @@
 //! app when called. Its changes arrive as batches of
 //! [`Mutation`]s, one batch per commit, to be applied to a [`Tree`].
 
+pub mod code;
 pub mod document;
 pub mod ipc;
 mod island;
