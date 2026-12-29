@@ -2312,7 +2312,7 @@ mod tests {
 
     #[gpui::test]
     fn pressing_the_mark_in_the_address_says_what_it_means(cx: &mut TestAppContext) {
-        let mut harness = Harness::new(cx);
+        let harness = Harness::new(cx);
         harness.cx.run_until_parked();
         assert!(harness.cx.debug_bounds("site-info-panel").is_none());
         let mark = harness.cx.debug_bounds("site-info").expect("a mark");
