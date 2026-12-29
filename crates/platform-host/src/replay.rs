@@ -1,0 +1,252 @@
+//! What an app was told while it started, written down so that it can be
+//! told the same again.
+//!
+//! A page rendered ahead of time is what its app built when it started
+//! somewhere else. For the app to build the same page here, it has to be
+//! given the same answers: the same random numbers, the same readings of
+//! the clock, the same responses to its requests. A [`Recording`] holds
+//! them. It rides in the page's document and is replayed while the app
+//! starts; after that the app gets real answers.
+//!
+//! What the origin's store holds is not recorded: the app is always given
+//! what is really there, since that is what the server could not know.
+//!
+//! A recording comes from the web, like the app it is for, and only ever
+//! feeds that origin's own app, so it can tell the app nothing the origin
+//! could not have told it some other way. An app that makes a secret out of
+//! random numbers while it starts would get one its server already knows:
+//! such an app should make it later, or not be rendered ahead of time.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Request, Response};
+
+/// The most random bytes a recording holds.
+const MAX_RANDOM: usize = 64 << 10;
+/// The most readings of the clock.
+const MAX_CLOCK: usize = 4096;
+/// The most answered requests.
+pub const MAX_ANSWERS: usize = 64;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Recording {
+    /// The random bytes handed over, in the order they were.
+    pub random: Vec<u8>,
+    /// What the clock read each time it was asked, in nanoseconds.
+    pub clock: Vec<u64>,
+    /// The requests made and what came back.
+    pub answers: Vec<(Request, Result<Response, String>)>,
+}
+
+impl Recording {
+    /// Whether the recording is within what one may hold.
+    pub fn check(&self) -> Result<(), String> {
+        let within = self.random.len() <= MAX_RANDOM
+            && self.clock.len() <= MAX_CLOCK
+            && self.answers.len() <= MAX_ANSWERS;
+        match within {
+            true => Ok(()),
+            false => Err("its recording of the app's start is too large".into()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.random.is_empty() && self.clock.is_empty() && self.answers.is_empty()
+    }
+}
+
+/// Where an app's answers come from.
+pub(crate) enum Inputs {
+    /// From the machine. The clock is read this much ahead, so that it
+    /// carries on from where a replayed one left off.
+    Live { clock_ahead: u64 },
+    /// From the machine, and written down.
+    Recording(Recording),
+    Replaying {
+        recording: Recording,
+        random_at: usize,
+        clock_at: usize,
+        /// Which answers have been given.
+        given: Vec<bool>,
+        clock_ahead: u64,
+    },
+}
+
+impl Inputs {
+    pub fn live() -> Self {
+        Self::Live { clock_ahead: 0 }
+    }
+
+    pub fn replaying(recording: Recording) -> Self {
+        Self::Replaying {
+            given: vec![false; recording.answers.len()],
+            recording,
+            random_at: 0,
+            clock_at: 0,
+            clock_ahead: 0,
+        }
+    }
+
+    /// Fills `bytes` with random bytes.
+    pub fn random(&mut self, bytes: &mut [u8]) -> Result<(), getrandom::Error> {
+        match self {
+            Self::Live { .. } => getrandom::fill(bytes),
+            Self::Recording(recording) => {
+                getrandom::fill(bytes)?;
+                // Past what a recording may hold, the rest is not kept, and
+                // a replay gets fresh bytes from there on.
+                let room = MAX_RANDOM.saturating_sub(recording.random.len());
+                recording
+                    .random
+                    .extend_from_slice(&bytes[..bytes.len().min(room)]);
+                Ok(())
+            }
+            Self::Replaying {
+                recording,
+                random_at,
+                ..
+            } => {
+                let recorded = &recording.random[*random_at..];
+                let from_recording = bytes.len().min(recorded.len());
+                bytes[..from_recording].copy_from_slice(&recorded[..from_recording]);
+                *random_at += from_recording;
+                getrandom::fill(&mut bytes[from_recording..])
+            }
+        }
+    }
+
+    /// What the clock reads, given what it really reads.
+    pub fn clock(&mut self, now: u64) -> u64 {
+        match self {
+            Self::Live { clock_ahead } => now + *clock_ahead,
+            Self::Recording(recording) => {
+                if recording.clock.len() < MAX_CLOCK {
+                    recording.clock.push(now);
+                }
+                now
+            }
+            Self::Replaying {
+                recording,
+                clock_at,
+                clock_ahead,
+                ..
+            } => match recording.clock.get(*clock_at) {
+                Some(&recorded) => {
+                    *clock_at += 1;
+                    // The clock never goes back, so from here on it reads
+                    // at least what the recording said.
+                    *clock_ahead = recorded.saturating_sub(now);
+                    recorded
+                }
+                None => now + *clock_ahead,
+            },
+        }
+    }
+
+    /// The recorded answer to a request, if there is one not yet given.
+    pub fn answer(&mut self, request: &Request) -> Option<Result<Response, String>> {
+        let Self::Replaying {
+            recording, given, ..
+        } = self
+        else {
+            return None;
+        };
+        let found = recording
+            .answers
+            .iter()
+            .zip(given.iter())
+            .position(|((asked, _), given)| !given && asked == request)?;
+        given[found] = true;
+        Some(recording.answers[found].1.clone())
+    }
+
+    /// Ends a replay: answers are the machine's from here on. Returns how
+    /// many requests were answered from the recording.
+    pub fn go_live(&mut self) -> usize {
+        let (clock_ahead, answered) = match self {
+            Self::Replaying {
+                clock_ahead, given, ..
+            } => (*clock_ahead, given.iter().filter(|given| **given).count()),
+            Self::Live { clock_ahead } => (*clock_ahead, 0),
+            Self::Recording(_) => return 0,
+        };
+        *self = Self::Live { clock_ahead };
+        answered
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Method;
+
+    fn request(url: &str) -> Request {
+        Request {
+            method: Method::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    #[test]
+    fn a_replay_gives_what_was_recorded_and_then_carries_on_live() {
+        let mut recording = Inputs::Recording(Recording::default());
+        let mut first = [0; 12];
+        recording.random(&mut first).unwrap();
+        assert_eq!(recording.clock(5_000_000), 5_000_000);
+        assert_eq!(recording.clock(900_000_000), 900_000_000);
+        let Inputs::Recording(mut recorded) = recording else {
+            unreachable!()
+        };
+        let answer = Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"hello".to_vec(),
+        });
+        recorded.answers.push((request("/a"), answer.clone()));
+        recorded.answers.push((request("/a"), Err("gone".into())));
+        recorded.check().unwrap();
+
+        let mut replay = Inputs::replaying(recorded);
+        // The same bytes, however they are asked for, then fresh ones.
+        let mut again = [0; 8];
+        replay.random(&mut again).unwrap();
+        assert_eq!(again, first[..8]);
+        let mut rest = [0; 8];
+        replay.random(&mut rest).unwrap();
+        assert_eq!(rest[..4], first[8..]);
+        // The same readings, though this machine's clock has barely started.
+        assert_eq!(replay.clock(1_000_000), 5_000_000);
+        assert_eq!(replay.clock(2_000_000), 900_000_000);
+        // Then real time, carrying on from the last one: never backwards.
+        assert_eq!(replay.clock(3_000_000), 901_000_000);
+        // Each answer is given once, in the order it was recorded.
+        assert_eq!(replay.answer(&request("/b")), None);
+        assert_eq!(replay.answer(&request("/a")), Some(answer));
+        assert_eq!(replay.answer(&request("/a")), Some(Err("gone".into())));
+        assert_eq!(replay.answer(&request("/a")), None);
+        assert_eq!(replay.go_live(), 2);
+        assert_eq!(replay.clock(4_000_000), 902_000_000);
+        assert_eq!(replay.answer(&request("/a")), None);
+    }
+
+    #[test]
+    fn a_recording_is_bounded() {
+        let mut recording = Recording::default();
+        recording.check().unwrap();
+        assert!(recording.is_empty());
+        recording.clock = vec![0; MAX_CLOCK + 1];
+        assert!(recording.check().is_err());
+        let mut recording = Inputs::Recording(Recording::default());
+        for _ in 0..MAX_CLOCK + 10 {
+            recording.clock(1);
+        }
+        let mut bytes = vec![0; MAX_RANDOM + 10];
+        recording.random(&mut bytes).unwrap();
+        let Inputs::Recording(recorded) = recording else {
+            unreachable!()
+        };
+        recorded.check().unwrap();
+    }
+}

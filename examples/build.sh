@@ -39,6 +39,13 @@ for page in dist/*.page; do
     cargo run --quiet -p shell --bin browser-doc -- compile "$page" "${page}c"
 done
 
+# Pages rendered from their apps ahead of time: each shows at once, and its
+# app takes it over when it has arrived.
+for app in counter-rs sketch-rs; do
+    cargo run --quiet -p shell --bin browser-doc -- \
+        render "dist/$app.wasm" "http://localhost:8000/$app.pagec" "dist/$app.pagec"
+done
+
 if command -v tinygo >/dev/null && command -v wasm-tools >/dev/null; then
     counter-go/build.sh "$PWD/dist/counter-go.wasm"
 else

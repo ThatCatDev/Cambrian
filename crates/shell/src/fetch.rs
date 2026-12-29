@@ -38,18 +38,6 @@ pub fn fetch(url: &str, log: &NetworkLog) -> Content {
     fetch_app(url, log).unwrap_or(Content::Page)
 }
 
-/// Headers as the network log keeps them. Values that are not text are
-/// shown as far as they can be.
-pub fn headers_of(headers: &ureq::http::HeaderMap) -> Vec<(String, String)> {
-    headers
-        .iter()
-        .map(|(name, value)| {
-            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            (name.to_string(), value)
-        })
-        .collect()
-}
-
 /// Makes a request with no body, writing it and the head of its answer to
 /// `log`. An error status is an answer like any other.
 fn ask(
@@ -75,7 +63,7 @@ fn ask(
             log.answered(
                 id,
                 response.status().as_u16(),
-                headers_of(response.headers()),
+                crate::broker::headers_of(response.headers()),
             );
             Ok((id, response))
         }

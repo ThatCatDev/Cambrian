@@ -167,6 +167,18 @@ pub fn method_name(method: Method) -> &'static str {
     }
 }
 
+/// Headers as the network log keeps them. Values that are not text are
+/// shown as far as they can be.
+pub fn headers_of(headers: &ureq::http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.to_string(), value)
+        })
+        .collect()
+}
+
 /// Makes a request for an app loaded from `origin`. Blocks. The request is
 /// written to `log` as the browser made it, or as the app asked for it if
 /// the browser would not make it.
@@ -225,7 +237,7 @@ pub fn fetch(origin: &str, request: Request, log: &NetworkLog) -> Result<Respons
     // The log is the user's, and shows the answer whole; the app is not
     // shown everything in it.
     let status = response.status().as_u16();
-    log.answered(id, status, crate::fetch::headers_of(response.headers()));
+    log.answered(id, status, headers_of(response.headers()));
     let headers = response
         .headers()
         .iter()

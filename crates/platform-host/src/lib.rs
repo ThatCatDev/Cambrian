@@ -13,11 +13,12 @@
 pub mod document;
 pub mod ipc;
 pub mod process;
+pub mod replay;
 mod runtime;
 pub mod storage;
 mod tree;
 
-pub use runtime::{AppHandle, AppHost, AppUpdate, start};
+pub use runtime::{AppHandle, AppHost, AppUpdate, Rendered, render, start, start_replaying};
 pub use tree::{
     MAX_DRAW_COMMANDS, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError, kind_of,
 };

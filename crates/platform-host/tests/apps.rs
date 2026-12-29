@@ -481,3 +481,72 @@ fn storage_goes_through_the_host() {
     assert_eq!(start("forget", kept), "None");
     assert_eq!(start("store=after", Default::default()), "Ok(())");
 }
+
+#[test]
+fn an_app_rendered_ahead_of_time_builds_the_same_page_from_what_it_was_told() {
+    use platform_host::document::{AppLine, Format, Reader, Start, stream};
+
+    let url = "http://localhost/hostile.wasm?fetch=/api/items";
+    let mut asked = Vec::new();
+    let rendered = platform_host::render(&hostile_bytes(), url, |request| {
+        asked.push(request.url.clone());
+        Ok(platform_host::Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"hello".to_vec(),
+        })
+    })
+    .unwrap();
+    assert_eq!(asked, ["/api/items"]);
+    assert_eq!(rendered.recording.answers.len(), 1);
+    let mut page = Tree::new();
+    for batch in rendered.batches.clone() {
+        page.apply(batch).unwrap();
+    }
+    assert_eq!(page.node(1).unwrap().text, "7: 200 hello");
+
+    // The recording travels in the page's document.
+    let app = AppLine {
+        url: "hostile.wasm".into(),
+        start: Start::Load,
+    };
+    let document =
+        stream::encode_rendered(Some(&app), Some(&rendered.recording), &rendered.batches);
+    let mut reader = Reader::new(Format::Stream);
+    reader.feed(&document).unwrap();
+    let recording = reader.take_recording().expect("the recording");
+    assert_eq!(recording, rendered.recording);
+    // A document with no app has nobody to replay one to.
+    let orphan = stream::encode_rendered(None, Some(&rendered.recording), &[]);
+    assert_eq!(
+        Reader::new(Format::Stream).feed(&orphan).unwrap_err(),
+        "it has a recording but names no app"
+    );
+
+    // Started from the recording, the app asks the host for nothing and
+    // ends up with the page that was rendered.
+    let (updates, received) = channel();
+    let (requests, made) = channel();
+    let host = Recording {
+        updates,
+        requests,
+        storage: Default::default(),
+    };
+    let _app = platform_host::start_replaying(hostile_bytes(), url.into(), host, Some(recording));
+    let mut built = Tree::new();
+    loop {
+        match received.recv_timeout(Duration::from_secs(60)).unwrap() {
+            AppUpdate::Commit(batch) => built.apply(batch).unwrap(),
+            AppUpdate::Notice(text) => {
+                assert_eq!(
+                    text,
+                    "The page's app started with 1 of its requests answered from the page."
+                );
+                break;
+            }
+            other => panic!("expected the app to start, got {other:?}"),
+        }
+    }
+    assert!(built == page);
+    assert!(made.try_recv().is_err());
+}

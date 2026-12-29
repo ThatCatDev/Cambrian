@@ -6,8 +6,8 @@
 //! 2                      one byte: the version
 //! then any number of frames, each
 //!   length               four bytes, little-endian
-//!   frame                `length` bytes: a batch of changes, or the
-//!                        document's app line
+//!   frame                `length` bytes: a batch of changes, the
+//!                        document's app line, or a recording
 //! ```
 //!
 //! A batch is applied whole, as an app's commit is, so whoever writes the
@@ -19,6 +19,10 @@
 //! changes. Without one a document cannot listen for events: there is
 //! nobody to tell.
 //!
+//! A recording (`crate::replay::Recording`) is what the app was told when
+//! the page was rendered ahead of time, to be told again when it starts
+//! here. It comes at most once, in a document that names an app.
+//!
 //! Version 1, still read, is the same with every frame a batch of changes.
 //!
 //! The encoding follows the browser's own types and will change when they
@@ -27,6 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::AppLine;
+use crate::replay::Recording;
 use crate::tree::Mutation;
 
 const MAGIC: &[u8; 8] = b"\0changes";
@@ -39,6 +44,7 @@ const HEADER: usize = MAGIC.len() + 1;
 enum Frame {
     Changes(Vec<Mutation>),
     App(AppLine),
+    Recording(Recording),
 }
 
 pub struct Reader {
@@ -47,6 +53,7 @@ pub struct Reader {
     /// The stream's version, once its header has been read.
     version: Option<u8>,
     app: Option<AppLine>,
+    recording: Option<Recording>,
     /// Whether any changes have been read.
     changed: bool,
 }
@@ -58,8 +65,15 @@ impl Reader {
             buffer: Vec::new(),
             version: None,
             app: None,
+            recording: None,
             changed: false,
         }
+    }
+
+    /// The recording the document carries, if it has been read. It is
+    /// given once.
+    pub fn take_recording(&mut self) -> Option<Recording> {
+        self.recording.take()
     }
 
     pub fn app(&self) -> Option<&AppLine> {
@@ -122,6 +136,16 @@ impl Reader {
                     app.check()?;
                     self.app = Some(app);
                 }
+                Frame::Recording(_) if self.app.is_none() => {
+                    return Err("it has a recording but names no app".into());
+                }
+                Frame::Recording(_) if self.recording.is_some() => {
+                    return Err("it has more than one recording".into());
+                }
+                Frame::Recording(recording) => {
+                    recording.check()?;
+                    self.recording = Some(recording);
+                }
             }
             at += 4 + length;
         }
@@ -153,6 +177,16 @@ fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T, String> {
 /// Writes a document down as a stream: the app it names, if any, then its
 /// batches of changes.
 pub fn encode(app: Option<&AppLine>, batches: &[Vec<Mutation>]) -> Vec<u8> {
+    encode_rendered(app, None, batches)
+}
+
+/// Writes a document down as [`encode`] does, with what its app was told
+/// when the page was rendered.
+pub fn encode_rendered(
+    app: Option<&AppLine>,
+    recording: Option<&Recording>,
+    batches: &[Vec<Mutation>],
+) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
     bytes.push(VERSION);
     let mut write = |frame: &Frame| {
@@ -163,6 +197,9 @@ pub fn encode(app: Option<&AppLine>, batches: &[Vec<Mutation>]) -> Vec<u8> {
     };
     if let Some(app) = app {
         write(&Frame::App(app.clone()));
+    }
+    if let Some(recording) = recording.filter(|recording| !recording.is_empty()) {
+        write(&Frame::Recording(recording.clone()));
     }
     for batch in batches {
         write(&Frame::Changes(batch.clone()));

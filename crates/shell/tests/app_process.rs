@@ -623,3 +623,58 @@ fn an_app_wanted_on_first_use_is_not_started_until_something_is_done() {
         "{changed:?}"
     );
 }
+
+#[test]
+fn a_page_rendered_from_its_app_is_taken_over_without_a_change() {
+    use platform_host::document::{AppLine, Format, Start, stream};
+    use platform_host::ipc::Program;
+
+    let url = "http://localhost/counter-rs.pagec";
+    let rendered = platform_host::render(&counter(), url, |_| Err("no network".into())).unwrap();
+    // The Rust runtime asks for a random seed as it starts.
+    assert!(!rendered.recording.is_empty());
+    let app = AppLine {
+        url: "counter-rs.wasm".into(),
+        start: Start::Load,
+    };
+    let document =
+        stream::encode_rendered(Some(&app), Some(&rendered.recording), &rendered.batches);
+
+    let mut process = AppProcess::spawn();
+    process.send(
+        ToApp::Start {
+            instance: 1,
+            url: url.into(),
+            program: Program::Document(Format::Stream),
+        },
+        &document,
+    );
+    let complete = true;
+    process.send(
+        ToApp::End {
+            instance: 1,
+            complete,
+        },
+        &[],
+    );
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    assert!(matches!(
+        process.next_message(),
+        (FromApp::WantsApp { instance: 1, .. }, _)
+    ));
+    process.send(
+        ToApp::Attach {
+            instance: 1,
+            found: true,
+        },
+        &counter(),
+    );
+    assert_eq!(
+        notice(&mut process, 1),
+        "The page's app took over. It built the page the document showed."
+    );
+    click(&mut process, 1, node_labelled(&tree, "Add one"));
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts(&tree)[1], "1");
+}

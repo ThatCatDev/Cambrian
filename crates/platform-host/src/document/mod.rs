@@ -131,6 +131,16 @@ impl Reader {
         }
     }
 
+    /// What the document's app was told when the page was rendered ahead
+    /// of time, if the document carries that and it has been read. It is
+    /// given once.
+    pub fn take_recording(&mut self) -> Option<crate::replay::Recording> {
+        match &mut self.format {
+            Inner::Text(_) => None,
+            Inner::Stream(reader) => reader.take_recording(),
+        }
+    }
+
     /// Says that the document has ended, and gives what was left to give.
     pub fn finish(mut self) -> Result<Vec<Vec<Mutation>>, String> {
         match &mut self.format {

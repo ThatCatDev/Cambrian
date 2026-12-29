@@ -136,6 +136,9 @@ struct Document {
     app: Wanted,
     /// Events for the app from before it started, oldest first.
     kept: Vec<(NodeId, Event)>,
+    /// What the app was told when the page was rendered, if the document
+    /// says.
+    recording: Option<crate::replay::Recording>,
 }
 
 /// Where a document's app has got to.
@@ -225,7 +228,7 @@ impl Document {
                 changes: Vec::new(),
             }),
         };
-        let app = start(component, self.url, host);
+        let app = crate::start_replaying(component, self.url, host, self.recording);
         app.send_kept(self.kept);
         app
     }
@@ -378,6 +381,7 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                             tree: Tree::new(),
                             app: Wanted::Nothing,
                             kept: Vec::new(),
+                            recording: None,
                         };
                         if document.show(read) {
                             about = Some((instance, document));
@@ -397,7 +401,10 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                 if let Some(mut document) = documents.remove(&instance) {
                     document.ask_for_app();
                     let rest = match (document.reader.take(), complete) {
-                        (Some(reader), true) => reader.finish(),
+                        (Some(mut reader), true) => {
+                            document.recording = reader.take_recording();
+                            reader.finish()
+                        }
                         (Some(_), false) => Err("it stopped arriving before its end".into()),
                         (None, _) => Ok(Vec::new()),
                     };

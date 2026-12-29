@@ -1,12 +1,14 @@
 //! Runs an app's WebAssembly component on its own thread.
 
-use std::sync::OnceLock;
+use std::collections::VecDeque;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
+use crate::replay::{Inputs, MAX_ANSWERS, Recording};
 use crate::tree::{Mutation, NodeId};
 use crate::{DrawCommand, Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
 
@@ -129,17 +131,44 @@ impl AppHandle {
 
 /// Starts the component in `bytes` as an app loaded from `url`.
 pub fn start(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
+    start_replaying(bytes, url, host, None)
+}
+
+/// Starts an app as [`start`] does and, with a recording, tells it while it
+/// starts what it was told when the recording was made.
+pub fn start_replaying(
+    bytes: Vec<u8>,
+    url: String,
+    host: impl AppHost,
+    recording: Option<Recording>,
+) -> AppHandle {
     let (inputs, queue) = channel();
     let run = move || {
         let host: Host = Box::new(host);
-        let mut app = match RunningApp::load(&bytes, host) {
+        let answers = recording.map_or_else(Inputs::live, Inputs::replaying);
+        let mut app = match RunningApp::load(&bytes, host, answers) {
             Ok(app) => app,
             Err((host, error)) => return host.update(AppUpdate::Stopped(error)),
         };
         drop(bytes);
         let mut result = app.call(|app, store| app.call_init(store, &url));
+        // Starting includes hearing the answers that were recorded. Each is
+        // given once, so this ends.
+        while result.is_ok()
+            && let Some((id, response)) = app.store.data_mut().replayed.pop_front()
+        {
+            let response = response.as_ref().map_err(String::as_str);
+            result = app.call(|app, store| app.call_on_response(store, id, response));
+        }
+        let replayed = app.store.data_mut().answers.go_live();
         if result.is_ok() {
-            app.store.data().host.started();
+            let host = &app.store.data().host;
+            if replayed > 0 {
+                host.update(AppUpdate::Notice(format!(
+                    "The page's app started with {replayed} of its requests answered from the page."
+                )));
+            }
+            host.started();
         }
         // Ends when the handle is dropped.
         while result.is_ok()
@@ -180,6 +209,72 @@ pub fn start(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
     AppHandle { inputs }
 }
 
+/// What an app built when it was started ahead of time, and what it was
+/// told while it did.
+pub struct Rendered {
+    /// The app's commits, in order.
+    pub batches: Vec<Vec<Mutation>>,
+    pub recording: Recording,
+}
+
+/// Starts an app to see what it builds, and stops it. Blocks. The app's
+/// requests are made with `fetch`, one at a time, until it asks for nothing
+/// more; it has no store. Everything it was told is written down, to be
+/// replayed when it is started on the page this makes.
+pub fn render(
+    bytes: &[u8],
+    url: &str,
+    mut fetch: impl FnMut(Request) -> Result<Response, String>,
+) -> Result<Rendered, String> {
+    #[derive(Default)]
+    struct Seen {
+        batches: Vec<Vec<Mutation>>,
+        asked: VecDeque<(u32, Request)>,
+    }
+    struct Collect(Arc<Mutex<Seen>>);
+    impl AppHost for Collect {
+        fn update(&self, update: AppUpdate) {
+            if let AppUpdate::Commit(batch) = update {
+                seen(&self.0).batches.push(batch);
+            }
+        }
+        fn fetch(&self, id: u32, request: Request) {
+            seen(&self.0).asked.push_back((id, request));
+        }
+    }
+    fn seen(seen: &Mutex<Seen>) -> std::sync::MutexGuard<'_, Seen> {
+        seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    let collected = Arc::new(Mutex::new(Seen::default()));
+    let host: Host = Box::new(Collect(collected.clone()));
+    let recording = Inputs::Recording(Recording::default());
+    let mut app = RunningApp::load(bytes, host, recording).map_err(|(_, error)| error)?;
+    app.call(|app, store| app.call_init(store, url))?;
+    let mut answers = Vec::new();
+    loop {
+        let next = seen(&collected).asked.pop_front();
+        let Some((id, request)) = next else { break };
+        if answers.len() >= MAX_ANSWERS {
+            return Err("The app made too many requests while starting.".into());
+        }
+        let response = fetch(request.clone());
+        answers.push((request, response.clone()));
+        let state = app.store.data_mut();
+        state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
+        let response = response.as_ref().map_err(String::as_str);
+        app.call(|app, store| app.call_on_response(store, id, response))?;
+    }
+    let told = std::mem::replace(&mut app.store.data_mut().answers, Inputs::live());
+    let mut recording = match told {
+        Inputs::Recording(recording) => recording,
+        _ => Recording::default(),
+    };
+    recording.answers = answers;
+    let batches = std::mem::take(&mut seen(&collected).batches);
+    Ok(Rendered { batches, recording })
+}
+
 type Host = Box<dyn AppHost>;
 
 struct State {
@@ -190,6 +285,11 @@ struct State {
     requests_in_flight: usize,
     limits: StoreLimits,
     started: Instant,
+    /// Where random numbers, the time and, during a replay, the answers to
+    /// requests come from.
+    answers: Inputs,
+    /// Requests answered from a recording, waiting to be given to the app.
+    replayed: VecDeque<(u32, Result<Response, String>)>,
 }
 
 struct RunningApp {
@@ -223,7 +323,7 @@ fn engine() -> &'static Engine {
 }
 
 impl RunningApp {
-    fn load(bytes: &[u8], host: Host) -> Result<Self, (Host, String)> {
+    fn load(bytes: &[u8], host: Host, answers: Inputs) -> Result<Self, (Host, String)> {
         if bytes.len() > MAX_COMPONENT_SIZE {
             return Err((host, "The app is too large.".into()));
         }
@@ -240,6 +340,8 @@ impl RunningApp {
             requests_in_flight: 0,
             limits,
             started: Instant::now(),
+            answers,
+            replayed: VecDeque::new(),
         };
         let mut store = Store::new(engine(), state);
         store.limiter(|state| &mut state.limits);
@@ -297,9 +399,9 @@ fn add_random(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
     if let Some(name) = import_named(component, "wasi:random/insecure-seed@0.2.") {
         linker
             .instance(&name)?
-            .func_wrap("insecure-seed", |_, ()| {
+            .func_wrap("insecure-seed", |mut store, ()| {
                 let mut bytes = [0; 16];
-                getrandom::fill(&mut bytes).map_err(|error| wasmtime::format_err!("{error}"))?;
+                random_bytes(&mut store, &mut bytes)?;
                 let (low, high) = bytes.split_at(8);
                 let word = |half: &[u8]| u64::from_le_bytes(half.try_into().unwrap_or_default());
                 Ok(((word(low), word(high)),))
@@ -309,20 +411,31 @@ fn add_random(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
         return Ok(());
     };
     let mut random = linker.instance(&name)?;
-    random.func_wrap("get-random-u64", |_, ()| {
+    random.func_wrap("get-random-u64", |mut store, ()| {
         let mut bytes = [0; 8];
-        getrandom::fill(&mut bytes).map_err(|error| wasmtime::format_err!("{error}"))?;
+        random_bytes(&mut store, &mut bytes)?;
         Ok((u64::from_le_bytes(bytes),))
     })?;
-    random.func_wrap("get-random-bytes", |_, (length,): (u64,)| {
+    random.func_wrap("get-random-bytes", |mut store, (length,): (u64,)| {
         if length > MAX_BYTES {
             wasmtime::bail!("too many random bytes asked for at once");
         }
         let mut bytes = vec![0; length as usize];
-        getrandom::fill(&mut bytes).map_err(|error| wasmtime::format_err!("{error}"))?;
+        random_bytes(&mut store, &mut bytes)?;
         Ok((bytes,))
     })?;
     Ok(())
+}
+
+/// Random bytes for an app: the machine's, or a recording's.
+fn random_bytes(
+    store: &mut wasmtime::StoreContextMut<'_, State>,
+    bytes: &mut [u8],
+) -> wasmtime::Result<()> {
+    let answers = &mut store.data_mut().answers;
+    answers
+        .random(bytes)
+        .map_err(|error| wasmtime::format_err!("{error}"))
 }
 
 /// Provides the time since the app started, to the millisecond. Language
@@ -334,9 +447,10 @@ fn add_elapsed_time(linker: &mut Linker<State>, component: &Component) -> wasmti
         return Ok(());
     };
     let mut clock = linker.instance(&name)?;
-    clock.func_wrap("now", |store, ()| {
-        let elapsed = store.data().started.elapsed().as_nanos() as u64;
-        Ok((elapsed / MILLISECOND * MILLISECOND,))
+    clock.func_wrap("now", |mut store, ()| {
+        let state = store.data_mut();
+        let elapsed = state.started.elapsed().as_nanos() as u64;
+        Ok((state.answers.clock(elapsed / MILLISECOND * MILLISECOND),))
     })?;
     clock.func_wrap("resolution", |_, ()| Ok((MILLISECOND,)))?;
     Ok(())
@@ -528,6 +642,12 @@ impl http::Host for State {
     fn fetch(&mut self, id: u32, request: Request) -> wasmtime::Result<()> {
         if self.requests_in_flight >= MAX_REQUESTS_IN_FLIGHT {
             wasmtime::bail!("it made too many requests at once");
+        }
+        // While a recording is replayed, a request it has the answer to
+        // is not made again.
+        if let Some(response) = self.answers.answer(&request) {
+            self.replayed.push_back((id, response));
+            return Ok(());
         }
         self.requests_in_flight += 1;
         self.host.fetch(id, request);
