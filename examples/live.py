@@ -6,8 +6,9 @@ it named (`set`, `append`, `replace`, `remove`). The document says where the
 browser is to post what happens on it (`events`), and what the server does
 about a press or a keystroke comes back as changes down the same connection.
 
-Everything is shared by whoever has the page open, so two tabs show it best:
-a clock the server ticks, a count anyone can add to, and messages.
+Most of it is shared by whoever has the page open, so two tabs show it best:
+a clock the server ticks, a count anyone can add to, and messages. Beside
+the shared count is one the server keeps for each window alone.
 """
 
 import itertools
@@ -42,6 +43,8 @@ class Room:
     def __init__(self):
         self.lock = threading.Lock()
         self.sessions = {}
+        # What each window has counted for itself.
+        self.own = {}
         self.count = 0
         self.messages = []
         self.numbers = itertools.count(1)
@@ -72,6 +75,7 @@ class Room:
             session = str(next(self.numbers))
             waiting = queue.Queue()
             self.sessions[session] = waiting
+            self.own[session] = 0
             self.tell_all(f"set watching {self.watching()}\n")
             messages = "\n".join(self.message(*message) for message in self.messages)
             if not messages:
@@ -105,6 +109,17 @@ column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% 
         }}
 
         column gap=12 {CARD} {{
+            "A count of this window's own" text-weight=700
+            "The server keeps one for each window that has the page open.
+             Another tab has its own, starting from nothing." text-color=#6b7076
+            row gap=12 align-items=center {{
+                "0" name=mine text-size=40 text-weight=700 min-width=60
+                "Add one" name=add-mine {BUTTON}
+                "Start again" name=reset-mine {QUIET}
+            }}
+        }}
+
+        column gap=12 {CARD} {{
             "Told as you type" text-weight=700
             row gap=12 align-items=center {{
                 input name=who listens=text-changed width=220 padding=8,10
@@ -131,6 +146,7 @@ column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% 
 
     def leave(self, session):
         with self.lock:
+            self.own.pop(session, None)
             if self.sessions.pop(session, None):
                 self.tell_all(f"set watching {self.watching()}\n")
 
@@ -147,6 +163,10 @@ column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% 
             elif node == "reset":
                 self.count = 0
                 self.tell_all('set count "0"\n')
+            elif node in ("add-mine", "reset-mine"):
+                self.own[session] = self.own[session] + 1 if node == "add-mine" else 0
+                # Said to this window and no other.
+                mine.put(f"set mine {quoted(str(self.own[session]))}\n")
             elif node == "who":
                 name = event.get("text", "").strip() or "whoever you are"
                 mine.put(f"set hello {quoted(f'Hello, {name}.')}\n")
