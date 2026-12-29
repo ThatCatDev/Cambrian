@@ -4,9 +4,11 @@
 //! runs, which takes far longer than anything else about starting it. The
 //! compiled code can be kept and used again for the same app.
 //!
-//! There are two compilers. An app with no kept code is compiled by the
-//! quick one, so that it starts soon, and by the thorough one meanwhile, on
-//! another thread; only the thorough one's code is kept.
+//! There are two compilers. A large app with no kept code is compiled by
+//! the quick one, so that it starts soon, and by the thorough one meanwhile,
+//! on another thread; only the thorough one's code is kept. The quick one's
+//! code runs two to four times slower, so a small app, which the thorough
+//! one is done with soon enough, is not put through it.
 //!
 //! The app process cannot keep anything: it has no files. It gives what it
 //! compiles to the browser ([`on_compiled`]), and the browser hands it back
@@ -17,6 +19,7 @@
 //! compiled code apart and only ever hands it to that origin's process, so
 //! what a process is given was made by a process of its own origin.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
@@ -31,6 +34,20 @@ pub const MAX_SIZE: usize = 64 << 20;
 
 /// How many apps' compiled code is held waiting for the apps to start.
 const MAX_WAITING: usize = 16;
+
+/// The size from which an app is started on quickly compiled code. Below
+/// it the thorough compiler takes about a tenth of a second or less (it
+/// gets through some 2.5 KiB of an app a millisecond), which is not worth
+/// running slower for.
+pub const QUICK_FROM: usize = 256 << 10;
+
+static QUICK_FROM_NOW: AtomicUsize = AtomicUsize::new(QUICK_FROM);
+
+/// Changes the size from which apps are started on quickly compiled code:
+/// none to always use it, `usize::MAX` never to.
+pub fn start_quickly_from(size: usize) {
+    QUICK_FROM_NOW.store(size, Ordering::Relaxed);
+}
 
 pub fn key(app: &[u8]) -> Key {
     Sha256::digest(app).into()
@@ -68,10 +85,11 @@ pub(crate) struct Compilers {
 
 /// The app's component, and the engine it runs on.
 ///
-/// With compiled code offered for it, that is used. Otherwise the app is
-/// compiled the quick way so that it can start, and the better code is
-/// made on another thread and passed on to be kept: the app runs on the
-/// quick code this once, and on the better code every time after.
+/// With compiled code offered for it, that is used. Otherwise a small app
+/// is compiled thoroughly, and a large one the quick way so that it can
+/// start, with the better code made on another thread. Either way the
+/// better code is passed on to be kept: a large app runs on the quick code
+/// this once, and on the better code every time after.
 pub(crate) fn component(
     compilers: &'static Compilers,
     app: &[u8],
@@ -91,12 +109,18 @@ pub(crate) fn component(
             return Ok((&compilers.best, component));
         }
     }
+    let thoroughly = || {
+        let component = Component::from_binary(&compilers.best, app)?;
+        keep(key, &component);
+        Ok((&compilers.best, component))
+    };
+    if app.len() < QUICK_FROM_NOW.load(Ordering::Relaxed) {
+        return thoroughly();
+    }
     let Ok(quick) = Component::from_binary(&compilers.fast, app) else {
         // What the quick compiler cannot take, the other may; and if the
         // app is not an app at all, its error is the one worth showing.
-        let component = Component::from_binary(&compilers.best, app)?;
-        keep(key, &component);
-        return Ok((&compilers.best, component));
+        return thoroughly();
     };
     if COMPILED.get().is_some() {
         let app = app.to_vec();

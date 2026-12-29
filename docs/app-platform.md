@@ -134,18 +134,20 @@ sequenceDiagram
     S->>P: Start (bytes, url)
     alt kept code matches
         Note over P: load it (about 5 ms)
-    else first visit
-        Note over P: compile quickly with Winch (about 20-30 ms)
+    else first visit, small app (under 256 KiB)
+        Note over P: compile well with Cranelift (under about 100 ms)
+    else first visit, large app
+        Note over P: compile quickly with Winch
         Note over P: in the background: compile well with Cranelift
     end
     P->>W: init(url)
     W->>P: create-node ..., commit
     P-->>S: Update (Commit)
     Note over S: first frame
-    P-->>S: Compiled (Cranelift's machine code, to keep), when it is ready
+    P-->>S: Compiled (Cranelift's machine code, to keep), once it is ready
 ```
 
-**Two compilers.** WebAssembly is bytecode and has to be compiled to machine code before it runs, which is most of what starting takes. Winch compiles in a fraction of the time and makes slower code; Cranelift takes several times longer and makes fast code. An app seen for the first time starts on Winch's code so that it is on screen soon, while Cranelift compiles the same app on another thread. The app keeps running on Winch's code for that visit.
+**Two compilers.** WebAssembly is bytecode and has to be compiled to machine code before it runs, which is most of what starting takes. Winch compiles in a fraction of the time and makes slower code; Cranelift takes several times longer and makes fast code. Winch's code runs two to four times slower, so it is only used where the wait would otherwise be long: an app of 256 KiB or more, seen for the first time, starts on Winch's code while Cranelift compiles the same app on another thread. It keeps running on Winch's code until it is next started. A smaller app is compiled by Cranelift alone, which takes about a tenth of a second or less.
 
 **Compiled code is kept.** Only Cranelift's code is kept, so every later visit both starts fast and runs fast. The app process cannot write files, so it hands that code to the shell, which keeps it under the origin's name in `app-storage/compiled/` keyed by a hash of the app's bytes. Next time the same bytes are started, the shell hands it back and compiling is skipped. Machine code cannot be checked the way WebAssembly can, so it is only ever handed to a process of the origin whose process made it.
 

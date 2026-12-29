@@ -273,6 +273,23 @@ fn an_app_cannot_take_unlimited_memory() {
     assert!(reason.starts_with("The app stopped:"), "{reason}");
 }
 
+/// Large apps start on code from the quick compiler, which has to keep
+/// to the same limits. The apps here are small, so they are sent that way
+/// by hand. Other tests running meanwhile may go that way too; they hold
+/// on either compiler's code.
+#[test]
+fn the_limits_hold_on_quickly_compiled_code() {
+    platform_host::code::start_quickly_from(0);
+    assert_eq!(hostile("spin").stopped(), "The app stopped responding.");
+    let reason = hostile("use-all-memory").stopped();
+    assert!(reason.starts_with("The app stopped:"), "{reason}");
+    let mut app = hostile("");
+    app.app.send_event(1, Event::Click);
+    let reason = app.stopped();
+    assert!(reason.starts_with("The app stopped:"), "{reason}");
+    platform_host::code::start_quickly_from(platform_host::code::QUICK_FROM);
+}
+
 #[test]
 fn a_well_behaved_app_keeps_running_and_a_crash_in_a_handler_stops_it() {
     let mut app = hostile("");
