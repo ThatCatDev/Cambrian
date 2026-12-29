@@ -57,6 +57,10 @@ pub struct Tab {
     app: Option<(String, Entity<AppView>)>,
     /// How many times its usual size the tab's content is shown.
     pub zoom: f32,
+    /// The app this tab showed before the one it shows now, kept on screen
+    /// until the new one has drawn, so that going from one page of a site
+    /// to the next does not pass through an empty page.
+    held: Option<Entity<AppView>>,
     /// A URL being looked up, before it is known which engine it is for.
     pending_url: Option<String>,
     /// Counts navigations, to tell the answer to an old lookup from the current one.
@@ -142,6 +146,7 @@ impl Tab {
             title: None,
             favicon: None,
             loading: false,
+            held: None,
             error,
             permission_requests: VecDeque::new(),
         }
@@ -183,6 +188,26 @@ impl Tab {
     /// The app shown in place of the engine's page, if the tab is showing one.
     pub fn app(&self) -> Option<&Entity<AppView>> {
         self.app.as_ref().map(|(_, view)| view)
+    }
+
+    /// The app to put on screen: the tab's own, or the one before it while
+    /// the tab's own has not drawn yet.
+    pub fn app_on_screen(&self, cx: &gpui::App) -> Option<&Entity<AppView>> {
+        let app = self.app()?;
+        match &self.held {
+            Some(held) if !app.read(cx).has_drawn() => Some(held),
+            _ => Some(app),
+        }
+    }
+
+    /// Whether the app before this one is still being kept for the screen.
+    pub fn is_holding(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Lets go of the app before this one. It stops running.
+    pub fn release_held(&mut self) {
+        self.held = None;
     }
 
     pub fn favicon(&self) -> Option<&Arc<RenderImage>> {
@@ -237,6 +262,7 @@ impl Tab {
     pub fn load_page(&mut self, url: String) {
         self.cancel_navigation();
         self.app = None;
+        self.held = None;
         self.error = None;
         self.url = url.clone();
         self.title = None;
@@ -253,9 +279,27 @@ impl Tab {
     /// Shows an app, loaded from `url`, in place of the engine's page. With
     /// `engine_is_there`, the engine itself followed a link to `url` and is
     /// showing an empty document for it.
-    pub fn show_app(&mut self, url: String, view: Entity<AppView>, engine_is_there: bool) {
+    pub fn show_app(
+        &mut self,
+        url: String,
+        view: Entity<AppView>,
+        engine_is_there: bool,
+        cx: &gpui::App,
+    ) {
         self.cancel_navigation();
         self.history.app_shown(url.clone(), engine_is_there);
+        // Only a page of the same site is held: another site's page must
+        // not stand under this one's address.
+        self.held = match self.app.take() {
+            Some((was, shown)) if crate::broker::origin(&was) == crate::broker::origin(&url) => {
+                // What was itself still waiting to draw has nothing to show.
+                match shown.read(cx).has_drawn() {
+                    true => Some(shown),
+                    false => self.held.take(),
+                }
+            }
+            _ => None,
+        };
         self.app = Some((url, view));
         self.sync_engine_visibility();
     }
@@ -273,6 +317,7 @@ impl Tab {
         }
         if step.app.is_none() {
             self.app = None;
+            self.held = None;
             self.sync_engine_visibility();
         }
         step.app
@@ -388,6 +433,7 @@ impl Tab {
                 // whatever covered the engine before.
                 if moved && self.history.on_page() {
                     self.app = None;
+                    self.held = None;
                     self.sync_engine_visibility();
                 }
             }

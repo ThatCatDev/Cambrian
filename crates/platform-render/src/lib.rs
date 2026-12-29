@@ -264,6 +264,12 @@ impl AppView {
         cx.notify();
     }
 
+    /// Whether there is anything to look at yet: the app has drawn its
+    /// page at least once, or has stopped and says why.
+    pub fn has_drawn(&self) -> bool {
+        self.commits > 0 || self.stopped.is_some()
+    }
+
     /// Why the app stopped, if it has.
     pub fn stopped(&self) -> Option<&str> {
         self.stopped.as_deref()

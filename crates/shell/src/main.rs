@@ -98,6 +98,10 @@ fn start_apps_in_processes() -> AppStarter {
     })
 }
 
+/// How long a page stays on screen after the tab has gone on to another
+/// page of its site that has not drawn yet.
+const HOLD_AT_MOST: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The sizes zooming steps through, as multiples of the usual size.
 const ZOOM_STEPS: [f32; 12] = [
     0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
@@ -656,7 +660,10 @@ impl Browser {
                         .detach();
                     let zoom = this.tabs[index].zoom;
                     view.update(cx, |view, cx| view.set_zoom(zoom, cx));
-                    this.tabs[index].show_app(url, view, engine_is_there);
+                    this.tabs[index].show_app(url, view.clone(), engine_is_there, cx);
+                    if this.tabs[index].is_holding() {
+                        this.hold_until_drawn(this.tabs[index].id, view, cx);
+                    }
                 }
                 window.set_window_title(this.active_tab().label());
                 cx.notify();
@@ -913,12 +920,44 @@ impl Browser {
         self.focus_address_bar(window, cx);
     }
 
+    /// Keeps the page a tab showed on screen until `view`, which replaces
+    /// it, has drawn, or until it has taken too long to.
+    fn hold_until_drawn(
+        &mut self,
+        tab: tab::TabId,
+        view: gpui::Entity<AppView>,
+        cx: &mut Context<Self>,
+    ) {
+        let release =
+            move |this: &mut Self, view: &gpui::Entity<AppView>, cx: &mut Context<Self>| {
+                let held = this
+                    .tabs
+                    .iter_mut()
+                    .find(|held| held.id == tab && held.app() == Some(view) && held.is_holding());
+                if let Some(held) = held {
+                    held.release_held();
+                    cx.notify();
+                }
+            };
+        cx.observe(&view, move |this, view, cx| {
+            if view.read(cx).has_drawn() {
+                release(this, &view, cx);
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD_AT_MOST).await;
+            let _ = this.update(cx, |this, cx| release(this, &view, cx));
+        })
+        .detach();
+    }
+
     /// The colours of the bar: a shade of the colour at the top of the page
     /// the active tab shows, so that the bar reads as part of the page.
     fn palette(&self, cx: &Context<Self>) -> Palette {
         let tab = self.active_tab();
         // An app's page says what colour it is; an engine's is looked at.
-        let page = match tab.app() {
+        let page = match tab.app_on_screen(cx) {
             Some(app) => Some(app.read(cx).page_colour()),
             None => tab.page_colour(),
         };
@@ -1536,7 +1575,7 @@ impl Browser {
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.active_tab();
-        if let Some(app) = tab.app() {
+        if let Some(app) = tab.app_on_screen(cx) {
             // The app view handles its own input; focus stays in this
             // subtree so the shell's shortcuts keep working.
             return div()
@@ -2342,6 +2381,8 @@ mod tests {
         browser: Entity<Browser>,
         cx: &'a mut VisualTestContext,
         engines: Rc<RefCell<Vec<FakeEngine>>>,
+        /// Where to say what each app started so far does, oldest first.
+        apps: Rc<RefCell<Vec<futures::channel::mpsc::UnboundedSender<platform_host::AppUpdate>>>>,
     }
 
     impl<'a> Harness<'a> {
@@ -2365,9 +2406,14 @@ mod tests {
             });
             // Apps here are views with nothing running behind them: a real
             // app runs on its own thread, outside the test's control.
-            let start_app: AppStarter = Box::new(|_, _, _, _, cx| {
-                let (_, updates) = unbounded();
-                AppView::new(updates, Box::new(|_, _| {}), cx)
+            let apps = Rc::new(RefCell::new(Vec::new()));
+            let start_app: AppStarter = Box::new({
+                let apps = apps.clone();
+                move |_, _, _, _, cx| {
+                    let (sender, updates) = futures::channel::mpsc::unbounded();
+                    apps.borrow_mut().push(sender);
+                    AppView::new(updates, Box::new(|_, _| {}), cx)
+                }
             });
             let (browser, cx) = cx.add_window_view(|window, cx| {
                 Browser::new(spawner, fetch, start_app, HOME_URL.into(), window, cx)
@@ -2376,6 +2422,7 @@ mod tests {
                 browser,
                 cx,
                 engines,
+                apps,
             };
             harness.engine_says(0, FromEngine::Ready);
             harness
@@ -3095,6 +3142,62 @@ mod tests {
         harness.cx.dispatch_action(Find);
         harness.cx.dispatch_action(PreviousTab);
         assert_eq!(bar(&mut harness), None);
+    }
+
+    #[gpui::test]
+    fn a_page_stays_on_screen_until_the_next_page_of_its_site_has_drawn(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let go = |harness: &mut Harness, address: &str| {
+            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_input(address);
+            harness.cx.simulate_keystrokes("enter");
+            harness.cx.run_until_parked();
+        };
+        // The tab's app, and the one on screen.
+        let views = |harness: &mut Harness| {
+            harness.cx.run_until_parked();
+            harness.browser.read_with(harness.cx, |browser, cx| {
+                let tab = browser.active_tab();
+                (
+                    tab.app().expect("an app").entity_id(),
+                    tab.app_on_screen(cx).expect("an app").entity_id(),
+                )
+            })
+        };
+        let draws = |harness: &mut Harness, app: usize| {
+            harness.apps.borrow()[app]
+                .unbounded_send(platform_host::AppUpdate::Commit(Vec::new()))
+                .unwrap();
+            harness.cx.run_until_parked();
+        };
+
+        // The first app has no page of its site before it to hold.
+        go(&mut harness, "apps.example/a.wasm");
+        let (a, on_screen) = views(&mut harness);
+        assert_eq!(a, on_screen);
+        draws(&mut harness, 0);
+
+        // The next is the tab's app at once, and the first stays on screen
+        // until the next has something to show.
+        go(&mut harness, "apps.example/b.wasm");
+        let (b, on_screen) = views(&mut harness);
+        assert_ne!(a, b);
+        assert_eq!(on_screen, a);
+        draws(&mut harness, 1);
+        assert_eq!(views(&mut harness), (b, b));
+
+        // One that never draws does not keep the old page for ever.
+        go(&mut harness, "apps.example/c.wasm");
+        let (c, on_screen) = views(&mut harness);
+        assert_eq!(on_screen, b);
+        harness.cx.executor().advance_clock(HOLD_AT_MOST * 2);
+        assert_eq!(views(&mut harness), (c, c));
+
+        // Another site's page is never shown under this one's address.
+        draws(&mut harness, 2);
+        go(&mut harness, "other.apps.example/d.wasm");
+        let (d, on_screen) = views(&mut harness);
+        assert_eq!(d, on_screen);
     }
 
     #[gpui::test]
