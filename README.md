@@ -7,6 +7,8 @@ A web browser with two content engines behind one address bar:
 
 The shell (window, toolbar, tabs) is a GPUI app.
 
+How it works is explained, with diagrams, in [`docs/`](docs/README.md): the processes, how a URL ends up in Chromium or in the app platform, and how the app platform works underneath. This file is the reference: building, options and limits.
+
 ## Layout
 
 | Path | What |

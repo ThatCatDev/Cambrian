@@ -1,0 +1,207 @@
+# The app platform
+
+An app is a WebAssembly component. It does not draw, lay out, or handle text editing. It tells the browser what its page is made of, and the browser does the rest.
+
+## The contract: `wit/ui.wit`
+
+Everything an app can do is in one file. It has three parts.
+
+```mermaid
+flowchart LR
+    subgraph app [App: a WebAssembly component]
+        code[Its code]
+    end
+
+    subgraph imports [What the app may call]
+        tree["tree<br/>create-node, set-text, set-style,<br/>set-link, set-drawing, listen, commit ..."]
+        http["http<br/>fetch (own origin only)"]
+        storage["storage<br/>get, set, remove (own origin only)"]
+        wasi["random numbers,<br/>time since start"]
+    end
+
+    subgraph exports [What the browser calls]
+        init["init(url)"]
+        onevent["on-event(node, event)"]
+        onresp["on-response(id, response)"]
+    end
+
+    code --> tree
+    code --> http
+    code --> storage
+    code --> wasi
+    init --> code
+    onevent --> code
+    onresp --> code
+```
+
+The rules of the interface:
+
+- **Write-only.** Nothing reads layout, style or the tree back. An app cannot ask how big something is, with one exception: a surface is told its size by an event.
+- **Batched.** Changes take effect together at `commit`, never one by one.
+- **Typed styles.** A style is a list of typed values on a node. There are no selectors and no cascade.
+- **States are data.** How a node looks while hovered or pressed is declared once; the browser applies it without calling the app.
+- **Nodes are numbers the app picks.** Creating a node needs no answer, so the whole interface is one-way and can be recorded and replayed.
+
+An app has no files, no sockets, no environment and no time of day. That is not a rule enforced on it. Those things are simply not among its imports.
+
+## The tree
+
+Five kinds of node:
+
+| Kind | What it is |
+| --- | --- |
+| `box` | A container, laid out with flexbox |
+| `text` | A run of text |
+| `scroll` | A box whose content scrolls |
+| `text-input` | A one-line text field. The browser does the editing |
+| `surface` | An area the app draws in, with a list of shapes and text |
+
+On each node an app can set: text, a style, styles for hover / active / focus, what it is for assistive technology (role and label), a link, and which events it wants to hear.
+
+## From a click to the screen
+
+This is one full turn of the loop. It crosses two process boundaries.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant R as Shell: AppView
+    participant P as App process: host
+    participant W as The app (wasm)
+
+    U->>R: clicks a node
+    Note over R: Is it a link? Then follow it, done.
+    Note over R: Does the node listen for click?
+    R->>P: ToApp::Event (node, click)
+    P->>W: on-event(node, click)
+    W->>P: set-text(7, "Count: 1")
+    W->>P: commit()
+    P-->>R: FromApp::Update (Commit [changes])
+    Note over R: check every change, apply to the shell's tree.<br/>A bad change stops the app.
+    R->>U: lays out and draws the next frame
+```
+
+Layout, drawing, hover styles, scrolling, text editing, focus, find and zoom all happen in the last step, inside the shell, with no call to the app. An app that is busy or stopped still scrolls and still has working links.
+
+## Who holds what
+
+```mermaid
+flowchart TB
+    subgraph guest [Inside the wasm]
+        view[The app's own state]
+        mounted[SDK: what it last described]
+    end
+
+    subgraph proc [browser-app process]
+        rt[runtime.rs: Wasmtime instance, changes since the last commit]
+        htree["tree.rs: a copy of the tree<br/>(documents and islands only)"]
+    end
+
+    subgraph sh [Shell]
+        stree[tree.rs: the shell's copy of the tree]
+        av[AppView: scroll positions, focus, typed text, hover]
+    end
+
+    view --> mounted
+    mounted -->|only the differences| rt
+    rt --> htree
+    htree -->|batches of changes| stree
+    stree --> av
+```
+
+The page can exist in up to three places, and each has a reason:
+
+1. **In the app**, the Rust SDK remembers what it described last so it can send only what changed. (An app that calls the interface directly, like the Go example, keeps no copy.)
+2. **In the app process**, changes are gathered until `commit` and sent on as one batch. For a plain app no tree is kept here. For a document the process does keep one, to compare with what the document's app builds, and to give the apps in parts of a page their own node numbers (see [Documents](documents.md)).
+3. **In the shell** is the tree that counts. Every change is checked as it is applied, and a bad one (a node that does not exist, a number used twice, a node made its own ancestor) stops the app. The check is here and not in the app process because that process runs untrusted code and could have been taken over.
+
+Things only the browser knows (where a scroll area is scrolled to, what is typed in an input, what is hovered) stay in the shell and are never sent to the app, except as the events it asked for.
+
+## Starting an app
+
+```mermaid
+sequenceDiagram
+    participant S as Shell
+    participant Srv as Server
+    participant P as App process (origin's)
+    participant W as wasm
+
+    S->>Srv: GET app.wasm
+    Srv-->>S: bytes
+    Note over S: one process per origin: start it or reuse it
+    S->>P: Storage (the origin's store)
+    S->>P: Code (kept machine code, if this exact app was seen before)
+    S->>P: Start (bytes, url)
+    alt kept code matches
+        Note over P: load it (about 5 ms)
+    else
+        Note over P: compile with Cranelift (about 140 ms)
+        P-->>S: Compiled (machine code, to keep)
+    end
+    P->>W: init(url)
+    W->>P: create-node ..., commit
+    P-->>S: Update (Commit)
+    Note over S: first frame
+```
+
+**Compiled code is kept.** WebAssembly is bytecode and has to be compiled to machine code before it runs, which is most of what starting takes. The app process cannot write files, so it hands what it compiled to the shell, which keeps it under the origin's name in `app-storage/compiled/` keyed by a hash of the app's bytes. Next time the same bytes are started, the shell hands it back and compiling is skipped. Machine code cannot be checked the way WebAssembly can, so it is only ever handed to a process of the origin whose process made it.
+
+**Waiting for data.** An app that fetches what it shows can call `cx.wait_to_render()` in `start`. Its first commit is then held until it says it changed, so the browser keeps showing the previous page instead of an empty one.
+
+## Requests and storage
+
+The app process cannot open a connection or a file. It asks, and the shell does it.
+
+```mermaid
+sequenceDiagram
+    participant W as wasm
+    participant P as App process
+    participant S as Shell: broker
+    participant Srv as Server
+
+    W->>P: fetch(id, request)
+    P->>S: FromApp::Fetch
+    Note over S: resolve the URL against the origin<br/>the SHELL recorded at load.<br/>Another origin? Refuse.
+    S->>Srv: the request (no cookies)
+    Srv-->>S: response
+    Note over S: redirects are handed back, not followed.<br/>Set-Cookie is dropped.
+    S->>P: ToApp::Response
+    P->>W: on-response(id, response)
+```
+
+| Capability | Rule | Where it is enforced |
+| --- | --- | --- |
+| `fetch` | Only the origin the app was loaded from. 16 MiB bodies, 30 s, 32 at once per origin | `broker.rs`, in the shell |
+| `storage` | Named values, 5 MiB per origin, shared by all that origin's apps | The app process keeps a copy for reads; writes go to the shell, which checks the limit again and saves |
+
+The origin used for these checks is the one the shell wrote down when it loaded the app. The app process is never asked which origin it is.
+
+## Limits that stop an app
+
+| Limit | Value |
+| --- | --- |
+| Memory | 256 MiB |
+| One call into the app | A few seconds (then it is stopped) |
+| Nodes | 100,000 |
+| Nesting drawn | 48 deep |
+
+A stopped app's page is replaced by a short message saying why. The process and the origin's other apps carry on.
+
+## The Rust SDK
+
+`crates/guest-sdk-rust` (`browser-ui`) lets an app be written the way GPUI views are: describe the whole interface from the state, every time something changes.
+
+```mermaid
+flowchart LR
+    state[View state] -->|"render()"| desc[A description: elements]
+    desc --> diff[reconcile.rs: compare with the last description]
+    diff -->|"create-node, set-text, ... only what differs"| host[Browser]
+    host -->|event| handler["Handler: changes state, cx.notify()"]
+    handler --> state
+```
+
+The SDK is compiled into the app. The browser does not know or care that it was used; the Go counter example makes the same calls by hand.
+
+## Surfaces
+
+For things the node kinds cannot express (a chart, a game board), a `surface` node takes a *drawing*: a list of rectangles, filled and stroked paths, and lines of text. The browser draws the list and clips it to the node. The app never gets pixels or a GPU handle, and it learns the surface's size and pointer movement only through `resized` and `pointer` events.
