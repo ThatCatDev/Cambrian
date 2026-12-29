@@ -59,6 +59,7 @@ struct State {
     finds: Vec<(u32, u32)>,
     downloads: Vec<(String, u64, engine_ipc::DownloadState)>,
     file_requests: Vec<(u64, bool)>,
+    failed: Option<(String, String)>,
 }
 
 /// A place under the select of [`BASICS`], which its open list covers.
@@ -307,6 +308,7 @@ impl Engine {
                     self.state.file_requests.push((id, multiple));
                 }
                 FromEngine::Fullscreen { .. } => {}
+                FromEngine::LoadFailed { url, reason } => self.state.failed = Some((url, reason)),
             }
         }
     }
@@ -783,6 +785,24 @@ fn does_what_pages_expect_of_a_browser() {
     assert!(path.ends_with("/saved/probe.bin"), "{path}");
     assert_eq!(received as usize, FILE.len());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+}
+
+#[test]
+fn says_when_a_page_cannot_be_loaded() {
+    let mut engine = Engine::spawn(None);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    // A port that was free a moment ago: nothing listens there.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}/");
+    engine.send(ToEngine::Navigate { url: url.clone() });
+    engine.wait_until("the failure", |state| state.failed.is_some());
+    let (failed, reason) = engine.state.failed.clone().unwrap();
+    assert_eq!(failed, url);
+    assert_eq!(reason, "ERR_CONNECTION_REFUSED");
 }
 
 #[test]

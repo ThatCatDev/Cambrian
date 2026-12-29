@@ -215,6 +215,12 @@ pub enum FromEngine {
     Crashed {
         reason: String,
     },
+    /// The page at `url` could not be loaded. `reason` is the engine's
+    /// name for why, such as `ERR_NAME_NOT_RESOLVED`.
+    LoadFailed {
+        url: String,
+        reason: String,
+    },
     /// The pointer should look like this while it is over the page.
     Cursor {
         kind: Cursor,

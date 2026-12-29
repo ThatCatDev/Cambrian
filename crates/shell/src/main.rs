@@ -8,10 +8,13 @@ mod history;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod page_ui;
+mod session;
 mod tab;
 mod visited;
 
+use std::cell::RefCell;
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use engine_ipc::{Permission, ToEngine};
@@ -57,6 +60,17 @@ actions!(
         FindNext,
         FindPrevious,
         StopLoading,
+        ReopenTab,
+        NewWindow,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        LastTab,
         ToggleDevTools,
         Quit
     ]
@@ -157,8 +171,8 @@ struct Browser {
     page_bounds: Bounds<Pixels>,
     /// `Some` while the address bar is being edited.
     address_draft: Option<AddressDraft>,
-    /// Where the user has been.
-    visited: visited::Visited,
+    /// Where the user has been. The browser's windows share it.
+    visited: Rc<RefCell<visited::Visited>>,
     address_focus: FocusHandle,
     page_focus: FocusHandle,
     /// The find bar, while it is open.
@@ -190,6 +204,12 @@ struct Browser {
     /// lists them is showing.
     downloads: Vec<tab::Download>,
     downloads_shown: bool,
+    /// Where the tabs closed lately were, the latest last.
+    closed_tabs: Vec<String>,
+    /// Where the open tabs are written down, to be opened again next time,
+    /// and what was last written there.
+    session_file: Option<std::path::PathBuf>,
+    session_saved: String,
 }
 
 impl Browser {
@@ -210,7 +230,7 @@ impl Browser {
             start_app,
             page_bounds: Bounds::default(),
             address_draft: None,
-            visited: visited::Visited::default(),
+            visited: Rc::default(),
             address_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
             find: None,
@@ -223,6 +243,9 @@ impl Browser {
             page_menu: None,
             downloads: Vec::new(),
             downloads_shown: false,
+            closed_tabs: Vec::new(),
+            session_file: None,
+            session_saved: String::new(),
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -764,6 +787,7 @@ impl Browser {
         self.active_tab_mut().sync_size(bounds, scale);
         window.set_window_title(self.active_tab().label());
         window.focus(&self.page_focus, cx);
+        self.save_session();
         cx.notify();
     }
 
@@ -778,6 +802,7 @@ impl Browser {
             return;
         }
         let mut tab = self.tabs.remove(index);
+        self.note_closed(tab.display_url());
         tab.release_images(window, cx);
         drop(tab);
         // Keep the same tab active if it survives, else its right-hand neighbour.
@@ -808,17 +833,20 @@ impl Browser {
         let url = tab.display_url().to_owned();
         if tab.recorded.as_deref() != Some(&url) {
             tab.recorded = Some(url.clone());
-            self.visited.record(&url);
+            self.visited.borrow_mut().record(&url);
         }
         if let Some(title) = self.tabs[index].page_title() {
-            self.visited.name(&url, title);
+            self.visited.borrow_mut().name(&url, title);
         }
     }
 
     /// The places to suggest for what has been typed in the address bar.
     fn suggestions(&self) -> Vec<visited::Visit> {
         match &self.address_draft {
-            Some(draft) if draft.typed => self.visited.suggest(draft.edit.text(), MAX_SUGGESTIONS),
+            Some(draft) if draft.typed => self
+                .visited
+                .borrow()
+                .suggest(draft.edit.text(), MAX_SUGGESTIONS),
             _ => Vec::new(),
         }
     }
@@ -860,6 +888,7 @@ impl Browser {
                     None => {}
                 }
                 self.note_visit(index);
+                self.save_session();
                 if is_active {
                     window.set_window_title(self.active_tab().label());
                 }
@@ -1125,6 +1154,22 @@ impl Browser {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_tab(index, window, cx);
                     }))
+                    // Dragged along the strip, it goes where it is dropped.
+                    .on_drag(
+                        session::DraggedTab {
+                            id: tab.id,
+                            label: tab.label().to_owned(),
+                        },
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
+                    .drag_over::<session::DraggedTab>(move |style, _, _, _| {
+                        style.bg(rgb(look.hover))
+                    })
+                    .on_drop(
+                        cx.listener(move |this, dragged: &session::DraggedTab, window, cx| {
+                            this.move_tab(dragged.id, index, window, cx);
+                        }),
+                    )
                     .child(match (tab.favicon(), tab.is_loading()) {
                         (_, true) => div()
                             .flex_none()
@@ -1940,19 +1985,7 @@ impl Browser {
             .child(input)
             .children(self.render_link_preview(cx))
             .children(self.render_page_menu(cx))
-            .when_some(tab.error.clone(), |page, error| {
-                page.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(0x1e1e1e))
-                        .text_color(rgb(0xe6e6e6))
-                        .child(error),
-                )
-            })
+            .children(self.render_trouble(cx))
             .into_any_element()
     }
 }
@@ -1988,6 +2021,34 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find(Some(false), cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.active, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectTab1, window, cx| this.activate_tab(0, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab2, window, cx| this.activate_tab(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab3, window, cx| this.activate_tab(2, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab4, window, cx| this.activate_tab(3, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab5, window, cx| this.activate_tab(4, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab6, window, cx| this.activate_tab(5, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab7, window, cx| this.activate_tab(6, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab8, window, cx| this.activate_tab(7, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &LastTab, window, cx| {
+                this.activate_tab(this.tabs.len() - 1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
@@ -2449,6 +2510,17 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-]", GoForward, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-t", ReopenTab, None),
+        KeyBinding::new("cmd-n", NewWindow, None),
+        KeyBinding::new("cmd-1", SelectTab1, None),
+        KeyBinding::new("cmd-2", SelectTab2, None),
+        KeyBinding::new("cmd-3", SelectTab3, None),
+        KeyBinding::new("cmd-4", SelectTab4, None),
+        KeyBinding::new("cmd-5", SelectTab5, None),
+        KeyBinding::new("cmd-6", SelectTab6, None),
+        KeyBinding::new("cmd-7", SelectTab7, None),
+        KeyBinding::new("cmd-8", SelectTab8, None),
+        KeyBinding::new("cmd-9", LastTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -2463,6 +2535,130 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-i", ToggleDevTools, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
+}
+
+/// What the browser's windows share.
+struct Shared {
+    visited: Rc<RefCell<visited::Visited>>,
+    /// Where the first window's tabs are written down.
+    session: Option<std::path::PathBuf>,
+}
+
+impl gpui::Global for Shared {}
+
+/// Opens a browser window: the `first`, which does what the command line
+/// says and opens last time's tabs, or another, which starts empty.
+fn open_window(first: bool, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1100.0), px(750.0)), cx);
+    // A window after the first sits a little down and across from it.
+    let bounds = match first {
+        true => bounds,
+        false => Bounds::new(bounds.origin + gpui::point(px(28.0), px(28.0)), bounds.size),
+    };
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                // The tab strip sits in the title bar's place.
+                appears_transparent: true,
+                traffic_light_position: Some(gpui::point(px(12.0), px(11.0))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let fetch: Fetcher = Arc::new(fetch::fetch);
+            // An address on the command line opens instead of the home
+            // page, and `--devtools` starts with the developer tools open.
+            // The first window; one opened later starts empty.
+            let (flags, addresses): (Vec<String>, Vec<String>) = std::env::args()
+                .skip(1)
+                .filter(|_| first)
+                .partition(|argument| argument.starts_with("--"));
+            let (visited, session) = {
+                let shared = cx.global::<Shared>();
+                (
+                    shared.visited.clone(),
+                    shared.session.clone().filter(|_| first),
+                )
+            };
+            // With no address given, the tabs open last time open again.
+            let restored = match addresses.is_empty() {
+                true => session.as_deref().and_then(session::load),
+                false => None,
+            };
+            let start_url = match (addresses.first(), &restored) {
+                (Some(address), _) => normalize_address(address),
+                (None, Some((urls, _))) => urls[0].clone(),
+                (None, None) if first => HOME_URL.to_owned(),
+                (None, None) => NEW_TAB_URL.to_owned(),
+            };
+            cx.new(|cx| {
+                let spawn_engine = Box::new(Engine::spawn);
+                let start_app = start_apps_in_processes();
+                let mut browser =
+                    Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
+                browser.visited = visited;
+                if let Some((urls, active)) = &restored {
+                    browser.restore(urls, *active, window, cx);
+                }
+                // A run started on an address leaves last time's tabs as
+                // they were, to open again another time.
+                browser.session_file = session.filter(|_| addresses.is_empty());
+                if !first {
+                    browser.focus_address_bar(window, cx);
+                }
+                // `--devtools=network` opens them on the requests, and
+                // `--devtools=log` on the log.
+                let tools = flags.iter().find_map(|flag| {
+                    let rest = flag.strip_prefix("--devtools")?;
+                    rest.is_empty().then_some("").or(rest.strip_prefix('='))
+                });
+                browser.devtools_open = tools.is_some();
+                // `--dock=right` (or `left`, `top`, `window`) says
+                // where the tools start, and `--menu` opens the menu.
+                let dock = flags
+                    .iter()
+                    .find_map(|flag| Dock::named(flag.strip_prefix("--dock=")?));
+                if let Some(dock) = dock {
+                    browser.set_dock(dock, cx);
+                }
+                browser.menu_open = flags.iter().any(|flag| flag == "--menu");
+                browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
+                // `--page-menu` starts with a page's menu open, as if a
+                // link had been pressed on, and a file listed as saved.
+                if flags.iter().any(|flag| flag == "--page-menu") {
+                    browser.page_menu = Some(tab::PageMenu {
+                        x: 160.0,
+                        y: 120.0,
+                        link: Some(HOME_URL.to_owned()),
+                        image: None,
+                        selection: String::new(),
+                        editable: false,
+                    });
+                    browser.note_download(tab::Download {
+                        id: 0,
+                        path: "/tmp/example.pdf".into(),
+                        received: 1_400_000,
+                        total: Some(2_000_000),
+                        state: engine_ipc::DownloadState::Arriving,
+                    });
+                }
+                if flags.iter().any(|flag| flag == "--edit-address") {
+                    browser.focus_address_bar(window, cx);
+                }
+                if let Some(pane) = tools.filter(|pane| !pane.is_empty()) {
+                    browser.sync_devtools(cx);
+                    if let Some(tools) = &browser.devtools {
+                        tools.update(cx, |tools, cx| tools.show_pane(pane, cx));
+                    }
+                }
+                browser
+            })
+        },
+    )
+    .detach_and_log_err(cx);
+    cx.activate(true);
 }
 
 fn main() {
@@ -2483,70 +2679,20 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1100.0), px(750.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    // The tab strip sits in the title bar's place.
-                    appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(12.0), px(11.0))),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                let fetch: Fetcher = Arc::new(fetch::fetch);
-                // An address on the command line opens instead of the home
-                // page, and `--devtools` starts with the developer tools open.
-                let (flags, addresses): (Vec<String>, Vec<String>) = std::env::args()
-                    .skip(1)
-                    .partition(|argument| argument.starts_with("--"));
-                let start_url = addresses
-                    .first()
-                    .map_or_else(|| HOME_URL.to_owned(), |address| normalize_address(address));
-                cx.new(|cx| {
-                    let spawn_engine = Box::new(Engine::spawn);
-                    let start_app = start_apps_in_processes();
-                    let mut browser =
-                        Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
-                    // Where the user has been is kept beside the origins' stores.
-                    if let Some(storage) = broker::default_storage_directory()
-                        && let Some(directory) = storage.parent()
-                    {
-                        browser.visited = visited::Visited::load(directory.join("history"));
-                    }
-                    // `--devtools=network` opens them on the requests, and
-                    // `--devtools=log` on the log.
-                    let tools = flags.iter().find_map(|flag| {
-                        let rest = flag.strip_prefix("--devtools")?;
-                        rest.is_empty().then_some("").or(rest.strip_prefix('='))
-                    });
-                    browser.devtools_open = tools.is_some();
-                    // `--dock=right` (or `left`, `top`, `window`) says
-                    // where the tools start, and `--menu` opens the menu.
-                    let dock = flags
-                        .iter()
-                        .find_map(|flag| Dock::named(flag.strip_prefix("--dock=")?));
-                    if let Some(dock) = dock {
-                        browser.set_dock(dock, cx);
-                    }
-                    browser.menu_open = flags.iter().any(|flag| flag == "--menu");
-                    browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
-                    if flags.iter().any(|flag| flag == "--edit-address") {
-                        browser.focus_address_bar(window, cx);
-                    }
-                    if let Some(pane) = tools.filter(|pane| !pane.is_empty()) {
-                        browser.sync_devtools(cx);
-                        if let Some(tools) = &browser.devtools {
-                            tools.update(cx, |tools, cx| tools.show_pane(pane, cx));
-                        }
-                    }
-                    browser
-                })
-            },
-        )
-        .detach_and_log_err(cx);
+        // Where the user has been is kept beside the origins' stores, and
+        // so is the list of tabs to open again.
+        let directory = broker::default_storage_directory()
+            .and_then(|storage| storage.parent().map(std::path::Path::to_owned));
+        let visited = match &directory {
+            Some(directory) => visited::Visited::load(directory.join("history")),
+            None => visited::Visited::default(),
+        };
+        cx.set_global(Shared {
+            visited: Rc::new(RefCell::new(visited)),
+            session: directory.map(|directory| directory.join("session")),
+        });
+        cx.on_action(|_: &NewWindow, cx| open_window(false, cx));
+        open_window(true, cx);
         cx.activate(true);
     });
 }
@@ -2914,6 +3060,121 @@ mod tests {
         assert!(harness.sent(0).contains(&ToEngine::ExitFullscreen));
         harness.engine_says(0, FromEngine::Fullscreen { on: false });
         assert!(harness.cx.debug_bounds("reload").is_some());
+    }
+
+    #[gpui::test]
+    fn tabs_are_chosen_by_number_moved_and_brought_back(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let open = |harness: &mut Harness, address: &str| {
+            harness.cx.simulate_keystrokes("cmd-t");
+            harness.cx.simulate_input(address);
+            harness.cx.simulate_keystrokes("enter");
+            harness.cx.run_until_parked();
+        };
+        open(&mut harness, "example.org/b");
+        open(&mut harness, "example.org/c");
+        let urls = |harness: &mut Harness| -> (Vec<String>, usize) {
+            let (tabs, active) = harness.tabs();
+            let short = |url: &String| url.rsplit('/').next().unwrap_or_default().to_owned();
+            (tabs.iter().map(short).collect(), active)
+        };
+        assert_eq!(urls(&mut harness).1, 2);
+        harness.cx.simulate_keystrokes("cmd-1");
+        assert_eq!(urls(&mut harness).1, 0);
+        harness.cx.simulate_keystrokes("cmd-9");
+        assert_eq!(urls(&mut harness).1, 2);
+        // A number past the last tab does nothing.
+        harness.cx.simulate_keystrokes("cmd-7");
+        assert_eq!(urls(&mut harness).1, 2);
+
+        // The last tab moved to the front is still the one showing.
+        harness
+            .browser
+            .update_in(harness.cx, |browser, window, cx| {
+                let last = browser.tabs[2].id;
+                browser.move_tab(last, 0, window, cx);
+            });
+        let (order, active) = urls(&mut harness);
+        assert_eq!((&order[0][..], &order[2][..], active), ("c", "b", 0));
+
+        // Closed, it comes back with the shortcut, and only once.
+        harness.cx.simulate_keystrokes("cmd-w");
+        assert_eq!(urls(&mut harness).0.len(), 2);
+        harness.cx.simulate_keystrokes("cmd-shift-t");
+        harness.cx.run_until_parked();
+        let (order, active) = urls(&mut harness);
+        assert_eq!((order.len(), &order[active][..]), (3, "c"));
+        harness.cx.simulate_keystrokes("cmd-shift-t");
+        assert_eq!(urls(&mut harness).0.len(), 3);
+    }
+
+    #[gpui::test]
+    fn the_open_tabs_are_written_down_and_opened_again(cx: &mut TestAppContext) {
+        let file = std::env::temp_dir().join(format!("browser-session-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut harness = Harness::new(cx);
+        harness.browser.update(harness.cx, |browser, _| {
+            browser.session_file = Some(file.clone())
+        });
+        harness.cx.simulate_keystrokes("cmd-t");
+        harness.cx.simulate_input("example.org/second");
+        harness.cx.simulate_keystrokes("enter");
+        harness.cx.run_until_parked();
+        harness.cx.simulate_keystrokes("cmd-1");
+        let (open, _) = harness.tabs();
+        let kept = session::load(&file).expect("a session");
+        assert_eq!(kept, (open.clone(), 0));
+
+        // Another start opens them again, on the one that was showing.
+        let mut next = Harness::new(cx);
+        next.browser.update_in(next.cx, |browser, window, cx| {
+            browser.navigate(0, kept.0[0].clone(), false, window, cx);
+            browser.restore(&kept.0, 1, window, cx);
+        });
+        next.cx.run_until_parked();
+        assert_eq!(next.tabs(), (open, 1));
+        let _ = std::fs::remove_file(&file);
+
+        // What is not a session opens nothing.
+        assert_eq!(session::read(""), None);
+        assert_eq!(session::read("0\n"), None);
+        assert_eq!(
+            session::read("9\nhttps://a.example/\n"),
+            Some((vec!["https://a.example/".into()], 0))
+        );
+    }
+
+    #[gpui::test]
+    fn a_page_that_cannot_be_loaded_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        assert!(harness.cx.debug_bounds("trouble").is_none());
+        harness.engine_says(
+            0,
+            FromEngine::LoadFailed {
+                url: "https://nowhere.example/".into(),
+                reason: "ERR_NAME_NOT_RESOLVED".into(),
+            },
+        );
+        assert!(harness.cx.debug_bounds("trouble").is_some());
+        let again = harness.cx.debug_bounds("try-again").expect("a button");
+        harness
+            .cx
+            .simulate_click(again.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        let asked = ToEngine::Navigate {
+            url: "https://nowhere.example/".into(),
+        };
+        assert!(harness.sent(0).contains(&asked));
+        assert!(harness.cx.debug_bounds("trouble").is_none());
+
+        let (heading, detail) = session::explain("ERR_NAME_NOT_RESOLVED", "nowhere.example");
+        assert_eq!(heading, "This site can’t be found");
+        assert!(detail.contains("nowhere.example"));
+        assert_eq!(
+            session::explain("ERR_CERT_DATE_INVALID", "a").0,
+            "This connection is not private"
+        );
     }
 
     #[test]

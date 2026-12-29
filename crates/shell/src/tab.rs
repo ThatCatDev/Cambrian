@@ -115,6 +115,8 @@ pub struct Tab {
     pub found: (u32, u32),
     /// Whether the engine's page has asked to fill the screen.
     pub fullscreen: bool,
+    /// The page the engine could not load, and its name for why.
+    pub failure: Option<(String, String)>,
 }
 
 /// The native view that displays shared GPU surfaces, once one has arrived.
@@ -195,6 +197,7 @@ impl Tab {
             status: String::new(),
             found: (0, 0),
             fullscreen: false,
+            failure: None,
         }
     }
 
@@ -318,6 +321,7 @@ impl Tab {
         self.app = None;
         self.held = None;
         self.error = None;
+        self.failure = None;
         self.url = url.clone();
         self.title = None;
         self.history.page_requested(url.clone());
@@ -391,6 +395,10 @@ impl Tab {
     /// Reloads a page. For an app, returns its URL to be navigated to again.
     pub fn reload(&mut self) -> Option<String> {
         self.cancel_navigation();
+        // A page that failed is asked for again from the start.
+        if let Some((url, _)) = self.failure.take() {
+            return Some(url);
+        }
         match &self.app {
             Some((url, _)) => Some(url.clone()),
             None => {
@@ -482,8 +490,20 @@ impl Tab {
                 }
             }
             FromEngine::UrlChanged { url } => {
+                // Somewhere else: what failed before is behind it.
+                if self
+                    .failure
+                    .as_ref()
+                    .is_some_and(|(failed, _)| *failed != url)
+                {
+                    self.failure = None;
+                }
                 self.url = url;
                 self.status.clear();
+            }
+            FromEngine::LoadFailed { url, reason } => {
+                self.loading = false;
+                self.failure = Some((url, reason));
             }
             FromEngine::Cursor { kind } => self.cursor = kind,
             FromEngine::Status { text } => self.status = text,

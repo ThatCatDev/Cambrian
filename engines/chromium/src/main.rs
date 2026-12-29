@@ -731,6 +731,27 @@ wrap_load_handler! {
             send(self.view, FromEngine::LoadStatus { status }, &[]);
             report_history(self.view);
         }
+
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            // Only the page itself, and not a load that was given up: one
+            // stopped, or one that turned into a download.
+            let page = frame.is_some_and(|frame| frame.is_main() != 0);
+            if !page || error_code == Errorcode::ABORTED {
+                return;
+            }
+            let failed = FromEngine::LoadFailed {
+                url: text(failed_url),
+                reason: text(error_text),
+            };
+            send(self.view, failed, &[]);
+        }
     }
 }
 
