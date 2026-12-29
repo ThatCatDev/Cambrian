@@ -1180,6 +1180,28 @@ impl Browser {
                     }))
                     .child("↻"),
             )
+            // The tab the address belongs to closes from here. The last
+            // tab has no such button: closing it would close the window.
+            .when(self.tabs.len() > 1, |bar| {
+                bar.child(
+                    div()
+                        .id("close-current-tab")
+                        .debug_selector(|| "close-current-tab".into())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size_5()
+                        .rounded_sm()
+                        .text_color(rgb(look.dim))
+                        .hover(|style| style.bg(rgb(look.edge)).text_color(rgb(look.text)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(this.active, window, cx);
+                        }))
+                        .child("×"),
+                )
+            })
     }
 
     /// What the menu button offers, dropping down from it over the page.
@@ -2358,6 +2380,26 @@ mod tests {
             },
         );
         assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
+    }
+
+    #[gpui::test]
+    fn the_tab_being_looked_at_closes_from_its_address_field(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        // With one tab there is nothing to press: it would close the window.
+        assert!(harness.cx.debug_bounds("close-current-tab").is_none());
+
+        harness.cx.dispatch_action(NewTab);
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().1, 1);
+        let button = harness
+            .cx
+            .debug_bounds("close-current-tab")
+            .expect("the current tab should have a close button");
+        harness
+            .cx
+            .simulate_click(button.center(), Modifiers::default());
+        assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
+        assert!(harness.cx.debug_bounds("close-current-tab").is_none());
     }
 
     #[gpui::test]
