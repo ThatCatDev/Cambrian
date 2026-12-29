@@ -43,8 +43,11 @@ fn show(path: &str) -> Result<(), String> {
         true => Format::Stream,
         false => Format::Text,
     };
-    let batches =
-        document::read(format, &read(path)?).map_err(|error| format!("{path}: {error}"))?;
+    let (app, batches) =
+        document::read_whole(format, &read(path)?).map_err(|error| format!("{path}: {error}"))?;
+    if let Some(app) = app {
+        println!("app {} ({:?})", app.url, app.start);
+    }
     for (number, batch) in batches.iter().enumerate() {
         println!("batch {}", number + 1);
         for change in batch {

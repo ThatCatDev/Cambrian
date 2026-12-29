@@ -31,11 +31,29 @@
 //!
 //! The nodes are placed, one under another, in a page that scrolls when it
 //! is too long. Each is shown as soon as it has been read.
+//!
+//! Before its nodes a document may name an app that takes the page over
+//! once it has arrived (`super::AppLine`):
+//!
+//! ```text
+//! document 1
+//! app counter.wasm                  // or: app counter.wasm start=first-use
+//! row gap=8 {
+//!     "0"
+//!     "Add one" role=button listens=click
+//! }
+//! ```
+//!
+//! `listens=` says which events a node is for, so that they are kept for
+//! the app until it starts: `click`, `text-changed`, `resized` and
+//! `pointer`, with commas between several. It needs the `app` line, since
+//! without one there is nobody to tell.
 
+use super::{AppLine, Start};
 use crate::tree::{Mutation, NodeId, ROOT};
 use crate::{
-    Align, Color, Cursor, Direction, Edges, InteractionState, Justify, Length, NodeKind, Role,
-    Semantics, StyleProp, TextAlign,
+    Align, Color, Cursor, Direction, Edges, EventKind, InteractionState, Justify, Length, NodeKind,
+    Role, Semantics, StyleProp, TextAlign,
 };
 
 /// The most nodes in a document.
@@ -58,6 +76,8 @@ enum State {
     Start,
     /// Before the version.
     Version,
+    /// After `app`, before where it is.
+    App,
     Body,
 }
 
@@ -75,6 +95,7 @@ struct Header {
     role: Option<Role>,
     label: Option<String>,
     link: Option<String>,
+    listens: Vec<EventKind>,
 }
 
 pub struct Reader {
@@ -91,6 +112,9 @@ pub struct Reader {
     open: Vec<NodeId>,
     next: NodeId,
     batch: Vec<Mutation>,
+    app: Option<AppLine>,
+    /// Whether the app line can still be added to: nothing has followed it.
+    app_open: bool,
 }
 
 impl Reader {
@@ -106,7 +130,14 @@ impl Reader {
             open: Vec::new(),
             next: ROOT,
             batch: Vec::new(),
+            app: None,
+            app_open: false,
         }
+    }
+
+    /// The app the document names, once its line has been read whole.
+    pub fn app(&self) -> Option<&AppLine> {
+        self.app.as_ref().filter(|_| !self.app_open)
     }
 
     /// Reads as far as `bytes` allow. With `ended`, nothing more is coming.
@@ -133,9 +164,12 @@ impl Reader {
         if let Some(name) = &self.awaiting_value {
             return Err(format!("`{name}=` has no value"));
         }
-        if !matches!(self.state, State::Body) {
-            return Err(not_a_document());
+        match self.state {
+            State::Body => {}
+            State::App => return Err("`app` does not say where the app is".into()),
+            State::Start | State::Version => return Err(not_a_document()),
         }
+        self.app_open = false;
         self.finish_current();
         match self.open.len() {
             1 => Ok(()),
@@ -216,7 +250,41 @@ impl Reader {
                 _ => Err(format!("`{name}=` has no value")),
             };
         }
+        // What follows `app counter.wasm` on its line, if anything.
+        if std::mem::take(&mut self.app_open)
+            && let (Token::Word(word), Some(app)) = (&token, &mut self.app)
+            && let Some(start) = word.strip_prefix("start=")
+        {
+            app.start = match start {
+                "load" => Start::Load,
+                "first-use" => Start::FirstUse,
+                _ => return Err(format!("`{word}` is not `start=load` or `start=first-use`")),
+            };
+            return Ok(());
+        }
         match (&self.state, token) {
+            (State::App, Token::Word(url) | Token::Text(url)) => {
+                let app = AppLine {
+                    url,
+                    start: Start::default(),
+                };
+                app.check()?;
+                self.app = Some(app);
+                self.app_open = true;
+                self.state = State::Body;
+            }
+            (State::App, _) => return Err("`app` does not say where the app is".into()),
+            (State::Body, Token::Word(word)) if word == "app" => {
+                // The page itself is the one node there is before any other.
+                let begun = self.current.is_some() || self.next > ROOT + 1;
+                if self.app.is_some() {
+                    return Err("a document names one app".into());
+                }
+                if begun {
+                    return Err("`app` comes before the document's nodes".into());
+                }
+                self.state = State::App;
+            }
             (State::Start, Token::Word(word)) if word == "document" => {
                 self.state = State::Version;
             }
@@ -326,6 +394,7 @@ impl Reader {
             role: None,
             label: None,
             link: None,
+            listens: Vec::new(),
         });
         Ok(())
     }
@@ -345,6 +414,26 @@ impl Reader {
             "role" => header.role = Some(role(value)?),
             "label" => header.label = Some(value.to_owned()),
             "link" => header.link = Some(value.to_owned()),
+            "listens" => {
+                if self.app.is_none() {
+                    return Err(
+                        "`listens=` needs an `app` line: there is nobody else to tell".into(),
+                    );
+                }
+                for kind in value.split(',') {
+                    let kind = match kind {
+                        "click" => EventKind::Click,
+                        "text-changed" => EventKind::TextChanged,
+                        "resized" => EventKind::Resized,
+                        "pointer" => EventKind::Pointer,
+                        _ => return Err(format!("`{kind}` is not an event to listen for")),
+                    };
+                    if !header.listens.contains(&kind) {
+                        header.listens.push(kind);
+                    }
+                }
+            }
+            "app" => return Err("an app for part of a page is not supported yet".into()),
             _ => {
                 let (style, name) = match name.split_once(':') {
                     Some(("hover", name)) => (&mut header.hover, name),
@@ -390,6 +479,9 @@ impl Reader {
         if header.link.is_some() {
             let url = header.link;
             self.batch.push(Mutation::SetLink { id, url });
+        }
+        for kind in header.listens {
+            self.batch.push(Mutation::Listen { id, kind });
         }
         let parent = *self.open.last().expect("the page is always open");
         self.batch.push(Mutation::AppendChild { parent, child: id });
@@ -761,5 +853,81 @@ mod tests {
         );
         let wide = format!("document 1 {}", "\"\" ".repeat(MAX_NODES));
         assert_eq!(error_of(&wide), "line 1: it has more than 50000 nodes");
+    }
+
+    #[test]
+    fn a_document_names_its_app_before_its_nodes() {
+        let app_of = |document: &str| {
+            let mut reader = Reader::new();
+            reader
+                .feed(document.as_bytes(), true)
+                .map(|_| reader.app().cloned())
+        };
+        let named = |url: &str, start| {
+            Ok(Some(AppLine {
+                url: url.into(),
+                start,
+            }))
+        };
+        assert_eq!(app_of("document 1"), Ok(None));
+        assert_eq!(
+            app_of("document 1 app a.wasm"),
+            named("a.wasm", Start::Load)
+        );
+        assert_eq!(
+            app_of("document 1\napp \"apps/a b.wasm\" start=first-use\n\"Hi\""),
+            named("apps/a b.wasm", Start::FirstUse)
+        );
+        assert_eq!(
+            app_of("document 1 app a.wasm start=load box"),
+            named("a.wasm", Start::Load)
+        );
+        // Until what follows it is seen, the line may not be whole.
+        let mut reader = Reader::new();
+        reader.feed(b"document 1 app a.wasm ", false).unwrap();
+        assert_eq!(reader.app(), None);
+        reader.feed(b"box ", false).unwrap();
+        assert!(reader.app().is_some());
+
+        let error = |document: &str| app_of(document).unwrap_err();
+        assert_eq!(
+            error("document 1 app"),
+            "line 1: `app` does not say where the app is"
+        );
+        assert_eq!(
+            error("document 1 app {"),
+            "line 1: `app` does not say where the app is"
+        );
+        assert_eq!(
+            error("document 1 app a.wasm app b.wasm"),
+            "line 1: a document names one app"
+        );
+        assert_eq!(
+            error("document 1\nbox\napp a.wasm"),
+            "line 3: `app` comes before the document's nodes"
+        );
+        assert_eq!(
+            error("document 1 app a.wasm start=later"),
+            "line 1: `start=later` is not `start=load` or `start=first-use`"
+        );
+        assert_eq!(
+            error("document 1 box app=a.wasm"),
+            "line 1: an app for part of a page is not supported yet"
+        );
+    }
+
+    #[test]
+    fn nodes_listen_only_when_there_is_an_app_to_tell() {
+        let tree = tree_of("document 1 app a.wasm box listens=click,resized,click");
+        let node = tree.node(2).unwrap();
+        assert!(node.listens_click && node.listens_resized && !node.listens_pointer);
+        assert_eq!(
+            error_of("document 1 box listens=click"),
+            "line 1: `listens=` needs an `app` line: there is nobody else to tell"
+        );
+        assert_eq!(
+            error_of("document 1 app a.wasm box listens=hover"),
+            "line 1: `hover` is not an event to listen for"
+        );
     }
 }

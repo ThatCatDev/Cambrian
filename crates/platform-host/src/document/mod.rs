@@ -13,6 +13,11 @@
 //!
 //! Whichever it is, a document is read in the app process, where a flaw in
 //! the reading could reach nothing.
+//!
+//! A document can name an app ([`AppLine`]): a component, at the document's
+//! own origin, that takes the page over once it has arrived. Until then the
+//! page is the document, shown as it comes. Only such a document may have
+//! nodes that listen for events, since only it has anyone to tell.
 
 pub mod markup;
 pub mod stream;
@@ -33,6 +38,38 @@ pub const MAX_SIZE: usize = 4 << 20;
 pub enum Format {
     Text,
     Stream,
+}
+
+/// When a document's app is started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Start {
+    /// As soon as it has arrived.
+    #[default]
+    Load,
+    /// When the first event comes for a node that listens: a visit that
+    /// only reads runs nothing.
+    FirstUse,
+}
+
+/// The app a document names to take the page over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLine {
+    /// Where the component is, relative to the document.
+    pub url: String,
+    pub start: Start,
+}
+
+/// The longest address an app line may give.
+const MAX_APP_URL: usize = 2048;
+
+impl AppLine {
+    fn check(&self) -> Result<(), String> {
+        match self.url.len() {
+            0 => Err("its `app` line names no app".into()),
+            1..=MAX_APP_URL => Ok(()),
+            _ => Err("its `app` line is too long".into()),
+        }
+    }
 }
 
 impl Format {
@@ -85,6 +122,15 @@ impl Reader {
         }
     }
 
+    /// The app the document names, once that much of it has been read. It
+    /// comes before any node, so it is known by the time anything is shown.
+    pub fn app(&self) -> Option<&AppLine> {
+        match &self.format {
+            Inner::Text(reader) => reader.app(),
+            Inner::Stream(reader) => reader.app(),
+        }
+    }
+
     /// Says that the document has ended, and gives what was left to give.
     pub fn finish(mut self) -> Result<Vec<Vec<Mutation>>, String> {
         match &mut self.format {
@@ -96,10 +142,19 @@ impl Reader {
 
 /// Reads a whole document at once.
 pub fn read(format: Format, bytes: &[u8]) -> Result<Vec<Vec<Mutation>>, String> {
+    read_whole(format, bytes).map(|(_, batches)| batches)
+}
+
+/// Reads a whole document at once: the app it names, if any, and its changes.
+pub fn read_whole(
+    format: Format,
+    bytes: &[u8],
+) -> Result<(Option<AppLine>, Vec<Vec<Mutation>>), String> {
     let mut reader = Reader::new(format);
     let mut batches = reader.feed(bytes)?;
+    let app = reader.app().cloned();
     batches.extend(reader.finish()?);
-    Ok(batches)
+    Ok((app, batches))
 }
 
 /// How much markup goes into each batch of a compiled document, in bytes.
@@ -117,8 +172,9 @@ fn compile_in_pieces(markup: &[u8], size: usize) -> Result<Vec<u8>, String> {
     for piece in markup.chunks(size) {
         batches.extend(reader.feed(piece)?);
     }
+    let app = reader.app().cloned();
     batches.extend(reader.finish()?);
-    Ok(stream::encode(&batches))
+    Ok(stream::encode(app.as_ref(), &batches))
 }
 
 #[cfg(test)]
@@ -248,5 +304,36 @@ column gap=12 padding=8,16 {
             Some(Format::Stream)
         );
         assert_eq!(Format::of_media_type("application/json"), None);
+    }
+
+    #[test]
+    fn the_app_a_document_names_survives_being_compiled() {
+        let page = "document 1\napp counter.wasm start=first-use\n\"Add\" listens=click,pointer\n";
+        let named = AppLine {
+            url: "counter.wasm".into(),
+            start: Start::FirstUse,
+        };
+        let (app, batches) = read_whole(Format::Text, page.as_bytes()).unwrap();
+        assert_eq!(app, Some(named.clone()));
+        let compiled = compile(page.as_bytes()).unwrap();
+        let (app, from_stream) = read_whole(Format::Stream, &compiled).unwrap();
+        assert_eq!(app, Some(named));
+        let (a, b) = (tree_of(batches), tree_of(from_stream));
+        let listens = |tree: &Tree| {
+            let node = tree.node(2).unwrap();
+            (
+                node.listens_click,
+                node.listens_pointer,
+                node.listens_resized,
+            )
+        };
+        assert_eq!(listens(&a), (true, true, false));
+        assert_eq!(listens(&a), listens(&b));
+
+        // The app is known before the page's first node is given.
+        let mut reader = Reader::new(Format::Text);
+        let cut = page.find("\"Add").unwrap() + 5;
+        reader.feed(&page.as_bytes()[..cut]).unwrap();
+        assert!(reader.app().is_some());
     }
 }

@@ -85,7 +85,20 @@ column gap=12 padding=24 max-width=640 {
 
 A node is a kind (`box`, `row`, `column`, `scroll` or `text`), then what is said about it as `name=value`, then its children between braces. A string is a text node. The names are `role`, `label`, `link` and the styles of `wit/ui.wit`, with `hover:` or `active:` in front for a style that applies while the node is pointed at or pressed. A name it does not know is an error rather than ignored, and errors give the line. The full description is at the top of `crates/platform-host/src/document/markup.rs`.
 
-**A stream of changes** (`application/vnd.browser.document-stream`) is the same thing in binary: the batches of changes that build the tree, one after another, each shown as it arrives. It is what an app's commits would look like recorded, so the browser applies it through the path apps already use. It can say anything a commit can except listen for events, so unlike markup it can carry a surface with a drawing. Its layout is at the top of `crates/platform-host/src/document/stream.rs`.
+**A stream of changes** (`application/vnd.browser.document-stream`) is the same thing in binary: the batches of changes that build the tree, one after another, each shown as it arrives. It is what an app's commits would look like recorded, so the browser applies it through the path apps already use. It can say anything a commit can, so unlike markup it can carry a surface with a drawing. Its layout is at the top of `crates/platform-host/src/document/stream.rs`.
+
+**A document can name an app** that takes the page over once it has arrived, so that a page is there to read before any code is:
+
+```text
+document 1
+app counter.wasm                  // or: app counter.wasm start=first-use
+row gap=8 {
+    "0"
+    "Add one" role=button listens=click
+}
+```
+
+The app is a component at the document's own origin. `listens=` (`click`, `text-changed`, `resized`, `pointer`) marks the nodes that are for the app; only a document that names an app may have them, in either format. So far the line is read, carried through compiling and shown by `browser-doc show`; starting the app and handing the page to it is the next step of the plan and is not built yet.
 
 `browser-doc` turns one into the other and shows what a document says:
 
