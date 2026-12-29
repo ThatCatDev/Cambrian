@@ -211,7 +211,7 @@ What it costs: every press is a trip to the server, so the page answers as fast 
 
 A compiled stream can do the same: a frame says where events go, each later frame is a batch of changes, and nodes are known by their numbers.
 
-`examples/live.py` is a whole server for one such page in about two hundred lines of Python: a clock, a count and messages shared by every window that has it open.
+`examples/live.py` is a whole server for one such page in about two hundred lines of Python: a clock, a count and messages shared by every window that has it open, and a count each window has to itself. `examples/live-go/main.go` is the same server in Go, with nothing but the standard library: any language that can hold a connection open and write text can serve one.
 
 ## Which to use
 

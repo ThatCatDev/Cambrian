@@ -177,7 +177,7 @@ impl Render for Counter {
 
 ### Live pages
 
-A document need not end. A server that keeps the connection open can go on changing the page (`set`, `append`, `replace` and `remove`, on nodes it gave a `name=`), and a document with an `events /address` line has the browser post presses and typing to that address at its own origin. The page is then interactive with no code in it: the server holds the state. If the server goes, the page stays and the browser asks for it again. [`docs/documents.md`](docs/documents.md) has the format and what is promised; `/live/room.page` on the example server (`examples/live.py`) is one to try, best in two tabs.
+A document need not end. A server that keeps the connection open can go on changing the page (`set`, `append`, `replace` and `remove`, on nodes it gave a `name=`), and a document with an `events /address` line has the browser post presses and typing to that address at its own origin. The page is then interactive with no code in it: the server holds the state. If the server goes, the page stays and the browser asks for it again. [`docs/documents.md`](docs/documents.md) has the format and what is promised; `/live/room.page` on the example server (`examples/live.py`) is one to try, best in two tabs. `examples/live-go` is the same server in Go, standard library only: `cd examples/live-go && go run . 8000`.
 
 ## Processes and sandboxing
 
