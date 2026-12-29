@@ -252,7 +252,7 @@ The sandbox tests run a probe program under each profile and check what it could
 - Permission prompts cover the camera, microphone, location and notifications; anything else a page asks for is shown as "other". Answers are not remembered between requests.
 - Loading shows as a dot on the tab; there is no progress bar.
 - Background tabs stop painting but keep their renderer and memory.
-- The address bar is a minimal text field: typing at the end, backspace, paste and select-all only.
+- The address bar is a minimal text field: typing at the end, backspace, paste and select-all only. What is typed there and is not an address is searched for with Google; the search engine cannot be chosen. Pressing the padlock (or what stands in its place) says what it means; it does not show the certificate, which the engine does not report.
 - Text input into pages covers plain keys; no input-method support yet.
 - The engine process itself (`browser-chromium`) is not sandboxed: it holds the network, the profile and the GPU, as Chromium's browser process does in any browser built on it.
 - Chromium paints in software and each frame is copied once into the surface the shell shows. Painting on the GPU straight into a shared surface is not built.

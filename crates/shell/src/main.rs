@@ -152,6 +152,10 @@ struct Browser {
     /// When the menu was last closed by a press outside it, so that the
     /// same press landing on its button does not open it again.
     menu_closed: Option<std::time::Instant>,
+    /// Whether what is known about the page's site is showing, under the
+    /// mark at the start of the address, and when it was last closed.
+    site_info_open: bool,
+    site_info_closed: Option<std::time::Instant>,
     /// Where the developer tools sit.
     dock: Dock,
     /// How tall the tools are above or below the page, and how wide beside it.
@@ -188,6 +192,8 @@ impl Browser {
             devtools_open: false,
             menu_open: false,
             menu_closed: None,
+            site_info_open: false,
+            site_info_closed: None,
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -1094,11 +1100,48 @@ impl Browser {
                 .child(lock(look.warning, false))
                 .child("Not secure")
                 .into_any_element(),
-            // This machine, or nothing loaded: nothing to say.
-            Trust::Local => div().into_any_element(),
+            // This machine, or nothing loaded: nothing to warn of.
+            Trust::Local => div()
+                .flex_none()
+                .text_color(rgb(look.dim))
+                .child("ⓘ")
+                .into_any_element(),
+        };
+        // Pressing the mark says what it means. Nothing is shown for a tab
+        // with no page, or while the address is being typed.
+        let has_page = tab.display_url() != NEW_TAB_URL && !tab.display_url().is_empty();
+        let mark = div()
+            .id("site-info")
+            .debug_selector(|| "site-info".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h_5()
+            .px_1()
+            .mx(px(-4.0))
+            .rounded_sm()
+            .when(has_page && !editing, |mark| {
+                mark.hover(|style| style.bg(rgb(look.hover)))
+                    .when(self.site_info_open, |mark| mark.bg(rgb(look.hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // Not a press on the address, which would edit it.
+                        cx.stop_propagation();
+                        // The press that closed it was this one.
+                        let just_closed = this
+                            .site_info_closed
+                            .take()
+                            .is_some_and(|at| at.elapsed().as_millis() < 400);
+                        this.site_info_open = !this.site_info_open && !just_closed;
+                        cx.notify();
+                    }))
+            })
+            .when(has_page || trust != Trust::Local, |shown| shown.child(mark));
+        let info = match has_page && !editing {
+            true => self.render_site_info(look, cx),
+            false => None,
         };
 
-        div()
+        let field = div()
             .id("address")
             .track_focus(&self.address_focus)
             .on_key_down(cx.listener(Self::on_address_key))
@@ -1107,9 +1150,7 @@ impl Browser {
                     this.focus_address_bar(window, cx);
                 }
             }))
-            .flex_1()
-            .min_w(px(160.0))
-            .max_w(px(520.0))
+            .w_full()
             .h_7()
             .px_2p5()
             .gap_2()
@@ -1201,7 +1242,105 @@ impl Browser {
                         }))
                         .child("×"),
                 )
-            })
+            });
+
+        // The field, and what drops down from it.
+        div()
+            .relative()
+            .flex_1()
+            .min_w(px(160.0))
+            .max_w(px(520.0))
+            .child(field)
+            .children(info)
+    }
+
+    /// What is known about the site the page came from, dropping down from
+    /// the mark at the start of the address.
+    fn render_site_info(
+        &self,
+        look: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !self.site_info_open {
+            return None;
+        }
+        let tab = self.active_tab();
+        let url = tab.display_url();
+        let trust = Trust::of(url);
+        let (headline, colour, meaning) = match trust {
+            Trust::Secure => (
+                "Connection is secure",
+                look.good,
+                "What you send to this site and what it sends you is encrypted, and the \
+                 site's certificate was checked: it is the site its address says it is.",
+            ),
+            Trust::NotSecure => (
+                "Connection is not secure",
+                look.warning,
+                "This page came in the clear. Anyone between you and the site could have \
+                 read it or changed it, and can read what you type into it. Do not enter \
+                 passwords or card numbers here.",
+            ),
+            Trust::Local => (
+                "This page is on this computer",
+                look.text,
+                "It did not come over the internet, so there is no connection to secure.",
+            ),
+        };
+        let shown_by = match tab.app() {
+            Some(_) => "The app platform: an app or document, in a sandboxed process.",
+            None => "Chromium: a web page, in a sandboxed renderer.",
+        };
+        let fact = |name: &'static str, value: String| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().text_xs().text_color(rgb(look.dim)).child(name))
+                .child(div().text_sm().text_color(rgb(look.text)).child(value))
+        };
+        let panel = div()
+            .id("site-info-panel")
+            .debug_selector(|| "site-info-panel".into())
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .w(px(320.0))
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(look.edge))
+            .bg(rgb(look.sheet))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.site_info_open = false;
+                this.site_info_closed = Some(std::time::Instant::now());
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(colour))
+                    .child(headline),
+            )
+            .child(div().text_xs().text_color(rgb(look.dim)).child(meaning))
+            .child(div().h(px(1.0)).bg(rgb(look.line)))
+            .child(fact("Site", site_of(url).to_owned()))
+            .child(fact("Shown by", shown_by.to_owned()));
+        Some(
+            // Under the mark, its left edge on the field's.
+            div().absolute().top(px(34.0)).left_0().child(
+                gpui::deferred(
+                    gpui::anchored()
+                        .anchor(gpui::Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(6.0))
+                        .child(panel),
+                )
+                .with_priority(1),
+            ),
+        )
     }
 
     /// What the menu button offers, dropping down from it over the page.
@@ -1913,8 +2052,49 @@ fn lock(colour: u32, closed: bool) -> gpui::Div {
         )
 }
 
-/// Turns what was typed in the address bar into a URL to load. Empty input
-/// gives an empty string.
+/// The site a URL names: its host, with a port if it gives one.
+fn site_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// Where what is typed in the address bar is looked up when it is not an
+/// address.
+const SEARCH_URL: &str = "https://www.google.com/search?q=";
+
+/// Whether what was typed, having no scheme, reads as the address of a
+/// site and not as words to look up: one word, whose host is a name with a
+/// dot in it, `localhost`, or a number address.
+fn is_address(input: &str) -> bool {
+    if input.contains(char::is_whitespace) {
+        return false;
+    }
+    let host = input.split(['/', '?', '#']).next().unwrap_or(input);
+    if host.starts_with('[') {
+        return host.contains(']');
+    }
+    // A port is digits; anything else after a colon is not an address.
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let well_formed = !name.is_empty()
+        && name
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '-'));
+    // A last part that is all digits is only right in a number address.
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let number_address =
+        name.split('.').count() == 4 && name.split('.').all(|part| part.parse::<u8>().is_ok());
+    well_formed
+        && (name == "localhost"
+            || number_address
+            || (name.contains('.') && !last.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// Turns what was typed in the address bar into a URL to load: the address
+/// it gives, or a search for it. Empty input gives an empty string.
 fn normalize_address(input: &str) -> String {
     let input = input.trim();
     if input.is_empty()
@@ -1922,11 +2102,26 @@ fn normalize_address(input: &str) -> String {
         || input.starts_with("about:")
         || input.starts_with("data:")
     {
-        input.to_owned()
-    } else if input.starts_with("localhost") || input.starts_with("127.0.0.1") {
-        format!("http://{input}")
-    } else {
-        format!("https://{input}")
+        return input.to_owned();
+    }
+    if !is_address(input) {
+        let mut search = SEARCH_URL.to_owned();
+        for byte in input.bytes() {
+            match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    search.push(byte as char);
+                }
+                b' ' => search.push('+'),
+                _ => search.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        return search;
+    }
+    let here =
+        input.starts_with("localhost") || input.starts_with("127.") || input.starts_with("[::1]");
+    match here {
+        true => format!("http://{input}"),
+        false => format!("https://{input}"),
     }
 }
 
@@ -2038,6 +2233,7 @@ fn main() {
                         browser.set_dock(dock, cx);
                     }
                     browser.menu_open = flags.iter().any(|flag| flag == "--menu");
+                    browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
                     if let Some(pane) = tools.filter(|pane| !pane.is_empty()) {
                         browser.sync_devtools(cx);
                         if let Some(tools) = &browser.devtools {
@@ -2078,6 +2274,61 @@ mod tests {
         );
         assert_eq!(normalize_address("about:blank"), "about:blank");
         assert_eq!(normalize_address("   "), "");
+        assert_eq!(
+            normalize_address("example.org:8080/a b"),
+            SEARCH_URL.to_owned() + "example.org%3A8080%2Fa+b"
+        );
+        for address in [
+            "example.org:8080/a?b=c",
+            "192.168.1.20",
+            "[::1]:8000",
+            "sub.example.co.uk/x#y",
+        ] {
+            assert!(is_address(address), "{address}");
+        }
+        assert_eq!(
+            normalize_address("127.0.0.1:8765/x"),
+            "http://127.0.0.1:8765/x"
+        );
+    }
+
+    #[test]
+    fn what_is_not_an_address_is_searched_for() {
+        let search = |words: &str| normalize_address(words);
+        assert_eq!(search("rust"), SEARCH_URL.to_owned() + "rust");
+        assert_eq!(
+            search("how do browsers work?"),
+            SEARCH_URL.to_owned() + "how+do+browsers+work%3F"
+        );
+        assert_eq!(
+            search("c++ & café"),
+            SEARCH_URL.to_owned() + "c%2B%2B+%26+caf%C3%A9"
+        );
+        // A number, a version and a sum are not sites.
+        for words in ["3.14", "1.2.3", "what:this", "a..b", "node.js vs deno"] {
+            assert!(search(words).starts_with(SEARCH_URL), "{words}");
+        }
+    }
+
+    #[gpui::test]
+    fn pressing_the_mark_in_the_address_says_what_it_means(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.cx.run_until_parked();
+        assert!(harness.cx.debug_bounds("site-info-panel").is_none());
+        let mark = harness.cx.debug_bounds("site-info").expect("a mark");
+        harness
+            .cx
+            .simulate_click(mark.center(), Modifiers::default());
+        assert!(harness.cx.debug_bounds("site-info-panel").is_some());
+        // It did not start the address being edited.
+        harness.browser.read_with(harness.cx, |browser, _| {
+            assert!(browser.address_draft.is_none())
+        });
+        // A press anywhere else puts it away.
+        harness
+            .cx
+            .simulate_click(point(px(600.0), px(400.0)), Modifiers::default());
+        assert!(harness.cx.debug_bounds("site-info-panel").is_none());
     }
 
     /// The shell's ends of one fake engine.
