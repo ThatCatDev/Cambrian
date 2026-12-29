@@ -37,7 +37,10 @@ use crate::tab::{Tab, TabId, TabRequest};
 use platform_host::ipc::Program;
 use platform_render::network::NetworkLog;
 use platform_render::text_edit::{self, TextEdit};
-use platform_render::{AppView, DevTools, FindStatus, LinkFollowed, PageColourChanged};
+use platform_render::{
+    AppView, DevTools, FindStatus, LinkFollowed, LinkHovered, LinkOpenedAside, MenuAsked,
+    PageColourChanged,
+};
 
 const HOME_URL: &str = "https://www.wikipedia.org/";
 const NEW_TAB_URL: &str = "about:blank";
@@ -335,6 +338,51 @@ impl Browser {
         self.tabs.insert(index, Tab::new(id, engine));
         self.activate_tab(index, window, cx);
         self.navigate(index, url, false, window, cx);
+    }
+
+    /// A link in an app or document was pressed with the command key held:
+    /// it opens in a tab behind.
+    fn open_link_aside(
+        &mut self,
+        view: &gpui::Entity<AppView>,
+        link: &LinkOpenedAside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.app() == Some(view)) else {
+            return;
+        };
+        if let Some(url) = broker::resolve_link(self.tabs[index].display_url(), &link.0) {
+            self.open_tab_behind(url, window, cx);
+        }
+    }
+
+    /// The user asked for the menu of something in an app or document.
+    fn show_app_menu(
+        &mut self,
+        view: &gpui::Entity<AppView>,
+        asked: &MenuAsked,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.active_tab();
+        if tab.app() != Some(view) {
+            return;
+        }
+        let link = asked
+            .link
+            .as_deref()
+            .and_then(|link| broker::resolve_link(tab.display_url(), link));
+        let at = asked.at - self.page_bounds.origin;
+        self.page_menu = Some(tab::PageMenu {
+            x: f32::from(at.x),
+            y: f32::from(at.y),
+            link,
+            image: None,
+            selection: asked.selection.clone(),
+            editable: asked.editable,
+        });
+        cx.notify();
     }
 
     /// Makes the active tab's content larger or smaller, or its usual size.
@@ -751,6 +799,12 @@ impl Browser {
                         (this.start_app)(source, url.clone(), program, network.clone(), cx)
                     });
                     cx.subscribe_in(&view, window, Self::follow_link).detach();
+                    cx.subscribe_in(&view, window, Self::open_link_aside)
+                        .detach();
+                    cx.subscribe_in(&view, window, Self::show_app_menu).detach();
+                    // Where the link under the pointer goes is shown.
+                    cx.subscribe(&view, |_, _, _: &LinkHovered, cx| cx.notify())
+                        .detach();
                     // The bar takes its colour from the page.
                     cx.subscribe(&view, |_, _, _: &PageColourChanged, cx| cx.notify())
                         .detach();
@@ -1093,7 +1147,7 @@ impl Browser {
         // nothing of the press.
         let aside = button == MouseButton::Middle
             || (button == MouseButton::Left && window.modifiers().platform);
-        if aside && let Some(link) = self.hovered_link() {
+        if aside && let Some(link) = self.hovered_link(cx) {
             if down {
                 self.open_tab_behind(link, window, cx);
             }
@@ -1950,19 +2004,45 @@ impl Browser {
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.active_tab();
+        let weak = cx.weak_entity();
         if let Some(app) = tab.app_on_screen(cx) {
             // The app view handles its own input; focus stays in this
             // subtree so the shell's shortcuts keep working.
+            let bounds_of = weak.clone();
             return div()
                 .id(("app", tab.id as usize))
                 .track_focus(&self.page_focus)
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                // Keys pressed with the page focused, and nothing in it,
+                // are the page's all the same: tab, copy, select all.
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.page_menu = None;
+                        cx.notify();
+                    }
+                    if let Some(app) = this.active_tab().app().cloned() {
+                        app.update(cx, |app, cx| app.page_key(event, window, cx));
+                    }
+                }))
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let _ = bounds_of
+                                .update(cx, |this, _| this.set_page_bounds(bounds, window));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .child(app.clone())
+                .children(self.render_link_preview(cx))
+                .children(self.render_page_menu(cx))
                 .into_any_element();
         }
-        let weak = cx.weak_entity();
 
         // Mouse input is taken by an overlay painted above the page content.
         // A native view receives the mouse itself unless something above it
@@ -3436,6 +3516,55 @@ mod tests {
         assert!(harness.sent(0).contains(&ToEngine::SetZoom { factor: 1.1 }));
     }
 
+    #[gpui::test]
+    fn an_app_has_the_menu_and_the_links_a_web_page_has(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("apps.example/dir/a.wasm");
+        harness.cx.simulate_keystrokes("enter");
+        harness.cx.run_until_parked();
+        let view = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.active_tab().app().expect("an app").clone()
+        });
+        // The menu is asked for on a link, written as the app wrote it.
+        let at = harness.page_bounds().origin + point(px(50.0), px(40.0));
+        view.update(harness.cx, |_, cx| {
+            cx.emit(MenuAsked {
+                at,
+                link: Some("b.wasm".into()),
+                selection: String::new(),
+                editable: false,
+            });
+        });
+        harness.cx.run_until_parked();
+        let menu = harness
+            .browser
+            .read_with(harness.cx, |browser, _| browser.page_menu.clone())
+            .expect("a menu");
+        assert_eq!((menu.x, menu.y), (50.0, 40.0));
+        assert_eq!(
+            menu.link.as_deref(),
+            Some("https://apps.example/dir/b.wasm")
+        );
+        let row = harness.cx.debug_bounds("page-menu-OpenLink").expect("row");
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        let (tabs, active) = harness.tabs();
+        assert_eq!(tabs[1], "https://apps.example/dir/b.wasm");
+        assert_eq!(active, 0);
+
+        // A link pressed with the command key opens behind as well.
+        view.update(harness.cx, |_, cx| {
+            cx.emit(LinkOpenedAside("/c.wasm".into()))
+        });
+        harness.cx.run_until_parked();
+        let (tabs, active) = harness.tabs();
+        assert_eq!(tabs[1], "https://apps.example/c.wasm");
+        assert_eq!((tabs.len(), active), (3, 0));
+    }
+
     #[test]
     fn what_is_not_an_address_is_searched_for() {
         let search = |words: &str| normalize_address(words);
@@ -4237,8 +4366,11 @@ mod tests {
         harness.cx.simulate_keystrokes("backspace enter");
         // The app here shows nothing, so there is nothing to find.
         assert_eq!(bar(&mut harness), Some(("a".into(), FindStatus::default())));
-        // What is typed goes to the bar, not to the page behind it.
-        assert_eq!(harness.sent(1), []);
+        // What is typed goes to the bar, not to the page behind it, which
+        // hears only that the bar has taken some of its room.
+        let mut sent = harness.sent(1);
+        sent.retain(|command| !matches!(command, ToEngine::Resize { .. }));
+        assert_eq!(sent, []);
 
         harness.cx.simulate_keystrokes("escape");
         assert_eq!(bar(&mut harness), None);

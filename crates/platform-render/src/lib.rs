@@ -8,10 +8,12 @@ mod devtools;
 mod find;
 pub mod network;
 mod network_pane;
+mod select;
 mod surface;
 pub mod text_edit;
 
 pub use devtools::DevTools;
+pub use select::Edit;
 
 use std::collections::{HashMap, VecDeque};
 
@@ -33,6 +35,32 @@ const MAX_DRAWN_DEPTH: usize = 48;
 
 /// Sends an event to the app.
 pub type SendEvent = Box<dyn Fn(NodeId, Event)>;
+
+/// Emitted when a link is pressed with the command key held: it is to open
+/// beside the page, not in its place. The URL is as [`LinkFollowed`]'s.
+pub struct LinkOpenedAside(pub String);
+
+impl gpui::EventEmitter<LinkOpenedAside> for AppView {}
+
+/// Emitted when the link the pointer is over changes; see
+/// [`AppView::hovered_link`].
+pub struct LinkHovered;
+
+impl gpui::EventEmitter<LinkHovered> for AppView {}
+
+/// Emitted when the user asks for the menu of what is under the pointer.
+pub struct MenuAsked {
+    /// Where, in the window.
+    pub at: gpui::Point<Pixels>,
+    /// The link there, as the app or document wrote it.
+    pub link: Option<String>,
+    /// The text selected in the page.
+    pub selection: String,
+    /// Whether it is a field text can be typed in.
+    pub editable: bool,
+}
+
+impl gpui::EventEmitter<MenuAsked> for AppView {}
 
 /// Emitted when a link is clicked, with the URL as the app or document wrote
 /// it: possibly relative, and not yet checked in any way.
@@ -75,8 +103,23 @@ pub struct AppView {
     send_event: SendEvent,
     /// Why the app stopped, once it has. Its tree is no longer shown.
     stopped: Option<String>,
-    /// Focus for each text input that has been drawn.
+    /// Focus for each node the keyboard can reach, once it has been drawn:
+    /// text inputs, links and what listens for clicks.
     input_focus: HashMap<NodeId, FocusHandle>,
+    /// The caret and selection in each text input, and where it was drawn.
+    input_edit: HashMap<NodeId, (text_edit::TextEdit, text_edit::Drawn)>,
+    /// The text input a press began in, while its text is being selected.
+    input_selecting: Option<NodeId>,
+    /// The text selected in the page, and what is needed to select it.
+    selection: select::Selection,
+    /// The link the pointer is over.
+    hovered_link: Option<String>,
+    /// What the other mouse button was pressed on, noted by the innermost
+    /// node on the way up to the page: a link, a text input.
+    menu_link: Option<String>,
+    menu_input_pressed: Option<NodeId>,
+    /// The text input the page's menu was last asked for in.
+    menu_input: Option<NodeId>,
     /// Where each surface was last laid out, in the window.
     surface_bounds: HashMap<NodeId, Bounds<Pixels>>,
     /// The size each listening surface was last told it has.
@@ -148,6 +191,13 @@ impl AppView {
             send_event,
             stopped: None,
             input_focus: HashMap::new(),
+            input_edit: HashMap::new(),
+            input_selecting: None,
+            selection: select::Selection::default(),
+            hovered_link: None,
+            menu_link: None,
+            menu_input_pressed: None,
+            menu_input: None,
             surface_bounds: HashMap::new(),
             surface_told: HashMap::new(),
             pressed_surface: None,
@@ -333,6 +383,10 @@ impl AppView {
         }
         self.input_focus
             .retain(|id, _| self.tree.node(*id).is_some());
+        self.input_edit
+            .retain(|id, _| self.tree.node(*id).is_some());
+        // What was selected may no longer be there, or no longer say the same.
+        self.selection.clear();
         self.scroll.retain(|id, _| self.tree.node(*id).is_some());
         // The text may have changed under the search.
         if let Some(find) = &mut self.find {
@@ -420,53 +474,173 @@ impl AppView {
         );
     }
 
-    fn on_input_key(&mut self, id: NodeId, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Some(node) = self.tree.node(id) else {
+    /// The caret and selection of a text input, holding the input's text.
+    fn input_edit(&mut self, id: NodeId) -> Option<&mut (text_edit::TextEdit, text_edit::Drawn)> {
+        let text = &self.tree.node(id)?.text;
+        let held = self
+            .input_edit
+            .entry(id)
+            .or_insert_with(|| (text_edit::TextEdit::new(text.as_str()), Default::default()));
+        // The app may have changed the text itself.
+        if held.0.text() != text {
+            held.0.set_text(text);
+        }
+        Some(held)
+    }
+
+    /// The text of an input is what its editing made of it: the tree is
+    /// told, and the app if it listens.
+    fn input_edited(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let Some((edit, _)) = self.input_edit.get_mut(&id) else {
             return;
         };
-        let keystroke = &event.keystroke;
-        let command = keystroke.modifiers.platform;
-        let mut text = node.text.clone();
-        match keystroke.key.as_str() {
-            "backspace" if command => text.clear(),
-            "backspace" => {
-                text.pop();
-            }
-            "v" if command => {
-                let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-                // A single-line field: line breaks in pasted text become spaces.
-                text.extend(
-                    pasted
-                        .iter()
-                        .flat_map(|text| text.chars())
-                        .map(|character| {
-                            if character.is_control() {
-                                ' '
-                            } else {
-                                character
-                            }
-                        }),
-                );
-            }
-            _ => match &keystroke.key_char {
-                Some(typed) if !command && !keystroke.modifiers.control => {
-                    text.extend(typed.chars().filter(|character| !character.is_control()));
-                }
-                // Not an edit; let shortcuts and navigation keys through.
-                _ => return,
-            },
+        // A single-line field: line breaks in pasted text become spaces.
+        if edit
+            .text()
+            .contains(|character: char| character.is_control())
+        {
+            let caret = edit.caret();
+            let plain: String = edit
+                .text()
+                .chars()
+                .map(|character| match character.is_control() {
+                    true => ' ',
+                    false => character,
+                })
+                .collect();
+            edit.set_text(&plain);
+            edit.move_to(caret, false);
         }
-        cx.stop_propagation();
-        if text == node.text {
-            return;
-        }
-        let listens = node.listens_text_changed;
+        let text = edit.text().to_owned();
+        let listens = self
+            .tree
+            .node(id)
+            .is_some_and(|node| node.listens_text_changed);
         if self.tree.set_input_text(id, text.clone()) {
             if listens {
                 self.send(id, Event::TextChanged(text));
             }
-            cx.notify();
+        } else if let Some((edit, _)) = self.input_edit.get_mut(&id) {
+            // More than a field may hold: it stays as it was.
+            let kept = self.tree.node(id).map(|node| node.text.clone());
+            edit.set_text(&kept.unwrap_or_default());
         }
+        cx.notify();
+    }
+
+    fn on_input_key(&mut self, id: NodeId, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some((edit, _)) = self.input_edit(id) else {
+            return;
+        };
+        match edit.key(&event.keystroke, cx) {
+            // Not an edit; let shortcuts and navigation keys through.
+            text_edit::Outcome::Ignored => return,
+            text_edit::Outcome::Moved => cx.notify(),
+            text_edit::Outcome::Edited => self.input_edited(id, cx),
+        }
+        cx.stop_propagation();
+    }
+
+    /// Does what a click on a node does: tells the app if it listens, and
+    /// follows the node's link. `aside` asks for the link to open beside
+    /// the page.
+    fn activate(&mut self, id: NodeId, aside: bool, cx: &mut Context<Self>) {
+        let Some(node) = self.tree.node(id) else {
+            return;
+        };
+        let (listens, link) = (node.listens_click, node.link.clone());
+        if listens {
+            self.send(id, Event::Click);
+        }
+        match link {
+            Some(url) if aside => cx.emit(LinkOpenedAside(url)),
+            Some(url) => cx.emit(LinkFollowed(url)),
+            None => {}
+        }
+    }
+
+    /// The link the pointer is over, as the app or document wrote it.
+    pub fn hovered_link(&self) -> Option<&str> {
+        self.hovered_link.as_deref()
+    }
+
+    /// The text selected in the page.
+    pub fn selected_text(&self) -> String {
+        self.selection.text(&self.tree)
+    }
+
+    /// Does what the Edit menu does, to the text input the page's menu was
+    /// asked for in if there was one, and otherwise to the page's text.
+    pub fn edit(&mut self, action: Edit, cx: &mut Context<Self>) {
+        let input = self.menu_input.filter(|id| self.tree.node(*id).is_some());
+        let Some(id) = input else {
+            match action {
+                Edit::Copy => self.copy_selection(cx),
+                Edit::SelectAll => self.selection.select_all(),
+                Edit::Cut | Edit::Paste => {}
+            }
+            cx.notify();
+            return;
+        };
+        let Some((edit, _)) = self.input_edit(id) else {
+            return;
+        };
+        let copy = |edit: &text_edit::TextEdit, cx: &mut Context<Self>| {
+            if edit.has_selection() {
+                let text = edit.selected_text().to_owned();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+        };
+        match action {
+            Edit::Copy => copy(edit, cx),
+            Edit::SelectAll => edit.select_all(),
+            Edit::Cut => {
+                copy(edit, cx);
+                if edit.has_selection() {
+                    edit.insert("");
+                    self.input_edited(id, cx);
+                }
+            }
+            Edit::Paste => {
+                let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+                if let Some(pasted) = pasted {
+                    edit.insert(&pasted);
+                    self.input_edited(id, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let text = self.selected_text();
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
+    /// A key pressed while the page, and nothing in it that takes keys
+    /// itself, has the keyboard.
+    pub fn page_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let command = keystroke.modifiers.platform;
+        match keystroke.key.as_str() {
+            // From one thing that takes the keyboard to the next.
+            "tab" if !command && !keystroke.modifiers.control => match keystroke.modifiers.shift {
+                true => window.focus_prev(cx),
+                false => window.focus_next(cx),
+            },
+            "c" if command && !self.selection.is_empty() => self.copy_selection(cx),
+            "a" if command => self.selection.select_all(),
+            "escape" if !self.selection.is_empty() => {
+                self.selection.clear();
+                cx.notify();
+                return;
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn render_node(
@@ -522,24 +696,64 @@ impl AppView {
             .active(|style| styled(style, &node.active_style, zoom));
         element = described(element, node);
         if node.listens_click || link.is_some() || self.picking {
-            let listens = node.listens_click;
-            element = element.on_click(cx.listener(move |this, _, _, cx| {
-                // The developer tools are picking a node: the innermost one
-                // under the pointer is selected and the page hears nothing.
-                if this.picking {
-                    this.inspect(Some(id), cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if listens {
-                    this.send(id, Event::Click);
-                }
-                if let Some(url) = &link {
-                    cx.emit(LinkFollowed(url.clone()));
-                    // The innermost link is the one followed.
-                    cx.stop_propagation();
-                }
-            }));
+            let is_link = link.is_some();
+            element =
+                element.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    // The developer tools are picking a node: the innermost one
+                    // under the pointer is selected and the page hears nothing.
+                    if this.picking {
+                        this.inspect(Some(id), cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    // A press that ended a drag across text selected the text.
+                    if this.selection.just_dragged() {
+                        return;
+                    }
+                    this.activate(id, event.modifiers().platform, cx);
+                    if is_link {
+                        // The innermost link is the one followed.
+                        cx.stop_propagation();
+                    }
+                }));
+        }
+        // What can be pressed can be reached and pressed from the keyboard,
+        // and shows that it is where the keyboard is.
+        if (node.listens_click || link.is_some()) && kind != NodeKind::TextInput {
+            let focus = self
+                .input_focus
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            element = element
+                .track_focus(&focus)
+                .focus_visible(|style| style.shadow(vec![focus_ring()]))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    let keystroke = &event.keystroke;
+                    if matches!(keystroke.key.as_str(), "enter" | "space") {
+                        this.activate(id, keystroke.modifiers.platform, cx);
+                        cx.stop_propagation();
+                    }
+                }));
+        }
+        if let Some(url) = link.clone() {
+            let (over, pressed) = (url.clone(), url);
+            element = element
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_link = Some(over.clone());
+                    } else if this.hovered_link.as_deref() == Some(over.as_str()) {
+                        this.hovered_link = None;
+                    }
+                    cx.emit(LinkHovered);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                        // The innermost link is noted first, and kept.
+                        this.menu_link.get_or_insert_with(|| pressed.clone());
+                    }),
+                );
         }
 
         let element = match kind {
@@ -557,11 +771,24 @@ impl AppView {
             NodeKind::Text => {
                 let text = SharedString::from(node.text.clone());
                 let found = self.find.as_ref().map(|find| find.highlights(id));
-                match found {
-                    Some((highlights, has_current)) if !highlights.is_empty() => {
+                // Text can be selected: where it is laid out is kept, to
+                // tell what a press or a drag is over.
+                let selected = self.selection.drawn(id, &text);
+                let styled_text = StyledText::new(text.clone());
+                self.selection.laid(id, styled_text.layout().clone());
+                match (selected, found) {
+                    // What is selected shows as selected, whatever else it is.
+                    (Some(range), _) => {
+                        let mark = gpui::HighlightStyle {
+                            background_color: Some(select::COLOUR.into()),
+                            ..Default::default()
+                        };
+                        element.child(styled_text.with_highlights([(range, mark)]))
+                    }
+                    (None, Some((highlights, has_current))) if !highlights.is_empty() => {
                         let view = cx.weak_entity();
                         element
-                            .child(StyledText::new(text).with_highlights(highlights))
+                            .child(styled_text.with_highlights(highlights))
                             // Reports where the current match's text is, so
                             // that it can be scrolled into view.
                             .when(has_current && self.reveal_pending, |element| {
@@ -581,7 +808,7 @@ impl AppView {
                                 )
                             })
                     }
-                    _ => element.child(text),
+                    _ => element.child(styled_text),
                 }
             }
             NodeKind::Surface => {
@@ -649,36 +876,60 @@ impl AppView {
                 let focus = self
                     .input_focus
                     .entry(id)
-                    .or_insert_with(|| cx.focus_handle())
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
                     .clone();
                 let focused = focus.is_focused(window);
+                let line_height = window.line_height() * zoom;
+                let field = self.input_edit(id).map(|(edit, drawn)| {
+                    text_edit::field_in_page(edit, focused, select::COLOUR.into(), drawn)
+                });
                 element
                     .track_focus(&focus)
                     .focus(|style| styled(style, &focus_style, zoom))
                     .role(gpui::Role::TextInput)
-                    .aria_value(text.clone())
+                    .aria_value(text)
                     .cursor_text()
                     .items_center()
                     .overflow_hidden()
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         this.on_input_key(id, event, cx);
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(focus) = this.input_focus.get(&id) {
-                            window.focus(focus, cx);
+                    // A press puts the caret where it lands; two take the
+                    // word and three the lot; a drag selects.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if let Some(focus) = this.input_focus.get(&id) {
+                                window.focus(focus, cx);
+                            }
+                            if let Some((edit, drawn)) = this.input_edit(id) {
+                                let index = drawn.index_at(event.position.x);
+                                match event.click_count {
+                                    1 => edit.move_to(index, event.modifiers.shift),
+                                    2 => edit.select_word_at(index),
+                                    _ => edit.select_all(),
+                                }
+                            }
+                            this.input_selecting = (event.click_count == 1).then_some(id);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                        let dragging = this.input_selecting == Some(id)
+                            && event.pressed_button == Some(MouseButton::Left);
+                        if dragging && let Some((edit, drawn)) = this.input_edit(id) {
+                            edit.move_to(drawn.index_at(event.position.x), true);
+                            cx.notify();
                         }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                            this.menu_input_pressed = Some(id);
+                        }),
+                    )
                     // An empty field keeps the height of a line of text.
-                    .child(div().min_h(window.line_height() * zoom).child(text))
-                    // A caret at the end of the text, where typing goes.
-                    .when(focused, |input| {
-                        input.child(
-                            div()
-                                .w(px(1.0))
-                                .h(window.line_height() * zoom)
-                                .bg(gpui::black()),
-                        )
-                    })
+                    .child(div().flex_1().min_w_0().h(line_height).children(field))
             }
         };
 
@@ -729,11 +980,60 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // An app's page starts as black text on white, whatever the browser's own theme.
+        self.selection.begin_frame();
         let page = div()
             .size_full()
             .bg(gpui::white())
             .text_color(gpui::black())
-            .text_size(window.rem_size() * self.zoom);
+            .text_size(window.rem_size() * self.zoom)
+            .on_key_down(cx.listener(Self::page_key))
+            // A press on text begins a selection there, and a drag from it
+            // selects as far as the pointer; elsewhere it lets go of one.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if !this.picking {
+                        this.selection
+                            .pressed(event.position, event.click_count, &this.tree);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left)
+                    && this.selection.dragged(event.position)
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.selection.released();
+                    this.input_selecting = None;
+                }),
+            )
+            // The other button asks for the menu of what it was pressed on,
+            // which the nodes under the pointer have by now said.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.menu_input = this.menu_input_pressed.take();
+                    let selection = match this.menu_input {
+                        Some(id) => this
+                            .input_edit(id)
+                            .map(|(edit, _)| edit.selected_text().to_owned())
+                            .unwrap_or_default(),
+                        None => this.selected_text(),
+                    };
+                    cx.emit(MenuAsked {
+                        at: event.position,
+                        link: this.menu_link.take(),
+                        selection,
+                        editable: this.menu_input.is_some(),
+                    });
+                }),
+            );
         match &self.stopped {
             Some(reason) => page
                 .flex()
@@ -743,6 +1043,23 @@ impl Render for AppView {
                 .child(SharedString::from(reason.clone())),
             None => page.children(self.render_node(ROOT, 0, window, cx)),
         }
+    }
+}
+
+/// What shows that a node is where the keyboard is: a ring around it that
+/// takes no room, so nothing moves when it comes and goes.
+fn focus_ring() -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: Hsla::from(Rgba {
+            r: 0.23,
+            g: 0.51,
+            b: 0.96,
+            a: 0.9,
+        }),
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: false,
     }
 }
 
@@ -1060,6 +1377,238 @@ mod tests {
             text: "A".into(),
         }]);
         assert_eq!(harness.text_of(1), "A");
+    }
+
+    #[gpui::test]
+    fn a_text_input_is_edited_where_its_caret_is(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::TextInput);
+        batch.push(Mutation::SetText {
+            id: 1,
+            text: "held".into(),
+        });
+        batch.push(listen(1, EventKind::TextChanged));
+        harness.commit(batch);
+        harness.click_middle();
+        // The caret goes where it is sent, and typing lands there.
+        harness.cx.simulate_keystrokes("cmd-left");
+        harness.cx.simulate_input("up");
+        assert_eq!(harness.text_of(1), "upheld");
+        // What is selected is replaced, and can be copied and pasted.
+        harness.cx.simulate_keystrokes("cmd-a cmd-c right");
+        harness.cx.simulate_keystrokes("cmd-v");
+        assert_eq!(harness.text_of(1), "upheldupheld");
+        harness.cx.simulate_keystrokes("shift-alt-left");
+        harness.cx.simulate_input("!");
+        assert_eq!(harness.text_of(1), "!");
+        let last = harness.events().pop();
+        assert_eq!(last, Some((1, Event::TextChanged("!".into()))));
+
+        // The menu's editing reaches the field it was asked for in.
+        let middle = harness.cx.update(|window, _| {
+            let size = window.viewport_size();
+            gpui::point(size.width / 2.0, size.height / 2.0)
+        });
+        harness
+            .cx
+            .simulate_mouse_down(middle, MouseButton::Right, gpui::Modifiers::default());
+        harness.view.update(harness.cx, |view, cx| {
+            view.edit(Edit::SelectAll, cx);
+            view.edit(Edit::Cut, cx);
+        });
+        assert_eq!(harness.text_of(1), "");
+        harness
+            .view
+            .update(harness.cx, |view, cx| view.edit(Edit::Paste, cx));
+        assert_eq!(harness.text_of(1), "!");
+    }
+
+    /// A key pressed with the page focused and nothing in it, as the
+    /// browser passes it on.
+    fn press(harness: &mut Harness, key: &'static str) {
+        let event = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        harness.view.update_in(harness.cx, |view, window, cx| {
+            view.page_key(&event, window, cx);
+        });
+        harness.cx.run_until_parked();
+    }
+
+    /// Two lines of text, the second a link, and a box that listens.
+    fn a_page_of_text() -> Vec<Mutation> {
+        let text = |id, words: &str| {
+            [
+                Mutation::CreateNode {
+                    id,
+                    kind: NodeKind::Text,
+                },
+                Mutation::SetText {
+                    id,
+                    text: words.into(),
+                },
+                Mutation::AppendChild {
+                    parent: ROOT,
+                    child: id,
+                },
+            ]
+        };
+        let mut batch: Vec<Mutation> = text(1, "The first line").into();
+        batch.extend(text(2, "and the second"));
+        batch.push(Mutation::SetLink {
+            id: 2,
+            url: Some("/second".into()),
+        });
+        batch.extend([
+            Mutation::CreateNode {
+                id: 3,
+                kind: NodeKind::Box,
+            },
+            Mutation::SetStyle {
+                id: 3,
+                style: vec![
+                    StyleProp::Width(Length::Px(80.0)),
+                    StyleProp::Height(Length::Px(30.0)),
+                ],
+            },
+            Mutation::AppendChild {
+                parent: ROOT,
+                child: 3,
+            },
+            listen(3, EventKind::Click),
+        ]);
+        batch
+    }
+
+    #[gpui::test]
+    fn the_text_of_a_page_is_selected_by_dragging_and_copied(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(a_page_of_text());
+        let line = harness.cx.update(|window, _| window.line_height());
+        let at = |x: f32, row: f32| gpui::point(px(x), line * (row + 0.5));
+        let none = gpui::Modifiers::default();
+
+        // From inside the first line to inside the second.
+        harness
+            .cx
+            .simulate_mouse_down(at(30.0, 0.0), MouseButton::Left, none);
+        harness
+            .cx
+            .simulate_mouse_move(at(40.0, 1.0), Some(MouseButton::Left), none);
+        harness
+            .cx
+            .simulate_mouse_up(at(40.0, 1.0), MouseButton::Left, none);
+        let selected = harness
+            .view
+            .read_with(harness.cx, |view, _| view.selected_text());
+        let (first, second) = selected.split_once('\n').expect("two lines");
+        assert!(
+            "The first line".ends_with(first) && first.len() < 14,
+            "{first}"
+        );
+        assert!(
+            "and the second".starts_with(second) && !second.is_empty(),
+            "{second}"
+        );
+
+        // Copied with the page's own shortcut.
+        press(&mut harness, "cmd-c");
+        let copied = harness
+            .cx
+            .read_from_clipboard()
+            .and_then(|item| item.text());
+        assert_eq!(copied, Some(selected));
+
+        // Two presses take a word; a press off the text lets go.
+        harness.cx.simulate_click(at(4.0, 0.0), none);
+        harness
+            .cx
+            .simulate_mouse_down(at(4.0, 0.0), MouseButton::Left, none);
+        harness
+            .cx
+            .simulate_mouse_up(at(4.0, 0.0), MouseButton::Left, none);
+        let word = |harness: &mut Harness| {
+            harness
+                .view
+                .read_with(harness.cx, |view, _| view.selected_text())
+        };
+        let _ = word(&mut harness);
+        press(&mut harness, "cmd-a");
+        assert_eq!(word(&mut harness), "The first line\nand the second");
+        harness
+            .cx
+            .simulate_mouse_down(at(300.0, 8.0), MouseButton::Left, none);
+        harness
+            .cx
+            .simulate_mouse_up(at(300.0, 8.0), MouseButton::Left, none);
+        assert_eq!(word(&mut harness), "");
+    }
+
+    #[gpui::test]
+    fn the_keyboard_reaches_and_presses_what_the_pointer_can(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let record = followed.clone();
+        let view = harness.view.clone();
+        let _subscription = harness.cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, link: &LinkFollowed, _| {
+                record.borrow_mut().push(link.0.clone());
+            })
+        });
+        harness.commit(a_page_of_text());
+        // Tab goes to the link, and enter follows it.
+        press(&mut harness, "tab");
+        harness.cx.simulate_keystrokes("enter");
+        assert_eq!(followed.take(), ["/second"]);
+        // On to the box, which hears a click from the space bar.
+        harness.cx.simulate_keystrokes("tab space");
+        assert_eq!(harness.events(), [(3, Event::Click)]);
+        // And back.
+        harness.cx.simulate_keystrokes("shift-tab enter");
+        assert_eq!(followed.take(), ["/second"]);
+    }
+
+    #[gpui::test]
+    fn the_other_button_asks_for_a_menu_and_a_link_says_it_is_under_the_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        let mut harness = Harness::new(cx);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let record = asked.clone();
+        let view = harness.view.clone();
+        let _subscription = harness.cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, menu: &MenuAsked, _| {
+                record.borrow_mut().push((menu.link.clone(), menu.editable));
+            })
+        });
+        harness.commit(a_page_of_text());
+        let line = harness.cx.update(|window, _| window.line_height());
+        let at = |x: f32, row: f32| gpui::point(px(x), line * (row + 0.5));
+        let none = gpui::Modifiers::default();
+
+        harness
+            .cx
+            .simulate_mouse_down(at(10.0, 0.0), MouseButton::Right, none);
+        harness
+            .cx
+            .simulate_mouse_down(at(10.0, 1.0), MouseButton::Right, none);
+        assert_eq!(
+            asked.take(),
+            [(None, false), (Some("/second".to_owned()), false)]
+        );
+
+        // Over the link, the view says where it goes; off it, nothing.
+        harness.cx.simulate_mouse_move(at(10.0, 1.0), None, none);
+        let hovered = |harness: &mut Harness| {
+            harness
+                .view
+                .read_with(harness.cx, |view, _| view.hovered_link().map(str::to_owned))
+        };
+        assert_eq!(hovered(&mut harness), Some("/second".to_owned()));
+        harness.cx.simulate_mouse_move(at(300.0, 8.0), None, none);
+        assert_eq!(hovered(&mut harness), None);
     }
 
     #[gpui::test]

@@ -117,13 +117,19 @@ pub fn progress(download: &Download) -> String {
 
 impl Browser {
     /// The address of the link the pointer is over in the active tab.
-    pub(crate) fn hovered_link(&self) -> Option<String> {
+    pub(crate) fn hovered_link(&self, cx: &App) -> Option<String> {
         let tab = self.active_tab();
+        // An app or document says what it wrote, which may be only the
+        // last part of an address.
+        if let Some(app) = tab.app() {
+            let written = app.read(cx).hovered_link()?;
+            return broker::resolve_link(tab.display_url(), written);
+        }
         let status = tab.status.as_str();
         let is_link = ["http://", "https://", "file://"]
             .iter()
             .any(|scheme| status.starts_with(scheme));
-        (tab.app().is_none() && is_link).then(|| status.to_owned())
+        is_link.then(|| status.to_owned())
     }
 
     /// Opens a tab after the active one and leaves the active one showing.
@@ -216,7 +222,22 @@ impl Browser {
                     copy(image, cx);
                 }
             }
-            MenuAct::Edit(action) => self.send(ToEngine::Edit { action }),
+            MenuAct::Edit(action) => match self.active_tab().app().cloned() {
+                // In an app or document the browser does the editing itself.
+                Some(app) => {
+                    let action = match action {
+                        Edit::Cut => Some(platform_render::Edit::Cut),
+                        Edit::Copy => Some(platform_render::Edit::Copy),
+                        Edit::Paste => Some(platform_render::Edit::Paste),
+                        Edit::SelectAll => Some(platform_render::Edit::SelectAll),
+                        Edit::Undo | Edit::Redo => None,
+                    };
+                    if let Some(action) = action {
+                        app.update(cx, |app, cx| app.edit(action, cx));
+                    }
+                }
+                None => self.send(ToEngine::Edit { action }),
+            },
             MenuAct::Search => {
                 let url = search_for(&menu.selection, self.prefs.borrow().search_url());
                 self.open_tab(url, window, cx);
@@ -307,7 +328,7 @@ impl Browser {
 
     /// Where the link under the pointer goes, in the page's bottom corner.
     pub(crate) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let link = self.hovered_link()?;
+        let link = self.hovered_link(cx)?;
         let look = self.palette(cx);
         Some(
             div()

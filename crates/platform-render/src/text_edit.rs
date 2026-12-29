@@ -317,6 +317,33 @@ pub struct Colours {
 /// is put, with its selection, and its caret if `focused`. Text too long for
 /// the room is moved so that the caret stays in view.
 pub fn field(edit: &TextEdit, focused: bool, colours: Colours, drawn: &Drawn) -> impl IntoElement {
+    draw(
+        edit,
+        focused,
+        Some((colours.text, colours.caret)),
+        colours.selection,
+        drawn,
+    )
+}
+
+/// As [`field`], with the text and caret in the colour of the text around
+/// it: for a field in a page, whose colours are the page's to choose.
+pub fn field_in_page(
+    edit: &TextEdit,
+    focused: bool,
+    selection: Hsla,
+    drawn: &Drawn,
+) -> impl IntoElement + use<> {
+    draw(edit, focused, None, selection, drawn)
+}
+
+fn draw(
+    edit: &TextEdit,
+    focused: bool,
+    colours: Option<(Hsla, Hsla)>,
+    selection_colour: Hsla,
+    drawn: &Drawn,
+) -> impl IntoElement + use<> {
     let text = SharedString::from(edit.text().to_owned());
     let (selection, caret) = (edit.selection(), edit.caret());
     let drawn = drawn.clone();
@@ -327,7 +354,7 @@ pub fn field(edit: &TextEdit, focused: bool, colours: Colours, drawn: &Drawn) ->
             let run = TextRun {
                 len: text.len(),
                 font: style.font(),
-                color: colours.text,
+                color: colours.map_or(style.color, |(text, _)| text),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -350,9 +377,13 @@ pub fn field(edit: &TextEdit, focused: bool, colours: Colours, drawn: &Drawn) ->
             }
             state.scrolled = scrolled;
             state.laid = Some((bounds, line.clone()));
-            (line, scrolled)
+            (
+                line,
+                scrolled,
+                colours.map_or(style.color, |(_, caret)| caret),
+            )
         },
-        move |bounds, (line, scrolled), window, cx| {
+        move |bounds, (line, scrolled, caret_colour), window, cx| {
             let line_height = window.line_height();
             let top = bounds.top() + (bounds.size.height - line_height) / 2.0;
             let left = bounds.left() - scrolled;
@@ -364,7 +395,7 @@ pub fn field(edit: &TextEdit, focused: bool, colours: Colours, drawn: &Drawn) ->
                     );
                     window.paint_quad(fill(
                         Bounds::new(point(left + from, top), size(to - from, line_height)),
-                        colours.selection,
+                        selection_colour,
                     ));
                 }
                 // Glyphs that fail to draw are left out.
@@ -382,7 +413,7 @@ pub fn field(edit: &TextEdit, focused: bool, colours: Colours, drawn: &Drawn) ->
                             point(left + line.x_for_index(caret), top),
                             size(px(1.0), line_height),
                         ),
-                        colours.caret,
+                        caret_colour,
                     ));
                 }
             });
