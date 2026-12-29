@@ -18,13 +18,18 @@
 //! own origin, that takes the page over once it has arrived. Until then the
 //! page is the document, shown as it comes. Only such a document may have
 //! nodes that listen for events, since only it has anyone to tell.
+//!
+//! Or a document can hand parts of its page to apps ([`Island`]): a box
+//! that names a component, which builds what goes inside that box and
+//! nothing else. The rest of the page stays the document's.
 
 pub mod markup;
 pub mod stream;
 
 use serde::{Deserialize, Serialize};
 
-use crate::tree::Mutation;
+use crate::NodeKind;
+use crate::tree::{Mutation, NodeId, ROOT, Tree};
 
 /// The media type of a document written as markup.
 pub const TEXT_MEDIA_TYPE: &str = "text/vnd.browser.document";
@@ -70,6 +75,66 @@ impl AppLine {
             _ => Err("its `app` line is too long".into()),
         }
     }
+}
+
+/// A part of a document's page that is handed to an app: the app builds
+/// what goes inside the node, and can touch nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Island {
+    /// The node the app is given, which must be one that has children.
+    pub node: NodeId,
+    /// Where the component is, relative to the document.
+    pub url: String,
+}
+
+/// The most islands in a document.
+pub const MAX_ISLANDS: usize = 16;
+
+/// Why a document may not have both.
+const APP_LINE_AND_ISLANDS: &str =
+    "it has an `app` line and an app for part of its page; a document has one or the other";
+
+impl Island {
+    fn check(&self) -> Result<(), String> {
+        match self.url.len() {
+            0 => Err("an app for part of its page is not named".into()),
+            1..=MAX_APP_URL => Ok(()),
+            _ => Err("the address of an app for part of its page is too long".into()),
+        }
+    }
+}
+
+/// Checks a whole document's islands against the tree it built: each is
+/// given a node that is there and can have children, and none is inside
+/// another.
+pub fn check_islands(tree: &Tree, islands: &[Island]) -> Result<(), String> {
+    for island in islands {
+        let node = island.node;
+        if node == ROOT {
+            return Err("it gives the whole page to an app for part of it".into());
+        }
+        match tree.node(node).map(|node| node.kind) {
+            Some(NodeKind::Box | NodeKind::Scroll) => {}
+            Some(_) => {
+                return Err(format!(
+                    "it gives node {node} to an app, and that node cannot have children"
+                ));
+            }
+            None => return Err(format!("it gives node {node} to an app, and there is none")),
+        }
+        // A tree has no loops, so this ends; the count is a second reason.
+        let mut outer = tree.parent(node);
+        for _ in 0..tree.len() {
+            let Some(id) = outer else { break };
+            if islands.iter().any(|other| other.node == id) {
+                return Err(format!(
+                    "it gives node {node} to an app inside node {id}, which is another app's"
+                ));
+            }
+            outer = tree.parent(id);
+        }
+    }
+    Ok(())
 }
 
 impl Format {
@@ -141,8 +206,23 @@ impl Reader {
         }
     }
 
+    /// The islands the document has named so far, in the order they came.
+    pub fn islands(&self) -> &[Island] {
+        match &self.format {
+            Inner::Text(reader) => reader.islands(),
+            Inner::Stream(reader) => reader.islands(),
+        }
+    }
+
     /// Says that the document has ended, and gives what was left to give.
     pub fn finish(mut self) -> Result<Vec<Vec<Mutation>>, String> {
+        self.end()
+    }
+
+    /// As [`Reader::finish`], leaving the reader to be asked what the
+    /// document named: its last node is only known to be whole at its end.
+    /// Nothing more may be fed to it.
+    pub fn end(&mut self) -> Result<Vec<Vec<Mutation>>, String> {
         match &mut self.format {
             Inner::Text(reader) => reader.feed(&[], true),
             Inner::Stream(reader) => reader.finish().map(|()| Vec::new()),
@@ -153,6 +233,38 @@ impl Reader {
 /// Reads a whole document at once.
 pub fn read(format: Format, bytes: &[u8]) -> Result<Vec<Vec<Mutation>>, String> {
     read_whole(format, bytes).map(|(_, batches)| batches)
+}
+
+/// A document that has been read to its end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Whole {
+    pub app: Option<AppLine>,
+    pub islands: Vec<Island>,
+    pub batches: Vec<Vec<Mutation>>,
+}
+
+/// Reads a whole document at once, with everything it says: its changes,
+/// and the app or the islands it names. The islands are checked against
+/// the tree the changes build.
+pub fn read_document(format: Format, bytes: &[u8]) -> Result<Whole, String> {
+    let mut reader = Reader::new(format);
+    let mut batches = reader.feed(bytes)?;
+    batches.extend(reader.end()?);
+    let app = reader.app().cloned();
+    let islands = reader.islands().to_vec();
+    if !islands.is_empty() {
+        let mut tree = Tree::new();
+        for batch in &batches {
+            tree.apply(batch.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        check_islands(&tree, &islands)?;
+    }
+    Ok(Whole {
+        app,
+        islands,
+        batches,
+    })
 }
 
 /// Reads a whole document at once: the app it names, if any, and its changes.
@@ -182,9 +294,10 @@ fn compile_in_pieces(markup: &[u8], size: usize) -> Result<Vec<u8>, String> {
     for piece in markup.chunks(size) {
         batches.extend(reader.feed(piece)?);
     }
+    batches.extend(reader.end()?);
     let app = reader.app().cloned();
-    batches.extend(reader.finish()?);
-    Ok(stream::encode(app.as_ref(), &batches))
+    let islands = reader.islands().to_vec();
+    Ok(stream::encode_document(app.as_ref(), &islands, &batches))
 }
 
 #[cfg(test)]
@@ -345,5 +458,109 @@ column gap=12 padding=8,16 {
         let cut = page.find("\"Add").unwrap() + 5;
         reader.feed(&page.as_bytes()[..cut]).unwrap();
         assert!(reader.app().is_some());
+    }
+
+    const ISLANDS: &str = r#"document 1
+"Two counters" role=heading
+row gap=24 {
+    box app=counter.wasm { "On its way" listens=click }
+    scroll app="apps/other one.wasm" { }
+}
+column app=counter.wasm"#;
+
+    #[test]
+    fn the_islands_of_a_document_survive_being_compiled() {
+        let named = |node, url: &str| Island {
+            node,
+            url: url.into(),
+        };
+        let expected = [
+            named(4, "counter.wasm"),
+            named(6, "apps/other one.wasm"),
+            named(7, "counter.wasm"),
+        ];
+        let written = read_document(Format::Text, ISLANDS.as_bytes()).unwrap();
+        assert_eq!(written.islands, expected);
+        assert_eq!(written.app, None);
+
+        for size in [1, 30, 4096] {
+            let compiled = compile_in_pieces(ISLANDS.as_bytes(), size).unwrap();
+            let read = read_document(Format::Stream, &compiled).unwrap();
+            assert_eq!(read.islands, expected, "in pieces of {size}");
+            assert_eq!(
+                outline(&tree_of(read.batches)),
+                outline(&tree_of(written.batches.clone()))
+            );
+            // Cut anywhere, the stream names the same islands.
+            let mut reader = Reader::new(Format::Stream);
+            for piece in compiled.chunks(3) {
+                reader.feed(piece).unwrap();
+            }
+            reader.end().unwrap();
+            assert_eq!(reader.islands(), expected);
+        }
+
+        // Read a piece at a time, the last island is known at the end.
+        let mut reader = Reader::new(Format::Text);
+        reader.feed(ISLANDS.as_bytes()).unwrap();
+        assert_eq!(reader.islands().len(), 2);
+        reader.end().unwrap();
+        assert_eq!(reader.islands().len(), 3);
+
+        // A document with neither says so.
+        let plain = read_document(Format::Text, PAGE.as_bytes()).unwrap();
+        assert!(plain.islands.is_empty() && plain.app.is_none());
+        let (app, batches) = read_whole(Format::Text, PAGE.as_bytes()).unwrap();
+        assert_eq!((app, &batches), (None, &plain.batches));
+    }
+
+    #[test]
+    fn a_streams_islands_are_checked_against_its_tree() {
+        use crate::tree::Mutation as M;
+        let create = |id, kind| M::CreateNode { id, kind };
+        let append = |parent, child| M::AppendChild { parent, child };
+        // 1 { 2 { 3 { 4 } } "5" }
+        let batches = [vec![
+            create(1, NodeKind::Box),
+            append(ROOT, 1),
+            create(2, NodeKind::Box),
+            append(1, 2),
+            create(3, NodeKind::Scroll),
+            append(2, 3),
+            create(4, NodeKind::Box),
+            append(3, 4),
+            create(5, NodeKind::Text),
+            append(1, 5),
+        ]];
+        let island = |node| Island {
+            node,
+            url: "a.wasm".into(),
+        };
+        let read = |nodes: &[NodeId]| {
+            let islands: Vec<Island> = nodes.iter().map(|&node| island(node)).collect();
+            let stream = stream::encode_document(None, &islands, &batches);
+            read_document(Format::Stream, &stream).map(|whole| whole.islands.len())
+        };
+        assert_eq!(read(&[]), Ok(0));
+        assert_eq!(read(&[2]), Ok(1));
+        assert_eq!(read(&[3]), Ok(1));
+        // In either order, one inside another is refused, however far in.
+        let nested = |inner, outer| {
+            format!("it gives node {inner} to an app inside node {outer}, which is another app's")
+        };
+        assert_eq!(read(&[2, 3]), Err(nested(3, 2)));
+        assert_eq!(read(&[4, 1]), Err(nested(4, 1)));
+        assert_eq!(
+            read(&[5]).unwrap_err(),
+            "it gives node 5 to an app, and that node cannot have children"
+        );
+        assert_eq!(
+            read(&[9]).unwrap_err(),
+            "it gives node 9 to an app, and there is none"
+        );
+        assert_eq!(
+            read(&[ROOT]).unwrap_err(),
+            "it gives the whole page to an app for part of it"
+        );
     }
 }

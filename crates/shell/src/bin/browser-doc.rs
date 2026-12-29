@@ -98,14 +98,19 @@ fn show(path: &str) -> Result<(), String> {
     let mut reader = document::Reader::new(format);
     let read = (|| {
         let mut batches = reader.feed(&bytes)?;
-        let app = reader.app().cloned();
         let recording = reader.take_recording();
-        batches.extend(reader.finish()?);
-        Ok((app, recording, batches))
+        batches.extend(reader.end()?);
+        // Known for certain only once the document is whole.
+        let app = reader.app().cloned();
+        Ok((app, recording, reader.islands().to_vec(), batches))
     })();
-    let (app, recording, batches) = read.map_err(|error: String| format!("{path}: {error}"))?;
+    let (app, recording, islands, batches) =
+        read.map_err(|error: String| format!("{path}: {error}"))?;
     if let Some(app) = app {
         println!("app {} ({:?})", app.url, app.start);
+    }
+    for island in islands {
+        println!("node {} app {}", island.node, island.url);
     }
     if let Some(recording) = recording {
         println!(

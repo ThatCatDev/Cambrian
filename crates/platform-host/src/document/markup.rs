@@ -48,8 +48,28 @@
 //! the app until it starts: `click`, `text-changed`, `resized` and
 //! `pointer`, with commas between several. It needs the `app` line, since
 //! without one there is nobody to tell.
+//!
+//! Or a node can be given to an app, which makes what goes inside it and
+//! can touch nothing else on the page (`super::Island`):
+//!
+//! ```text
+//! document 1
+//! "Two counters" role=heading
+//! row gap=24 {
+//!     box app=counter.wasm { "A counter is on its way." }
+//!     box app=counter.wasm { "And another." }
+//! }
+//! ```
+//!
+//! `app=` goes on a node that has children (`box`, `row`, `column` or
+//! `scroll`). What the document puts inside is shown until the app has
+//! arrived and started, and is then replaced by what the app builds. There
+//! are at most sixteen such nodes, none inside another, and none in a
+//! document with an `app` line. Inside one, nodes may have `listens=`.
+//! Their events are kept for the app: the node numbered `n` after the one
+//! with `app=` stands for the app's own node `n`.
 
-use super::{AppLine, Start};
+use super::{AppLine, Island, Start};
 use crate::tree::{Mutation, NodeId, ROOT};
 use crate::{
     Align, Color, Cursor, Direction, Edges, EventKind, InteractionState, Justify, Length, NodeKind,
@@ -96,6 +116,8 @@ struct Header {
     label: Option<String>,
     link: Option<String>,
     listens: Vec<EventKind>,
+    /// The app the node is given to, if it is an island.
+    app: Option<String>,
 }
 
 pub struct Reader {
@@ -115,6 +137,10 @@ pub struct Reader {
     app: Option<AppLine>,
     /// Whether the app line can still be added to: nothing has followed it.
     app_open: bool,
+    islands: Vec<Island>,
+    /// How many nodes were open when the island that is open now was
+    /// entered, itself included.
+    island_open: Option<usize>,
 }
 
 impl Reader {
@@ -132,12 +158,19 @@ impl Reader {
             batch: Vec::new(),
             app: None,
             app_open: false,
+            islands: Vec::new(),
+            island_open: None,
         }
     }
 
     /// The app the document names, once its line has been read whole.
     pub fn app(&self) -> Option<&AppLine> {
         self.app.as_ref().filter(|_| !self.app_open)
+    }
+
+    /// The islands whose nodes have been read so far.
+    pub fn islands(&self) -> &[Island] {
+        &self.islands
     }
 
     /// Reads as far as `bytes` allow. With `ended`, nothing more is coming.
@@ -351,6 +384,9 @@ impl Reader {
                 }
                 let id = self.finish_current();
                 self.open.extend(id);
+                if self.islands.last().map(|island| island.node) == id {
+                    self.island_open = Some(self.open.len());
+                }
             }
             (State::Body, Token::Close) => {
                 self.finish_current();
@@ -358,6 +394,9 @@ impl Reader {
                     return Err("a `}` closes nothing".into());
                 }
                 self.open.pop();
+                if self.island_open > Some(self.open.len()) {
+                    self.island_open = None;
+                }
             }
         }
         Ok(())
@@ -395,6 +434,7 @@ impl Reader {
             label: None,
             link: None,
             listens: Vec::new(),
+            app: None,
         });
         Ok(())
     }
@@ -415,9 +455,11 @@ impl Reader {
             "label" => header.label = Some(value.to_owned()),
             "link" => header.link = Some(value.to_owned()),
             "listens" => {
-                if self.app.is_none() {
+                if self.app.is_none() && self.island_open.is_none() {
                     return Err(
-                        "`listens=` needs an `app` line: there is nobody else to tell".into(),
+                        "`listens=` needs an `app` line, or to be inside a node with `app=`: \
+                         there is nobody else to tell"
+                            .into(),
                     );
                 }
                 for kind in value.split(',') {
@@ -433,7 +475,37 @@ impl Reader {
                     }
                 }
             }
-            "app" => return Err("an app for part of a page is not supported yet".into()),
+            "app" => {
+                if header.kind == NodeKind::Text {
+                    return Err(
+                        "`app=` goes on a `box`, `row`, `column` or `scroll`: the app makes \
+                         what is inside the node, and a `text` node has no inside"
+                            .into(),
+                    );
+                }
+                if self.app.is_some() {
+                    return Err(
+                        "a document with an `app` line cannot also give part of its page to \
+                         an app"
+                            .into(),
+                    );
+                }
+                if self.island_open.is_some() {
+                    return Err("a node with `app=` cannot be inside another".into());
+                }
+                if header.app.is_some() {
+                    return Err("a node is given to one app".into());
+                }
+                if self.islands.len() >= super::MAX_ISLANDS {
+                    return Err(super::stream::too_many_islands());
+                }
+                let island = Island {
+                    node: ROOT,
+                    url: value.to_owned(),
+                };
+                island.check()?;
+                header.app = Some(island.url);
+            }
             _ => {
                 let (style, name) = match name.split_once(':') {
                     Some(("hover", name)) => (&mut header.hover, name),
@@ -482,6 +554,9 @@ impl Reader {
         }
         for kind in header.listens {
             self.batch.push(Mutation::Listen { id, kind });
+        }
+        if let Some(url) = header.app {
+            self.islands.push(Island { node: id, url });
         }
         let parent = *self.open.last().expect("the page is always open");
         self.batch.push(Mutation::AppendChild { parent, child: id });
@@ -910,10 +985,6 @@ mod tests {
             error("document 1 app a.wasm start=later"),
             "line 1: `start=later` is not `start=load` or `start=first-use`"
         );
-        assert_eq!(
-            error("document 1 box app=a.wasm"),
-            "line 1: an app for part of a page is not supported yet"
-        );
     }
 
     #[test]
@@ -923,11 +994,100 @@ mod tests {
         assert!(node.listens_click && node.listens_resized && !node.listens_pointer);
         assert_eq!(
             error_of("document 1 box listens=click"),
-            "line 1: `listens=` needs an `app` line: there is nobody else to tell"
+            "line 1: `listens=` needs an `app` line, or to be inside a node with `app=`: \
+             there is nobody else to tell"
         );
         assert_eq!(
             error_of("document 1 app a.wasm box listens=hover"),
             "line 1: `hover` is not an event to listen for"
         );
+    }
+
+    fn islands_of(document: &str) -> Result<Vec<(NodeId, String)>, String> {
+        let mut reader = Reader::new();
+        reader.feed(document.as_bytes(), true)?;
+        let islands = reader.islands().iter();
+        Ok(islands
+            .map(|island| (island.node, island.url.clone()))
+            .collect())
+    }
+
+    #[test]
+    fn nodes_can_be_given_to_apps() {
+        let page = r#"document 1
+            "Two counters"
+            row {
+                box app=a.wasm { "On its way" listens=click }
+                scroll app="b c.wasm"
+            }
+            column app=a.wasm"#;
+        // The page is node 1, and nodes are numbered as they are written.
+        let named = |node, url: &str| (node, url.to_owned());
+        assert_eq!(
+            islands_of(page).unwrap(),
+            [named(4, "a.wasm"), named(6, "b c.wasm"), named(7, "a.wasm")]
+        );
+        let tree = tree_of(page);
+        assert_eq!(tree.node(4).unwrap().children, [5]);
+        assert!(tree.listens(5, EventKind::Click));
+        assert_eq!(tree.node(6).unwrap().kind, NodeKind::Scroll);
+
+        // An island is known when its node is, not before.
+        let mut reader = Reader::new();
+        reader.feed(b"document 1 box app=a.wasm ", false).unwrap();
+        assert!(reader.islands().is_empty());
+        reader.feed(b"{ ", false).unwrap();
+        assert_eq!(reader.islands().len(), 1);
+    }
+
+    #[test]
+    fn says_what_is_wrong_with_an_app_for_part_of_a_page() {
+        let error = |body: &str| islands_of(&format!("document 1 {body}")).unwrap_err();
+        let no_inside = "line 1: `app=` goes on a `box`, `row`, `column` or `scroll`: the app \
+                         makes what is inside the node, and a `text` node has no inside";
+        assert_eq!(error("\"A string\" app=a.wasm"), no_inside);
+        assert_eq!(error("text app=a.wasm"), no_inside);
+        assert_eq!(
+            error("app page.wasm box app=a.wasm"),
+            "line 1: a document with an `app` line cannot also give part of its page to an app"
+        );
+        let nested = "line 1: a node with `app=` cannot be inside another";
+        assert_eq!(error("box app=a.wasm { box app=b.wasm }"), nested);
+        assert_eq!(
+            error("box app=a.wasm { row { \"x\" column { scroll app=b.wasm } } }"),
+            nested
+        );
+        // One after another is not one inside another.
+        assert_eq!(
+            islands_of("document 1 box app=a.wasm { box { } } box { box app=b.wasm }")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            error("box app=a.wasm app=b.wasm"),
+            "line 1: a node is given to one app"
+        );
+        assert_eq!(
+            error("box app=\"\""),
+            "line 1: an app for part of its page is not named"
+        );
+        assert_eq!(
+            error(&format!("box app={}", "a".repeat(3000))),
+            "line 1: the address of an app for part of its page is too long"
+        );
+        let many = |count: usize| format!("document 1 {}", "box app=a.wasm ".repeat(count));
+        assert_eq!(islands_of(&many(16)).unwrap().len(), 16);
+        assert_eq!(
+            islands_of(&many(17)).unwrap_err(),
+            "line 1: it has more than 16 apps for parts of its page"
+        );
+
+        // Only what is inside such a node has an app to tell.
+        let nobody = "line 1: `listens=` needs an `app` line, or to be inside a node with \
+                      `app=`: there is nobody else to tell";
+        assert_eq!(error("box app=a.wasm { } \"x\" listens=click"), nobody);
+        assert_eq!(error("box app=a.wasm listens=click"), nobody);
+        assert_eq!(error("box listens=click app=a.wasm"), nobody);
     }
 }

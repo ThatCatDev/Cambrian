@@ -7,7 +7,7 @@
 //! then any number of frames, each
 //!   length               four bytes, little-endian
 //!   frame                `length` bytes: a batch of changes, the
-//!                        document's app line, or a recording
+//!                        document's app line, a recording, or an island
 //! ```
 //!
 //! A batch is applied whole, as an app's commit is, so whoever writes the
@@ -23,6 +23,12 @@
 //! the page was rendered ahead of time, to be told again when it starts
 //! here. It comes at most once, in a document that names an app.
 //!
+//! An island (`super::Island`) gives one node to an app. There are at most
+//! sixteen, each for a different node, and none in a document with an app
+//! line. One may come before the changes that make its node; whether the
+//! node is one an app can be given is checked when the document is whole
+//! (`super::check_islands`). Nodes may listen once an island has been named.
+//!
 //! Version 1, still read, is the same with every frame a batch of changes.
 //!
 //! The encoding follows the browser's own types and will change when they
@@ -30,7 +36,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::AppLine;
+use super::{AppLine, Island};
 use crate::replay::Recording;
 use crate::tree::Mutation;
 
@@ -45,6 +51,7 @@ enum Frame {
     Changes(Vec<Mutation>),
     App(AppLine),
     Recording(Recording),
+    Island(Island),
 }
 
 pub struct Reader {
@@ -56,6 +63,7 @@ pub struct Reader {
     recording: Option<Recording>,
     /// Whether any changes have been read.
     changed: bool,
+    islands: Vec<Island>,
 }
 
 impl Reader {
@@ -67,6 +75,7 @@ impl Reader {
             app: None,
             recording: None,
             changed: false,
+            islands: Vec::new(),
         }
     }
 
@@ -78,6 +87,10 @@ impl Reader {
 
     pub fn app(&self) -> Option<&AppLine> {
         self.app.as_ref()
+    }
+
+    pub fn islands(&self) -> &[Island] {
+        &self.islands
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Vec<Mutation>>, String> {
@@ -118,7 +131,8 @@ impl Reader {
                     let listens = |change: &Mutation| {
                         matches!(change, Mutation::Listen { .. } | Mutation::Unlisten { .. })
                     };
-                    if self.app.is_none() && batch.iter().any(listens) {
+                    let nobody = self.app.is_none() && self.islands.is_empty();
+                    if nobody && batch.iter().any(listens) {
                         return Err(
                             "it listens for events, which a document with no app cannot".into()
                         );
@@ -131,6 +145,9 @@ impl Reader {
                 }
                 Frame::App(_) if self.changed => {
                     return Err("it names its app after its changes have begun".into());
+                }
+                Frame::App(_) if !self.islands.is_empty() => {
+                    return Err(super::APP_LINE_AND_ISLANDS.into());
                 }
                 Frame::App(app) => {
                     app.check()?;
@@ -145,6 +162,20 @@ impl Reader {
                 Frame::Recording(recording) => {
                     recording.check()?;
                     self.recording = Some(recording);
+                }
+                Frame::Island(_) if self.app.is_some() => {
+                    return Err(super::APP_LINE_AND_ISLANDS.into());
+                }
+                Frame::Island(island) => {
+                    island.check()?;
+                    if self.islands.iter().any(|other| other.node == island.node) {
+                        let node = island.node;
+                        return Err(format!("it gives node {node} to more than one app"));
+                    }
+                    if self.islands.len() >= super::MAX_ISLANDS {
+                        return Err(too_many_islands());
+                    }
+                    self.islands.push(island);
                 }
             }
             at += 4 + length;
@@ -174,10 +205,15 @@ fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T, String> {
     }
 }
 
+pub(super) fn too_many_islands() -> String {
+    let most = super::MAX_ISLANDS;
+    format!("it has more than {most} apps for parts of its page")
+}
+
 /// Writes a document down as a stream: the app it names, if any, then its
 /// batches of changes.
 pub fn encode(app: Option<&AppLine>, batches: &[Vec<Mutation>]) -> Vec<u8> {
-    encode_rendered(app, None, batches)
+    encode_all(app, None, &[], batches)
 }
 
 /// Writes a document down as [`encode`] does, with what its app was told
@@ -185,6 +221,26 @@ pub fn encode(app: Option<&AppLine>, batches: &[Vec<Mutation>]) -> Vec<u8> {
 pub fn encode_rendered(
     app: Option<&AppLine>,
     recording: Option<&Recording>,
+    batches: &[Vec<Mutation>],
+) -> Vec<u8> {
+    encode_all(app, recording, &[], batches)
+}
+
+/// Writes a document down as a stream: the app it names or its islands,
+/// then its batches of changes. The islands come first so that whoever
+/// reads the stream can fetch their apps while the page arrives.
+pub fn encode_document(
+    app: Option<&AppLine>,
+    islands: &[Island],
+    batches: &[Vec<Mutation>],
+) -> Vec<u8> {
+    encode_all(app, None, islands, batches)
+}
+
+fn encode_all(
+    app: Option<&AppLine>,
+    recording: Option<&Recording>,
+    islands: &[Island],
     batches: &[Vec<Mutation>],
 ) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
@@ -200,6 +256,9 @@ pub fn encode_rendered(
     }
     if let Some(recording) = recording.filter(|recording| !recording.is_empty()) {
         write(&Frame::Recording(recording.clone()));
+    }
+    for island in islands {
+        write(&Frame::Island(island.clone()));
     }
     for batch in batches {
         write(&Frame::Changes(batch.clone()));
@@ -370,5 +429,98 @@ mod tests {
         ]
         .concat();
         assert_eq!(read(&stream).unwrap(), [batch]);
+    }
+
+    fn island(node: crate::NodeId, url: &str) -> Island {
+        let url = url.into();
+        Island { node, url }
+    }
+
+    #[test]
+    fn a_stream_can_give_nodes_to_apps() {
+        let batches = vec![vec![
+            Mutation::CreateNode {
+                id: 1,
+                kind: NodeKind::Box,
+            },
+            Mutation::CreateNode {
+                id: 2,
+                kind: NodeKind::Box,
+            },
+            Mutation::Listen {
+                id: 2,
+                kind: EventKind::Click,
+            },
+        ]];
+        let islands = [island(1, "a.wasm"), island(7, "b.wasm")];
+        let bytes = encode_document(None, &islands, &batches);
+        let mut reader = Reader::new();
+        // They are known before the page, so their apps can be fetched
+        // while it arrives; and with one named, nodes may listen.
+        let cut = bytes.len() - frame(&Frame::Changes(batches[0].clone())).len();
+        assert!(reader.feed(&bytes[..cut]).unwrap().is_empty());
+        assert_eq!(reader.islands(), islands);
+        assert_eq!(reader.feed(&bytes[cut..]).unwrap(), batches);
+        reader.finish().unwrap();
+        assert_eq!(reader.app(), None);
+
+        // A stream with none is written as it always was.
+        assert_eq!(encode_document(None, &[], &batches), encode(None, &batches));
+        let old = encode(Some(&app("a.wasm")), &batches);
+        assert_eq!((old[HEADER + 4], old[old.len() - cut_of(&batches)]), (1, 0));
+    }
+
+    /// How many bytes the frame for the first of `batches` takes, less its
+    /// length.
+    fn cut_of(batches: &[Vec<Mutation>]) -> usize {
+        frame(&Frame::Changes(batches[0].clone())).len() - 4
+    }
+
+    #[test]
+    fn says_what_is_wrong_with_a_streams_islands() {
+        let header = b"\0changes\x02".to_vec();
+        let stream = |frames: &[Frame]| {
+            let frames: Vec<u8> = frames.iter().flat_map(frame).collect();
+            [&header[..], &frames].concat()
+        };
+        let one = || Frame::Island(island(1, "a.wasm"));
+        let both = "it has an `app` line and an app for part of its page; a document has one \
+                    or the other";
+        assert_eq!(
+            read(&stream(&[Frame::App(app("page.wasm")), one()])).unwrap_err(),
+            both
+        );
+        assert_eq!(
+            read(&stream(&[one(), Frame::App(app("page.wasm"))])).unwrap_err(),
+            both
+        );
+        assert_eq!(
+            read(&stream(&[one(), Frame::Island(island(1, "b.wasm"))])).unwrap_err(),
+            "it gives node 1 to more than one app"
+        );
+        assert_eq!(
+            read(&stream(&[Frame::Island(island(1, ""))])).unwrap_err(),
+            "an app for part of its page is not named"
+        );
+        assert_eq!(
+            read(&stream(&[Frame::Island(island(1, &"a".repeat(3000)))])).unwrap_err(),
+            "the address of an app for part of its page is too long"
+        );
+        let many = |count: u32| -> Vec<Frame> {
+            let islands = (1..=count).map(|node| Frame::Island(island(node, "a.wasm")));
+            islands.collect()
+        };
+        assert!(read(&stream(&many(16))).is_ok());
+        assert_eq!(
+            read(&stream(&many(17))).unwrap_err(),
+            "it has more than 16 apps for parts of its page"
+        );
+        // Version 1 has only changes: an island's frame is not one.
+        let mut old = stream(&[one()]);
+        old[MAGIC.len()] = 1;
+        assert_eq!(
+            read(&old).unwrap_err(),
+            "it has a batch of changes that cannot be read"
+        );
     }
 }

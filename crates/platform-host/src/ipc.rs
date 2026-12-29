@@ -59,6 +59,14 @@ pub enum ToApp {
     Response { instance: InstanceId, id: u32 },
     /// The app's page is gone; stop the app.
     Close { instance: InstanceId },
+    /// The answer to [`FromApp::WantsIsland`] for the same `url`. With
+    /// `found`, the payload is the component; without, it is text saying
+    /// why there is none.
+    AttachIsland {
+        instance: InstanceId,
+        url: String,
+        found: bool,
+    },
 }
 
 /// App process to browser.
@@ -86,6 +94,13 @@ pub enum FromApp {
     },
     StorageRemove {
         key: String,
+    },
+    /// A document gives part of its page to the app at `url`, relative to
+    /// the document. Asked once for each address a document names, and
+    /// answered with [`ToApp::AttachIsland`].
+    WantsIsland {
+        instance: InstanceId,
+        url: String,
     },
 }
 

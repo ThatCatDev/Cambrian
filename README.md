@@ -98,7 +98,7 @@ row gap=8 {
 }
 ```
 
-The app is a component at the document's own origin. `listens=` (`click`, `text-changed`, `resized`, `pointer`) marks the nodes that are for the app; only a document that names an app may have them, in either format. `browser-doc show` prints the line.
+The app is a component at the document's own origin. `listens=` (`click`, `text-changed`, `resized`, `pointer`) marks the nodes that are for the app; only a document that names an app, for the page or for part of it, may have them, in either format. `browser-doc show` prints the line.
 
 The document is shown as it arrives, as any document is. The browser fetches the app meanwhile (it is in the Network pane), and it must be served as `application/wasm`. When both the document and the app are whole, the app is started in the origin's process and builds its page out of sight. If that page is the one the document showed, nothing on screen changes; otherwise the page is replaced in one step, and text typed into an input stays with the input of the same number. Clicks and other events on `listens=` nodes from before the app started are kept (up to 256) and given to it afterwards, each only if the node is still there and still listens for it. With `start=first-use` the app is not started until the first such event. If the app cannot be fetched or fails while starting, the document's page stays and the Log pane says why. `examples/docs/counter.page` is an example; `--devtools=log` opens the tools on the log.
 
@@ -122,6 +122,25 @@ What does not, and why it is not built in:
 - Not checked: an app that holds a WASI handle from start-up (it printed, say). Handles live outside the memory that is saved, so the number it kept would mean nothing afterwards. Wizer also refuses components that change tables, drop data segments, instantiate a module twice or nest components that contain modules; none of ours do.
 
 So: the tool is ready and the open work is the browser's, and it sits on top of recording start-up inputs. `browser-doc snapshot` could then write the snapshot and the document from one run, which would also make the two agree by construction.
+
+**Or a document can give parts of its page to apps**, each in a box of its own, and keep the rest:
+
+```text
+document 1
+"Two counters" role=heading
+row gap=24 {
+    box app=counter.wasm height=300 { "A counter is on its way." }
+    box app=counter.wasm height=300 { "So is another." }
+}
+```
+
+`app=` goes on a node that has children (`box`, `row`, `column` or `scroll`); in a stream of changes it is a frame of its own that names the node. A document may have up to sixteen such nodes, none inside another, and not together with an `app` line. `browser-doc show` lists them.
+
+The document is shown as it arrives, and the browser fetches each app meanwhile: once for each address, however many nodes name it, and only from the document's own origin. When the document has all arrived and a node's app has too, the app is started in the origin's process. Each node gets an app of its own, even where two name the same component, and each is told the page's address. It is an app like any other and thinks it has a page: its root is the node it was given. The process gives its nodes numbers of the page's before the browser sees them, so the browser has one tree as before, and an app's nodes cannot be mistaken for the document's or another app's.
+
+What the document put in the node is replaced, in one step, by what the app built as it started. An app can change the nodes it made and which of them are in its node. It has no way to name a node it did not make, and a change to the node it was given (its style, its link, removing it) stops that app and nothing else; what it had put on the page stays as it was. An app that cannot be fetched, is not a component, or fails before it has started leaves what the document wrote in its node. Either way the Log pane says which app and why, and the page and its other apps carry on.
+
+Nodes inside such a node may have `listens=`. An event for one from before the app took over is kept (up to 256 for each app) and given to the app afterwards as an event for a node of its own: the document's node numbered *n* after the node the app was given stands for the app's node *n*, and the event is given only if that node listens for it. `examples/docs/islands.page` has a counter and a drawing pad in one document.
 
 `browser-doc` turns one into the other and shows what a document says:
 
@@ -191,7 +210,7 @@ examples/serve.py &                 # serves examples/dist on localhost:8000 wit
 cargo run -p shell -- localhost:8000/index.page
 ```
 
-That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`), a web page, and a long document in both forms. Adding `?slow` to an address makes the example server send the file a little at a time, which is how the long document's links show it appearing as it arrives.
+That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`), a page its app takes over, a page with two apps in it, a web page, and a long document in both forms. Adding `?slow` to an address makes the example server send the file a little at a time, which is how the long document's links show it appearing as it arrives.
 
 Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match.
 
@@ -242,6 +261,7 @@ App platform:
 - Documents have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own. Markup has no way to name a style once and reuse it, so repeated styles are written out each time. A node is shown when the next one begins, so the last node to have arrived waits for what follows it.
 - The stream of changes is encoded as the browser encodes changes between its own processes, so it follows the browser's types and will change when they do; only its version number guards that. It is not always smaller than the markup: for a page that is mostly prose it is slightly larger. `browser-doc` cannot turn a stream back into markup; `show` prints the changes instead.
 - A compiled document is cut into batches by size of source, not at sensible places in the page.
+- An app for part of a page always replaces what the document put in its node, even when it builds the very same thing, and what was typed into a text field there before it arrived is lost. It starts as soon as it can: there is no `start=first-use` for it. A document cannot have such apps and an `app` line both, and one cannot be inside another. An app that stops leaves its nodes on the page, where they no longer answer. The apps of a page share the page's limit on nodes and its origin's on requests.
 - A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
 - Find does not work in web pages yet (Servo 0.9 has no find interface), does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
 - Developer tools cover the tree and the log only. They do not show an app's requests, its origin's store, its output (which is discarded) or its memory and time, and a node's style cannot be edited. The log keeps the last 500 lines and is not saved. For web pages there are no tools: Servo's own remote debugging server is not switched on.

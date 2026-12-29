@@ -18,6 +18,7 @@ use crate::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_response, encode_request, encode_update,
     read_message, write_message,
 };
+use crate::island::{Islands, keep_event};
 use crate::storage::Storage;
 use crate::tree::{Mutation, Tree, kind_of};
 use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, start};
@@ -139,6 +140,8 @@ struct Document {
     /// What the app was told when the page was rendered, if the document
     /// says.
     recording: Option<crate::replay::Recording>,
+    /// The parts of the page the document gives to apps, if any.
+    islands: Islands,
 }
 
 /// Where a document's app has got to.
@@ -173,6 +176,10 @@ impl Document {
 
     /// Asks the browser for the document's app, the first time it is known.
     fn ask_for_app(&mut self) {
+        if let Some(reader) = &self.reader {
+            let wanted = self.islands.note(reader.islands());
+            self.ask_for_islands(wanted);
+        }
         let named = self.reader.as_ref().and_then(|reader| reader.app());
         if let (Wanted::Nothing, Some(app)) = (&self.app, named) {
             let (instance, url) = (self.host.instance, app.url.clone());
@@ -182,20 +189,38 @@ impl Document {
         }
     }
 
+    /// Asks the browser for the apps of the document's islands.
+    fn ask_for_islands(&mut self, wanted: Vec<String>) {
+        for url in wanted {
+            let instance = self.host.instance;
+            self.host
+                .tell_browser(&FromApp::WantsIsland { instance, url }, &[]);
+        }
+    }
+
+    /// Starts the islands that can be started: the document has all arrived
+    /// and their apps have.
+    fn start_islands(&mut self) {
+        if self.reader.is_some() || self.islands.is_empty() {
+            return;
+        }
+        if let Err(error) = self.islands.begin(&mut self.tree) {
+            let reason = format!("This document cannot be shown: {error}.");
+            self.host.update(AppUpdate::Stopped(reason));
+            return self.islands.clear();
+        }
+        self.islands.start_ready(&self.host, &self.url);
+    }
+
     /// Keeps an event for the app, if it is one the page listens for.
     fn keep(&mut self, node: NodeId, event: Event) {
+        if !self.islands.is_empty() {
+            return self.islands.event(&self.tree, node, event);
+        }
         if matches!(self.app, Wanted::Nothing) || !self.tree.listens(node, kind_of(&event)) {
             return;
         }
-        // Only the latest size or position matters.
-        if matches!(event, Event::Resized(_) | Event::PointerMoved(_)) {
-            let same = std::mem::discriminant(&event);
-            self.kept
-                .retain(|(kept, old)| *kept != node || std::mem::discriminant(old) != same);
-        }
-        if self.kept.len() < MAX_KEPT_EVENTS {
-            self.kept.push((node, event));
-        }
+        keep_event(&mut self.kept, node, event, MAX_KEPT_EVENTS);
     }
 
     /// Whether the app can be started now: it has arrived, the page it takes
@@ -210,9 +235,9 @@ impl Document {
     }
 
     /// Whether there is nothing more to wait for: the document has all
-    /// arrived and no app is coming.
+    /// arrived and no app is coming, for the page or for part of it.
     fn done(&self) -> bool {
-        self.reader.is_none() && matches!(self.app, Wanted::Nothing)
+        self.reader.is_none() && matches!(self.app, Wanted::Nothing) && self.islands.is_empty()
     }
 
     /// Starts the app on the page the document built.
@@ -382,6 +407,7 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                             app: Wanted::Nothing,
                             kept: Vec::new(),
                             recording: None,
+                            islands: Islands::default(),
                         };
                         if document.show(read) {
                             about = Some((instance, document));
@@ -403,7 +429,11 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     let rest = match (document.reader.take(), complete) {
                         (Some(mut reader), true) => {
                             document.recording = reader.take_recording();
-                            reader.finish()
+                            let rest = reader.end();
+                            // The last node is only known at the end.
+                            let wanted = document.islands.note(reader.islands());
+                            document.ask_for_islands(wanted);
+                            rest
                         }
                         (Some(_), false) => Err("it stopped arriving before its end".into()),
                         (None, _) => Ok(Vec::new()),
@@ -449,6 +479,22 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     let response = decode_response(&payload)
                         .unwrap_or_else(|| Err("the browser's answer could not be read".into()));
                     app.send_response(id, response);
+                } else if let Some(document) = documents.get(&instance) {
+                    let response = decode_response(&payload)
+                        .unwrap_or_else(|| Err("the browser's answer could not be read".into()));
+                    document.islands.response(id, response);
+                }
+            }
+            ToApp::AttachIsland {
+                instance,
+                url,
+                found,
+            } => {
+                if let Some(mut document) = documents.remove(&instance) {
+                    if let Some(note) = document.islands.arrived(&url, found, payload) {
+                        document.host.update(AppUpdate::Notice(note));
+                    }
+                    about = Some((instance, document));
                 }
             }
             ToApp::Close { instance } => {
@@ -458,6 +504,7 @@ fn serve(socket: UnixStream) -> io::Result<()> {
         }
         if let Some((instance, mut document)) = about {
             document.ask_for_app();
+            document.start_islands();
             if document.ready() {
                 apps.insert(instance, document.take_over());
             } else if !document.done() {

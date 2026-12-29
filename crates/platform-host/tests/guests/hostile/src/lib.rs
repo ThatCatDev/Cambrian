@@ -83,6 +83,20 @@ impl browser_ui::bindings::Guest for Hostile {
                 tree::set_drawing(1, &[]);
                 tree::commit();
             }
+            // As an app for part of a page: its root is a node of the page's.
+            "restyle-root" => {
+                tree::set_style(0, &[]);
+                tree::commit();
+            }
+            "remove-root" => {
+                tree::remove(0);
+                tree::commit();
+            }
+            // Nodes it did not make: the page's own, by their numbers there.
+            "touch-outside" => {
+                tree::remove(2);
+                tree::commit();
+            }
             "uncommitted" => {
                 tree::set_text(1, "never shown");
             }

@@ -12,6 +12,7 @@
 
 pub mod document;
 pub mod ipc;
+mod island;
 pub mod process;
 pub mod replay;
 mod runtime;

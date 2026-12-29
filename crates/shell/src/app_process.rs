@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use platform_host::document::MAX_ISLANDS;
 use platform_host::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_request, decode_update, encode_response,
     read_message, write_message,
@@ -77,6 +78,9 @@ struct Shown {
     /// Whether the app a document names has been fetched for it. It is
     /// fetched once, however often the process asks.
     app_fetched: bool,
+    /// The apps for parts of a document's page that have been fetched for
+    /// it, by the address the document gave. Each is fetched once.
+    islands_fetched: Vec<String>,
 }
 
 impl AppProcesses {
@@ -121,6 +125,7 @@ impl AppProcesses {
             network,
             url: url.to_owned(),
             app_fetched: false,
+            islands_fetched: Vec::new(),
         };
         lock(&process.link.apps).insert(instance, shown);
         let app = RunningApp { process, instance };
@@ -272,7 +277,8 @@ impl Link {
                     };
                     self.clone().fetch(instance, id, request);
                 }
-                FromApp::WantsApp { instance, url } => self.clone().attach(instance, url),
+                FromApp::WantsApp { instance, url } => self.clone().attach(instance, url, false),
+                FromApp::WantsIsland { instance, url } => self.clone().attach(instance, url, true),
                 FromApp::StorageSet { key } => storage.set(key, payload),
                 FromApp::StorageRemove { key } => storage.remove(&key),
             }
@@ -289,21 +295,40 @@ impl Link {
 
     /// Fetches the app a document names, off this thread, and hands it to
     /// the process. The app has to be at the document's own origin: it is
-    /// run in the origin's process with the origin's store.
-    fn attach(self: Arc<Self>, instance: InstanceId, wanted: String) {
+    /// run in the origin's process with the origin's store. With `island`
+    /// it is an app for part of the page, of which a document may name
+    /// several; each address is fetched once.
+    fn attach(self: Arc<Self>, instance: InstanceId, wanted: String, island: bool) {
         let (page, log) = match lock(&self.apps).get_mut(&instance) {
-            Some(shown) if !shown.app_fetched => {
+            Some(shown) if !island && !shown.app_fetched => {
                 shown.app_fetched = true;
+                (shown.url.clone(), shown.network.clone())
+            }
+            Some(shown)
+                if island
+                    && shown.islands_fetched.len() < MAX_ISLANDS
+                    && !shown.islands_fetched.contains(&wanted) =>
+            {
+                shown.islands_fetched.push(wanted.clone());
                 (shown.url.clone(), shown.network.clone())
             }
             _ => return,
         };
-        let answer = move |link: &Self, component: Result<Vec<u8>, String>| {
+        let answer = move |link: &Self, url: String, component: Result<Vec<u8>, String>| {
             let found = component.is_ok();
             let payload = component.unwrap_or_else(String::into_bytes);
-            let _ = link.send(&ToApp::Attach { instance, found }, &payload);
+            let message = match island {
+                true => ToApp::AttachIsland {
+                    instance,
+                    url,
+                    found,
+                },
+                false => ToApp::Attach { instance, found },
+            };
+            let _ = link.send(&message, &payload);
         };
         let link = self.clone();
+        let named = wanted.clone();
         let spawned = std::thread::Builder::new()
             .name("app-download".into())
             .spawn(move || {
@@ -313,11 +338,11 @@ impl Link {
                 let component = url.and_then(|url| crate::fetch::component(&url, &log));
                 // The page may have gone while it was on its way.
                 if lock(&link.apps).contains_key(&instance) {
-                    answer(&link, component);
+                    answer(&link, wanted, component);
                 }
             });
         if spawned.is_err() {
-            answer(&self, Err("the browser could not fetch it".into()));
+            answer(&self, named, Err("the browser could not fetch it".into()));
         }
     }
 
@@ -744,6 +769,102 @@ mod tests {
             ),
             other => panic!("expected the document to stop, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_apps_for_parts_of_a_page_are_fetched_once_each_from_its_own_origin() {
+        use platform_host::document::Format;
+        use std::io::{Read as _, Write as _};
+
+        // Serves the counter as an app, and nothing else.
+        let counter = build("examples/counter-rs", "counter_rs.wasm");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(read) if read > 0 => request.extend_from_slice(&buffer[..read]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let line = request.lines().next().unwrap_or("").to_owned();
+                let found = line.starts_with("GET /counter.wasm ");
+                lock(&record).push(line);
+                let (status, body) = match found {
+                    true => ("200 OK\r\nContent-Type: application/wasm", &counter[..]),
+                    false => ("404 Not Found", &[][..]),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+
+        // Boxes 2, 4, 6 and 8, with a line in each.
+        let page = r#"document 1
+            box app=counter.wasm { "A" }
+            box app=counter.wasm { "B" }
+            box app=missing.wasm { "C" }
+            box app=http://127.0.0.1:1/elsewhere.wasm { "D" }"#;
+        let mut processes = AppProcesses::new(None);
+        let (_document, mut updates) = processes
+            .start(
+                Source::Whole(page.as_bytes().to_vec()),
+                &format!("{base}/page"),
+                Program::Document(Format::Text),
+                NetworkLog::default(),
+            )
+            .unwrap();
+        // The document, then each counter taking its box over, and a note
+        // for each app that could not be had, in whatever order they come.
+        let mut tree = platform_host::Tree::new();
+        let mut notes = Vec::new();
+        for _ in 0..5 {
+            match next(&mut updates) {
+                AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+                AppUpdate::Notice(note) => notes.push(note),
+                other => panic!("expected a commit or a note, got {other:?}"),
+            }
+        }
+        notes.sort();
+        assert_eq!(
+            notes,
+            [
+                "The app `http://127.0.0.1:1/elsewhere.wasm` for part of the page could not be \
+                 loaded: `http://127.0.0.1:1/elsewhere.wasm` is not at the page's own origin",
+                "The app `missing.wasm` for part of the page could not be loaded: the server \
+                 answered 404",
+            ]
+        );
+        let texts = |id: NodeId| -> Vec<String> {
+            let mut found = Vec::new();
+            let mut left = vec![id];
+            while let Some(id) = left.pop() {
+                let node = tree.node(id).unwrap();
+                found.extend((!node.text.is_empty()).then(|| node.text.clone()));
+                left.extend(node.children.iter().rev());
+            }
+            found
+        };
+        assert_eq!(texts(2), texts(4));
+        assert!(texts(2).len() > 1, "{:?}", texts(2));
+        assert_eq!((texts(6), texts(8)), (vec!["C".into()], vec!["D".into()]));
+        // Two parts of the page wanted the counter; it was fetched once.
+        let mut seen = lock(&seen).clone();
+        seen.sort();
+        assert_eq!(
+            seen,
+            ["GET /counter.wasm HTTP/1.1", "GET /missing.wasm HTTP/1.1"]
+        );
     }
 
     #[test]

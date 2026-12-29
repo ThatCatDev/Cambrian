@@ -678,3 +678,473 @@ fn a_page_rendered_from_its_app_is_taken_over_without_a_change() {
     tree.apply(process.commit(1)).unwrap();
     assert_eq!(texts(&tree)[1], "1");
 }
+
+/// Where the numbers of nodes made by a page's islands begin, and how many
+/// each island has.
+const ISLAND_IDS: NodeId = 0x8000_0000;
+const ISLAND_SPAN: NodeId = 0x0800_0000;
+
+/// Hands the process a whole document, as markup or as a stream.
+fn show_document(
+    process: &mut AppProcess,
+    instance: InstanceId,
+    url: &str,
+    format: platform_host::document::Format,
+    document: &[u8],
+) {
+    process.send(
+        ToApp::Start {
+            instance,
+            url: url.into(),
+            program: platform_host::ipc::Program::Document(format),
+        },
+        document,
+    );
+    let complete = true;
+    process.send(ToApp::End { instance, complete }, &[]);
+}
+
+/// The next message, which must be `instance` asking for an island's app.
+fn wants_island(process: &mut AppProcess, instance: InstanceId) -> String {
+    match process.next_message() {
+        (
+            FromApp::WantsIsland {
+                instance: from,
+                url,
+            },
+            _,
+        ) if from == instance => url,
+        (other, _) => panic!("expected {instance} to want an island's app, got {other:?}"),
+    }
+}
+
+fn attach_island(process: &mut AppProcess, instance: InstanceId, url: &str, component: &[u8]) {
+    process.send(
+        ToApp::AttachIsland {
+            instance,
+            url: url.into(),
+            found: true,
+        },
+        component,
+    );
+}
+
+/// The text of every node in `id`, in the order it is read.
+fn texts_under(tree: &Tree, id: NodeId) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let node = tree.node(id).unwrap();
+        if !node.text.is_empty() {
+            found.push(node.text.clone());
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    found
+}
+
+/// The node in `id` with this label.
+fn labelled_under(tree: &Tree, id: NodeId, label: &str) -> NodeId {
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let node = tree.node(id).unwrap();
+        let semantics = node.semantics.as_ref();
+        if semantics.is_some_and(|semantics| semantics.label.as_deref() == Some(label)) {
+            return id;
+        }
+        stack.extend(&node.children);
+    }
+    panic!("no node labelled {label} in node {id}");
+}
+
+/// The next `count` updates from `instance`, which may come from more than
+/// one of its islands and so in any order: the commits applied to `tree`,
+/// the notes returned.
+fn settle(
+    process: &mut AppProcess,
+    instance: InstanceId,
+    tree: &mut Tree,
+    count: usize,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for _ in 0..count {
+        match process.next_update() {
+            (from, AppUpdate::Commit(batch)) if from == instance => tree.apply(batch).unwrap(),
+            (from, AppUpdate::Notice(note)) if from == instance => notes.push(note),
+            other => panic!("expected a commit or a note from {instance}, got {other:?}"),
+        }
+    }
+    notes
+}
+
+#[test]
+fn islands_each_take_over_their_own_part_of_a_document() {
+    use platform_host::document::Format;
+
+    let mut process = AppProcess::spawn();
+    // The page is node 1; then the heading is 2, the row 3, the boxes 4
+    // and 6 with a line in each, and the last line 8.
+    let page = r#"document 1
+        "Two counters" role=heading
+        row {
+            box app=counter-rs.wasm { "The first is on its way" }
+            box app=counter-rs.wasm { "The second is on its way" }
+        }
+        "The end""#;
+    let url = "http://localhost/two.page";
+    show_document(&mut process, 1, url, Format::Text, page.as_bytes());
+
+    // The document is shown first, and whole. The app is asked for once,
+    // though two parts of the page want it.
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(wants_island(&mut process, 1), "counter-rs.wasm");
+    tree.apply(process.commit(1)).unwrap();
+    let waiting = [
+        "Two counters",
+        "The first is on its way",
+        "The second is on its way",
+        "The end",
+    ];
+    assert_eq!(texts(&tree), waiting);
+
+    attach_island(&mut process, 1, "counter-rs.wasm", &counter());
+    // Each replaces what the document put in its box, in one step, and
+    // touches nothing else. Which is first is up to them.
+    let first = process.commit(1);
+    let (taken, other) = match first[0] {
+        Mutation::Remove { id: 5 } => (4, 6),
+        Mutation::Remove { id: 7 } => (6, 4),
+        ref other => panic!("expected a line of the document to go first, got {other:?}"),
+    };
+    tree.apply(first).unwrap();
+    assert_eq!(texts_under(&tree, taken)[1], "0");
+    assert_eq!(texts_under(&tree, other).len(), 1);
+    assert_eq!(tree.node(3).unwrap().children, [4, 6]);
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts_under(&tree, other)[1], "0");
+    assert_eq!(texts_under(&tree, 4), texts_under(&tree, 6));
+    let all = texts(&tree);
+    let each = texts_under(&tree, 4).len();
+    assert_eq!((all[0].as_str(), all.len()), ("Two counters", 2 + 2 * each));
+    assert_eq!(all.last().unwrap(), "The end");
+    // The nodes they made are numbered apart from the document's and from
+    // each other's.
+    let made_by = |mount| {
+        let range = ISLAND_IDS + ISLAND_SPAN * (mount - 4) / 2;
+        range..range + ISLAND_SPAN - 1
+    };
+    for mount in [4, 6] {
+        let children = &tree.node(mount).unwrap().children;
+        assert!(
+            children.iter().all(|id| made_by(mount).contains(id)),
+            "{children:?}"
+        );
+    }
+
+    // A click in one changes that one only. The apps are the same and
+    // number their nodes alike; the page tells them apart.
+    let add = |tree: &Tree, mount| labelled_under(tree, mount, "Add one");
+    click(&mut process, 1, add(&tree, 4));
+    let changed = process.commit(1);
+    let theirs = |change: &Mutation| match change {
+        Mutation::SetText { id, .. } | Mutation::SetSemantics { id, .. } => made_by(4).contains(id),
+        _ => false,
+    };
+    assert!(changed.iter().all(theirs), "{changed:?}");
+    tree.apply(changed).unwrap();
+    assert_eq!(texts_under(&tree, 4)[1], "1");
+    assert_eq!(texts_under(&tree, 6)[1], "0");
+    // A click on the document's own nodes is nobody's.
+    click(&mut process, 1, 2);
+    click(&mut process, 1, 4);
+    for _ in 0..2 {
+        click(&mut process, 1, add(&tree, 6));
+        tree.apply(process.commit(1)).unwrap();
+    }
+    assert_eq!(texts_under(&tree, 4)[1], "1");
+    assert_eq!(texts_under(&tree, 6)[1], "2");
+    assert_eq!(texts(&tree)[0], "Two counters");
+}
+
+#[test]
+fn an_island_hears_what_was_kept_for_the_nodes_it_replaces() {
+    use platform_host::EventKind;
+    use platform_host::NodeKind;
+    use platform_host::document::{Format, Island, stream};
+
+    let mut process = AppProcess::spawn();
+    // How the counter numbers its own nodes, from a run of it.
+    process.start(100, &counter(), "http://localhost/counter.wasm");
+    let mut alone = Tree::new();
+    alone.apply(process.commit(100)).unwrap();
+    process.send(ToApp::Close { instance: 100 }, &[]);
+    let add = node_labelled(&alone, "Add one");
+    let quiet = (1..100)
+        .find(|id| alone.node(*id).is_some() && !alone.listens(*id, EventKind::Click))
+        .unwrap();
+
+    // A page that gives node 10 to the counter, with stand-ins inside it
+    // for two of the counter's nodes: node 10 + n stands for its node n.
+    let mount = 10;
+    let stand_in = |id| {
+        let kind = EventKind::Click;
+        [
+            Mutation::CreateNode {
+                id,
+                kind: NodeKind::Box,
+            },
+            Mutation::Listen { id, kind },
+            Mutation::AppendChild {
+                parent: mount,
+                child: id,
+            },
+        ]
+    };
+    let mut batch = vec![
+        Mutation::CreateNode {
+            id: mount,
+            kind: NodeKind::Box,
+        },
+        Mutation::AppendChild {
+            parent: ROOT,
+            child: mount,
+        },
+    ];
+    batch.extend(stand_in(mount + add));
+    batch.extend(stand_in(mount + quiet));
+    let island = Island {
+        node: mount,
+        url: "counter-rs.wasm".into(),
+    };
+    let document = stream::encode_document(None, &[island], &[batch]);
+    let url = "http://localhost/kept.pagec";
+    show_document(&mut process, 1, url, Format::Stream, &document);
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(wants_island(&mut process, 1), "counter-rs.wasm");
+
+    // Clicked before the app has arrived. The second stand-in is for a
+    // node the counter does not listen on, so its click comes to nothing.
+    click(&mut process, 1, mount + add);
+    click(&mut process, 1, mount + quiet);
+    click(&mut process, 1, mount + add);
+    attach_island(&mut process, 1, "counter-rs.wasm", &counter());
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts_under(&tree, mount)[1], "0");
+    assert!(tree.node(mount + add).is_none());
+    tree.apply(process.commit(1)).unwrap();
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts_under(&tree, mount)[1], "2");
+    // The stand-ins are gone; from here on it is the island's own nodes.
+    click(&mut process, 1, mount + add);
+    click(&mut process, 1, labelled_under(&tree, mount, "Add one"));
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts_under(&tree, mount)[1], "3");
+}
+
+#[test]
+fn an_island_that_cannot_be_had_leaves_its_part_and_the_others_alone() {
+    use platform_host::document::Format;
+
+    let mut process = AppProcess::spawn();
+    // Boxes 2, 4 and 6, with a line in each.
+    let page = r#"document 1
+        box app=missing.wasm { "A" }
+        box app=counter-rs.wasm { "B" }
+        box app=broken.wasm { "C" }"#;
+    let url = "http://localhost/three.page";
+    show_document(&mut process, 1, url, Format::Text, page.as_bytes());
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    let wanted: Vec<String> = (0..3).map(|_| wants_island(&mut process, 1)).collect();
+    assert_eq!(wanted, ["missing.wasm", "counter-rs.wasm", "broken.wasm"]);
+
+    process.send(
+        ToApp::AttachIsland {
+            instance: 1,
+            url: "missing.wasm".into(),
+            found: false,
+        },
+        b"the server answered 404",
+    );
+    assert_eq!(
+        notice(&mut process, 1),
+        "The app `missing.wasm` for part of the page could not be loaded: the server answered 404"
+    );
+    // Something that is not a component fails to start.
+    attach_island(&mut process, 1, "broken.wasm", b"not a component");
+    let note = notice(&mut process, 1);
+    assert!(
+        note.starts_with(
+            "The app `broken.wasm` for part of the page stopped before it took over: \
+             This is not a valid app"
+        ),
+        "{note}"
+    );
+    // An answer nobody asked for is ignored.
+    attach_island(&mut process, 1, "other.wasm", &counter());
+
+    attach_island(&mut process, 1, "counter-rs.wasm", &counter());
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts_under(&tree, 2), ["A"]);
+    assert_eq!(texts_under(&tree, 6), ["C"]);
+    assert_eq!(texts_under(&tree, 4)[1], "0");
+    click(&mut process, 1, labelled_under(&tree, 4, "Add one"));
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(texts_under(&tree, 4)[1], "1");
+    assert_eq!(texts_under(&tree, 2), ["A"]);
+    assert_eq!(texts_under(&tree, 6), ["C"]);
+}
+
+#[test]
+fn an_island_cannot_touch_the_page_outside_its_part() {
+    use platform_host::document::Format;
+
+    let mut process = AppProcess::spawn();
+    // The heading is node 2, the boxes 3 and 5.
+    let page = r#"document 1
+        "The page's own" role=heading
+        box app=hostile.wasm { "Its part" }
+        box app=counter-rs.wasm { "The counter's part" }"#;
+    let before = |tree: &Tree| {
+        let heading = tree.node(2).unwrap();
+        (
+            heading.text.clone(),
+            tree.node(1).unwrap().children.clone(),
+            tree.node(3).unwrap().style.clone(),
+        )
+    };
+    // An island is told the page's address, which is how the test app is
+    // told what to try.
+    for (instance, attempt, refusal) in [
+        (
+            1,
+            "restyle-root",
+            "it tried to change node 0, which here is part of the page it was put in",
+        ),
+        (
+            2,
+            "remove-root",
+            "it tried to change node 0, which here is part of the page it was put in",
+        ),
+        // Node 2 is the page's heading. To the island there is no node 2.
+        (3, "touch-outside", "node 2 does not exist"),
+    ] {
+        let url = format!("http://localhost/page?{attempt}");
+        show_document(&mut process, instance, &url, Format::Text, page.as_bytes());
+        let mut tree = Tree::new();
+        tree.apply(process.commit(instance)).unwrap();
+        for app in ["hostile.wasm", "counter-rs.wasm"] {
+            assert_eq!(wants_island(&mut process, instance), app);
+        }
+        let untouched = before(&tree);
+        attach_island(&mut process, instance, "hostile.wasm", &hostile());
+        let note = notice(&mut process, instance);
+        let stopped = "The app `hostile.wasm` for part of the page stopped before it took over: ";
+        assert!(
+            note.starts_with(&format!("{stopped}{refusal}")),
+            "{attempt}: {note}"
+        );
+        // Nothing of it reached the page, and the other island is as well
+        // as ever.
+        attach_island(&mut process, instance, "counter-rs.wasm", &counter());
+        tree.apply(process.commit(instance)).unwrap();
+        assert_eq!(before(&tree), untouched);
+        assert_eq!(texts_under(&tree, 3), ["Its part"]);
+        // The count is kept in the origin's store, which the pages share.
+        let count = |tree: &Tree| texts_under(tree, 5)[1].parse::<u32>().unwrap();
+        let was = count(&tree);
+        click(&mut process, instance, labelled_under(&tree, 5, "Add one"));
+        tree.apply(process.commit(instance)).unwrap();
+        assert_eq!(count(&tree), was + 1);
+    }
+
+    // One that fails after it has taken its part over stops alone too: the
+    // test app crashes when it is clicked.
+    let url = "http://localhost/page";
+    show_document(&mut process, 4, url, Format::Text, page.as_bytes());
+    let mut tree = Tree::new();
+    tree.apply(process.commit(4)).unwrap();
+    wants_island(&mut process, 4);
+    wants_island(&mut process, 4);
+    attach_island(&mut process, 4, "hostile.wasm", &hostile());
+    attach_island(&mut process, 4, "counter-rs.wasm", &counter());
+    assert!(settle(&mut process, 4, &mut tree, 2).is_empty());
+    assert_eq!(texts_under(&tree, 3), ["started"]);
+    click(&mut process, 4, tree.node(3).unwrap().children[0]);
+    let note = notice(&mut process, 4);
+    assert!(
+        note.starts_with("The app `hostile.wasm` for part of the page stopped: The app stopped"),
+        "{note}"
+    );
+    click(&mut process, 4, tree.node(3).unwrap().children[0]);
+    let was = texts_under(&tree, 5)[1].parse::<u32>().unwrap();
+    click(&mut process, 4, labelled_under(&tree, 5, "Add one"));
+    tree.apply(process.commit(4)).unwrap();
+    assert_eq!(texts_under(&tree, 5)[1], (was + 1).to_string());
+    assert_eq!(texts_under(&tree, 3), ["started"]);
+    assert_eq!(tree.node(2).unwrap().text, "The page's own");
+}
+
+#[test]
+fn the_islands_of_a_page_each_get_the_answers_to_their_own_requests() {
+    use platform_host::document::Format;
+    use platform_host::ipc::{decode_request, encode_response};
+
+    let mut process = AppProcess::spawn();
+    // Boxes 2 and 4. The test app asks for what the page's address says,
+    // and both call their request number 7.
+    let page = "document 1 box app=hostile.wasm { \"A\" } box app=hostile.wasm { \"B\" }";
+    let url = "http://localhost/page?fetch=/data";
+    show_document(&mut process, 1, url, Format::Text, page.as_bytes());
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    assert_eq!(wants_island(&mut process, 1), "hostile.wasm");
+    attach_island(&mut process, 1, "hostile.wasm", &hostile());
+
+    // Each asks as it starts and then takes its box over, in any order.
+    let mut asked = Vec::new();
+    while asked.len() < 2 || texts(&tree) != ["started", "started"] {
+        match process.next_message() {
+            (FromApp::Fetch { instance: 1, id }, payload) => {
+                assert_eq!(decode_request(&payload).unwrap().url, "/data");
+                asked.push(id);
+            }
+            (FromApp::Update { instance: 1 }, payload) => match decode_update(&payload) {
+                Some(AppUpdate::Commit(batch)) => tree.apply(batch).unwrap(),
+                other => panic!("expected a commit, got {other:?}"),
+            },
+            (other, _) => panic!("expected a request or a commit, got {other:?}"),
+        }
+    }
+    // The browser is given a different number for each.
+    assert_ne!(asked[0], asked[1]);
+    for (id, body) in [(asked[1], "second"), (asked[0], "first")] {
+        let response = platform_host::Response {
+            status: 200,
+            headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+        };
+        process.send(
+            ToApp::Response { instance: 1, id },
+            &encode_response(&Ok(response)),
+        );
+        tree.apply(process.commit(1)).unwrap();
+    }
+    // Each heard one answer, under the number it chose.
+    let mut shown = texts(&tree);
+    shown.sort();
+    assert_eq!(shown, ["7: 200 first", "7: 200 second"]);
+    // An answer to a request nobody made is ignored.
+    let nothing: Result<platform_host::Response, String> = Err("nothing".into());
+    process.send(
+        ToApp::Response {
+            instance: 1,
+            id: asked[0],
+        },
+        &encode_response(&nothing),
+    );
+    process.start(2, &counter(), "http://localhost/counter.wasm");
+    process.commit(2);
+}
