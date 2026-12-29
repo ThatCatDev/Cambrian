@@ -144,6 +144,20 @@ impl History {
             return false;
         }
 
+        // The engine followed a link to an app, and its entry for it comes
+        // after the app is already showing. That is the app's own entry,
+        // not a page going somewhere by itself.
+        if known.is_none()
+            && let Some(Stop::App {
+                url: shown,
+                engine: engine @ None,
+            }) = self.stops.get_mut(self.at)
+            && *shown == url
+        {
+            *engine = Some(position);
+            return false;
+        }
+
         if awaited.is_some() {
             self.stops[self.at] = Stop::Page {
                 url,
@@ -239,6 +253,23 @@ mod tests {
         assert_eq!(history.step(false), None);
         assert_eq!(history.step(true), app("about.page", 0));
         assert_eq!(history.step(true), None);
+    }
+
+    #[test]
+    fn the_engines_entry_for_an_app_may_come_after_the_app_is_showing() {
+        let mut history = History::default();
+        history.page_requested("links".into());
+        history.engine_moved(0, 1, "links".into());
+        // The app is up before the engine says it got there.
+        history.app_shown("index.page".into(), false);
+        assert!(!history.engine_moved(1, 2, "index.page".into()));
+        assert!(!history.on_page());
+        // Said again, as engines do, it is still the app's entry.
+        assert!(!history.engine_moved(1, 2, "index.page".into()));
+        assert!(!history.on_page());
+        // Back is the linking page, one entry back for the engine.
+        let step = history.step(false).expect("a step back");
+        assert_eq!((step.engine_delta, step.app), (-1, None));
     }
 
     #[test]
