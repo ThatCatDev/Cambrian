@@ -1,7 +1,7 @@
 //! Finds out what a URL serves, so the tab can pick the engine for it: an
 //! `application/wasm` response is an app for the app platform, a document
 //! (`platform_host::document`) is shown by the platform without running
-//! anything, and anything else is a page for Servo.
+//! anything, and anything else is a page for the web engine.
 
 use std::io::Read;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use platform_render::network::{Asked, ExchangeId, Initiator, NetworkLog, Recorde
 const MAX_APP_SIZE: u64 = 64 << 20;
 
 pub enum Content {
-    /// Not an app, or not reachable: Servo loads it and shows what it finds,
+    /// Not an app, or not reachable: the web engine loads it and shows what it finds,
     /// including any error.
     Page,
     /// The bytes of a WebAssembly component.
@@ -89,7 +89,7 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
     }
     let (id, response) = ask(&agent, "GET", url, Initiator::Navigation, log)?;
     let Some(platform) = platform(&response) else {
-        // Not what the probe said: Servo asks again and shows what it gets.
+        // Not what the probe said: the web engine asks again and shows what it gets.
         log.finished(id);
         return Ok(Content::Page);
     };
@@ -137,7 +137,7 @@ pub fn component(url: &str, log: &NetworkLog) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// What the app platform makes of an answer. An error is Servo's to show,
+/// What the app platform makes of an answer. An error is the web engine's to show,
 /// whatever type it claims.
 fn platform<T>(response: &ureq::http::Response<T>) -> Option<Platform> {
     if !response.status().is_success() {
@@ -230,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn downloads_apps_and_leaves_everything_else_to_servo() {
+    fn downloads_apps_and_leaves_everything_else_to_the_web_engine() {
         let base = serve();
         let log = NetworkLog::default();
         let fetch = |url: &str| fetch(url, &log);
@@ -283,7 +283,7 @@ mod tests {
             _ => panic!("expected a document"),
         }
         assert!(matches!(fetch(&format!("{base}/page")), Content::Page));
-        // An error response is Servo's to show, whatever type it claims.
+        // An error response is the web engine's to show, whatever type it claims.
         assert!(matches!(fetch(&format!("{base}/missing")), Content::Page));
         assert!(matches!(fetch("about:blank"), Content::Page));
         assert!(matches!(fetch("file:///etc/passwd"), Content::Page));

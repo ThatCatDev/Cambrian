@@ -1,15 +1,20 @@
-//! Drives the real engine process over its socket against a local test page:
-//! it must paint, scroll, follow a clicked link and go back.
+//! Drives the real engine process over its socket against local test pages,
+//! as the shell does: one process, a connection for each view.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use engine_ipc::{FromEngine, LoadStatus, MouseButton, ToEngine, read_message, write_message};
+use engine_ipc::{
+    FromEngine, LoadStatus, MouseButton, OpenView, ToEngine, read_message, write_message,
+};
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 300;
@@ -74,21 +79,104 @@ const LINKS_TO_APP: &str = r#"<!doctype html><title>Probe links to app</title>
 <style>body{margin:0} a{display:block;height:100px;background:red}</style>
 <a href="/app.wasm">an app</a>"#;
 
+/// Keeps a cookie, and says in its title that it has.
+const KEEPS: &str = r#"<!doctype html><title>Probe keeps</title>
+<script>document.cookie = "kept=yes; path=/"; document.title = "kept";</script>"#;
+
+/// Says in its title what cookies it was given.
+const TELLS: &str = r#"<!doctype html><title>Probe tells</title>
+<script>document.title = "has " + document.cookie;</script>"#;
+
+/// An engine process with a profile of its own, which goes when it does.
+struct Process {
+    child: Mutex<Child>,
+    socket: PathBuf,
+    profile: PathBuf,
+    /// The engine ends when this closes.
+    lifeline: Mutex<Option<UnixStream>>,
+}
+
+impl Process {
+    fn start() -> Arc<Self> {
+        static STARTED: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "browser-probe-{}-{}",
+            std::process::id(),
+            STARTED.fetch_add(1, Ordering::Relaxed)
+        );
+        let socket = std::env::temp_dir().join(format!("{name}.sock"));
+        let profile = std::env::temp_dir().join(name);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let child = Command::new(engine_program())
+            .arg(format!("--profile={}", profile.display()))
+            .arg("--ephemeral")
+            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .spawn()
+            .unwrap();
+        let lifeline = UnixStream::connect(&socket).unwrap();
+        Arc::new(Self {
+            child: Mutex::new(child),
+            socket,
+            profile,
+            lifeline: Mutex::new(Some(lifeline)),
+        })
+    }
+
+    fn id(&self) -> u32 {
+        self.child.lock().unwrap().id()
+    }
+
+    fn kill(&self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Lets go of the engine as a shell that has ended does, and says
+    /// whether the engine then ended by itself.
+    fn ends_when_let_go(&self) -> bool {
+        self.lifeline.lock().unwrap().take();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut child = self.child.lock().unwrap();
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.kill();
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+/// A view in an engine process.
 struct Engine {
-    child: Child,
+    process: Arc<Process>,
     socket: UnixStream,
     messages: Receiver<(FromEngine, Vec<u8>)>,
     state: State,
 }
 
 impl Engine {
-    fn spawn(arguments: &[&str]) -> Self {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let child = Command::new(engine_program())
-            .args(arguments)
-            .stdin(Stdio::from(OwnedFd::from(theirs)))
-            .spawn()
-            .unwrap();
+    /// A view in an engine process of its own.
+    fn spawn(surface_service: Option<&str>) -> Self {
+        Self::open(&Process::start(), surface_service)
+    }
+
+    /// Another view in a running engine process.
+    fn open(process: &Arc<Process>, surface_service: Option<&str>) -> Self {
+        let mut ours = UnixStream::connect(&process.socket).unwrap();
+        let open = OpenView {
+            surface_service: surface_service.map(str::to_owned),
+        };
+        write_message(&mut ours, &open, &[]).unwrap();
         let (sender, messages) = mpsc::channel();
         let mut reader = ours.try_clone().unwrap();
         std::thread::spawn(move || {
@@ -99,7 +187,7 @@ impl Engine {
             }
         });
         Self {
-            child,
+            process: Arc::clone(process),
             socket: ours,
             messages,
             state: State::default(),
@@ -118,6 +206,24 @@ impl Engine {
             let Ok((message, payload)) = self.messages.recv_timeout(remaining) else {
                 panic!("timed out waiting for {what}; last state: {:?}", self.state);
             };
+            self.apply(message, &payload);
+        }
+    }
+
+    /// Applies whatever the engine says for a while.
+    fn settle(&mut self, time: Duration) {
+        let deadline = Instant::now() + time;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let Ok((message, payload)) = self.messages.recv_timeout(remaining) else {
+                return;
+            };
+            self.apply(message, &payload);
+        }
+    }
+
+    fn apply(&mut self, message: FromEngine, payload: &[u8]) {
+        {
             match message {
                 FromEngine::Ready => self.state.ready = true,
                 FromEngine::Frame {
@@ -177,8 +283,8 @@ fn engine_program() -> std::path::PathBuf {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // The thread reading the connection holds another end of it.
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -211,6 +317,8 @@ fn respond(mut stream: TcpStream) {
         Some("/animated") => ANIMATED,
         Some("/extras") => EXTRAS,
         Some("/asks") => ASKS,
+        Some("/keeps") => KEEPS,
+        Some("/tells") => TELLS,
         Some("/app.wasm") => APP,
         Some("/doc.page") => DOCUMENT,
         Some("/doc.pagec") => COMPILED_DOCUMENT,
@@ -244,7 +352,7 @@ fn paints_scrolls_follows_links_and_goes_back() {
     let base = serve_pages();
     let index = format!("{base}/");
     let second = format!("{base}/second");
-    let mut engine = Engine::spawn(&[]);
+    let mut engine = Engine::spawn(None);
     engine.wait_until("the engine to be ready", |state| state.ready);
 
     // Navigating immediately after startup must not be dropped.
@@ -279,7 +387,9 @@ fn paints_scrolls_follows_links_and_goes_back() {
         state.top_left == Some(RED)
     });
 
-    // Clicking the link navigates.
+    // Clicking the link navigates. The top row turns red before the page
+    // has come to rest, and a click sent sooner lands below the link.
+    engine.settle(Duration::from_millis(300));
     engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
     engine.send(ToEngine::MouseButton {
         x: 200.0,
@@ -370,8 +480,8 @@ fn shares_gpu_surfaces_with_the_shell() {
 
     let base = serve_pages();
     let (mut receiver, service) = SurfaceReceiver::new().unwrap();
-    let mut engine = Engine::spawn(&[&format!("--surface-service={service}")]);
-    receiver.accept_only(engine.child.id());
+    let mut engine = Engine::spawn(Some(&service));
+    receiver.accept_only(engine.process.id());
     engine.wait_until("the engine to be ready", |state| state.ready);
 
     engine.send(ToEngine::Resize {
@@ -431,7 +541,7 @@ fn measures_frame_rate() {
     };
 
     // Pixels over the socket.
-    let mut engine = Engine::spawn(&[]);
+    let mut engine = Engine::spawn(None);
     start(&mut engine);
     let count_for = |engine: &mut Engine, duration: Duration| {
         let before = engine.state.frames;
@@ -452,8 +562,8 @@ fn measures_frame_rate() {
 
     // Shared GPU surfaces.
     let (mut receiver, service) = surface_share::SurfaceReceiver::new().unwrap();
-    let mut engine = Engine::spawn(&[&format!("--surface-service={service}")]);
-    receiver.accept_only(engine.child.id());
+    let mut engine = Engine::spawn(Some(&service));
+    receiver.accept_only(engine.process.id());
     start(&mut engine);
     let mut count_surfaces = |duration: Duration| {
         let until = Instant::now() + duration;
@@ -487,7 +597,7 @@ fn measures_frame_rate() {
 #[test]
 fn reports_the_icon_and_hands_new_views_to_the_shell() {
     let base = serve_pages();
-    let mut engine = Engine::spawn(&[]);
+    let mut engine = Engine::spawn(None);
     engine.wait_until("the engine to be ready", |state| state.ready);
     engine.send(ToEngine::Resize {
         width: WIDTH,
@@ -532,7 +642,7 @@ fn asks_the_shell_before_granting_a_permission() {
     let base = serve_pages();
     for (allow, answer) in [(true, "answer: granted"), (false, "answer: denied")] {
         // Chromium ships every permission-gated feature switched off.
-        let mut engine = Engine::spawn(&[]);
+        let mut engine = Engine::spawn(None);
         engine.wait_until("the engine to be ready", |state| state.ready);
         engine.send(ToEngine::Navigate {
             url: format!("{base}/asks"),
@@ -554,10 +664,16 @@ fn asks_the_shell_before_granting_a_permission() {
 }
 
 #[test]
-fn reports_documents_it_is_sent_to_or_reloads() {
+fn reports_documents_it_is_sent_to() {
     let base = serve_pages();
-    let mut engine = Engine::spawn(&[]);
+    let mut engine = Engine::spawn(None);
     engine.wait_until("the engine to be ready", |state| state.ready);
+    // A view that has been sent nowhere has nothing to say: the shell may
+    // be showing an app in its place, which talk of a page would displace.
+    engine.settle(Duration::from_millis(700));
+    assert_eq!(engine.state.url, "");
+    assert_eq!(engine.state.history, None);
+    assert_eq!(engine.state.requests, []);
     for (count, path) in ["/doc.page", "/doc.pagec"].iter().enumerate() {
         engine.send(ToEngine::Navigate {
             url: format!("{base}{path}"),
@@ -567,18 +683,12 @@ fn reports_documents_it_is_sent_to_or_reloads() {
         });
         assert_eq!(engine.state.app_documents[count], format!("{base}{path}"));
     }
-    // Reloading is how a tab left on Chromium's "unknown content type" gets out.
-    engine.send(ToEngine::Reload);
-    engine.wait_until("the reload to be reported", |state| {
-        state.app_documents.len() > 2
-    });
-    assert_eq!(engine.state.app_documents[2], format!("{base}/doc.pagec"));
 }
 
 #[test]
 fn reports_a_link_that_leads_to_an_app() {
     let base = serve_pages();
-    let mut engine = Engine::spawn(&[]);
+    let mut engine = Engine::spawn(None);
     engine.wait_until("the engine to be ready", |state| state.ready);
     engine.send(ToEngine::Resize {
         width: WIDTH,
@@ -612,12 +722,13 @@ fn reports_a_link_that_leads_to_an_app() {
     });
     assert_eq!(engine.state.app_documents, [format!("{base}/app.wasm")]);
 
-    // The shell answers by going back, which returns to the linking page.
-    engine.send(ToEngine::Traverse { delta: -1 });
-    engine.wait_until("the linking page again", |state| {
-        state.url == format!("{base}/links-to-app")
-            && state.title.as_deref() == Some("Probe links to app")
-    });
+    // The engine cannot show it, so it stays on the linking page, which is
+    // where the shell's own history says it is.
+    engine.settle(Duration::from_millis(700));
+    let linking = format!("{base}/links-to-app");
+    assert_eq!(engine.state.url, linking);
+    assert_eq!(engine.state.title.as_deref(), Some("Probe links to app"));
+    assert_eq!(engine.state.history, Some((0, 1, linking)));
 }
 
 /// The processes `parent` has started.
@@ -655,7 +766,7 @@ fn is_sandboxed(process: u32) -> bool {
 #[cfg(target_os = "macos")]
 fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     let base = serve_pages();
-    let mut engine = Engine::spawn(&[]);
+    let mut engine = Engine::spawn(None);
     engine.wait_until("the engine to be ready", |state| state.ready);
     engine.send(ToEngine::Resize {
         width: WIDTH,
@@ -671,7 +782,7 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
 
     // The page was loaded and painted, so its scripts and layout ran: in a
     // renderer process of Chromium's, which the kernel confines.
-    let engine_process = engine.child.id();
+    let engine_process = engine.process.id();
     let content = children_of(engine_process);
     let command_line = |process: u32| {
         let listed = Command::new("/bin/ps")
@@ -701,8 +812,7 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
 
     // Killed outright, as the shell does when a tab closes, the engine takes
     // its content processes with it.
-    engine.child.kill().unwrap();
-    engine.child.wait().unwrap();
+    engine.process.kill();
     let deadline = Instant::now() + Duration::from_secs(10);
     while content.iter().any(|process| is_running(*process)) {
         assert!(
@@ -711,4 +821,45 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Every tab is a view in the one engine process, so what a site keeps in
+/// one tab it finds in the next; and a view can go without the others.
+#[test]
+fn views_share_what_sites_keep_and_close_apart() {
+    let base = serve_pages();
+    let process = Process::start();
+    let mut first = Engine::open(&process, None);
+    let mut second = Engine::open(&process, None);
+    first.wait_until("the first view", |state| state.ready);
+    second.wait_until("the second view", |state| state.ready);
+
+    first.send(ToEngine::Navigate {
+        url: format!("{base}/keeps"),
+    });
+    first.wait_until("the cookie to be kept", |state| {
+        state.title.as_deref() == Some("kept")
+    });
+    second.send(ToEngine::Navigate {
+        url: format!("{base}/tells"),
+    });
+    second.wait_until("the other view to be given the cookie", |state| {
+        state.title.as_deref() == Some("has kept=yes")
+    });
+    // Each view hears only of its own page.
+    assert_eq!(first.state.title.as_deref(), Some("kept"));
+
+    // Closing one view leaves the other working.
+    drop(first);
+    second.send(ToEngine::Navigate {
+        url: format!("{base}/second"),
+    });
+    second.wait_until("the view left open to go on", |state| {
+        state.title.as_deref() == Some("Probe second")
+    });
+
+    // When the shell goes, so does the engine, and the profile it was told
+    // was only for this run.
+    assert!(process.ends_when_let_go(), "the engine outlived the shell");
+    assert!(!process.profile.exists(), "the profile was left behind");
 }

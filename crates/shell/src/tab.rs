@@ -115,7 +115,7 @@ impl Tab {
             Ok(engine) => (Some(engine), None),
             Err(error) => (
                 None,
-                Some(format!("Could not start the Servo engine: {error}")),
+                Some(format!("Could not start the web engine: {error}")),
             ),
         };
         Self {

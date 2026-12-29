@@ -6,7 +6,7 @@ version = "0.0.1"
 license = "Apache-2.0"
 publish = false
 
-# Like engine-ipc, this is compiled into both the shell and the Servo engine
+# Like engine-ipc, this is compiled into both the shell and the web engine
 # workspaces, so it talks to the system through raw FFI and depends on nothing
 # either of them pins.
 [target.'cfg(target_os = "macos")'.dependencies]

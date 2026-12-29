@@ -2,7 +2,7 @@
 
 A web browser with two content engines behind one address bar:
 
-- **Legacy web**: HTML, CSS and JS rendered by [Servo](https://servo.org), running in its own process.
+- **The web**: HTML, CSS and JS rendered by Chromium (through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef)), running in its own processes.
 - **New platform**: pages are WebAssembly components that drive a browser-owned UI tree over a typed API, rendered with [GPUI](https://gpui.rs). A page that needs no code is a document: the same tree, written down as data.
 
 The shell (window, toolbar, tabs) is a GPUI app.
@@ -15,7 +15,7 @@ The shell (window, toolbar, tabs) is a GPUI app.
 | `crates/sandbox` | Confines content processes with the operating system's sandbox (macOS so far). |
 | `crates/engine-ipc` | Wire protocol between the shell and engine processes. |
 | `crates/surface-share` | Passes GPU surfaces (IOSurfaces) between processes on macOS. |
-| `engines/servo` | The Servo engine process and its content processes. Binary: `browser-servo`. **Separate Cargo workspace.** |
+| `engines/chromium` | The web engine: Chromium, painting off screen for the shell. Binaries: `browser-chromium` and its helper, put together as an app bundle by `bundle.sh`. **Separate Cargo workspace.** |
 | `wit/ui.wit` | The app platform's interface: what an app can ask of the browser. |
 | `crates/platform-host` | Runs an app's WebAssembly component (Wasmtime), holds its UI tree, and is the body of the app process. |
 | `crates/platform-render` | Draws an app's UI tree with GPUI and sends its events back. |
@@ -26,13 +26,13 @@ The shell (window, toolbar, tabs) is a GPUI app.
 
 ### Pages
 
-Servo is a separate workspace and process because its exact dependency pins (ICU, freetype, unicode-properties) cannot share a dependency graph with GPUI's. Each tab has its own `browser-servo` process, started with one end of a Unix socket pair as its standard input; input goes out and page state comes back over it.
+The web engine is a separate workspace and process. One `browser-chromium` process serves every tab, because Chromium keeps one profile (cookies, cache, what sites have stored) and allows one process to a profile: a site signed in to in one tab is signed in to in the next, and stays so between runs. The shell starts it with a listening Unix socket as its standard input and opens one connection for each tab's view; input goes out and page state comes back over it. The first connection carries nothing: it is how the engine knows the shell is still there. The profile is kept in `~/Library/Application Support/browser/chromium` (`BROWSER_PROFILE_DIR` names another). A second browser running at the same time cannot share it and gets one of its own that lasts only as long as it runs.
 
-On macOS the engine renders on the GPU into surfaces it hands to the shell as Mach port rights, and the shell puts them on screen without copying. The shell only accepts surfaces from the process it started. Without a surface service (other platforms, and the tests' pixel mode) the engine renders in software and sends each frame's pixels over the socket. At a 2200x1420 page, debug build, a full-page animation runs at about 65 frames per second with shared surfaces and 9 with pixels (`cargo test --test probe -- --ignored --nocapture` in `engines/servo`).
+Chromium paints each view off screen. On macOS the engine copies every frame into a surface it hands to the shell as a Mach port right, and the shell puts it on screen; the shell only accepts surfaces from the engine process it started. Without a surface service (other platforms, and the tests' pixel mode) each frame's pixels go over the connection. At a 2200x1420 page, debug build, a full-page animation runs at 60 frames per second either way, which is the rate Chromium is asked to paint at (`cargo test --test probe -- --ignored --nocapture` in `engines/chromium`).
 
 ### Apps
 
-A URL whose response is `application/wasm` is an app: a WebAssembly component built against `wit/ui.wit`. Which engine a URL gets is decided by that content type, not by its scheme or file name. For an address typed or opened in a new tab, the shell asks the server (a `HEAD` request) before choosing. For a link followed inside a page, Servo reports that it landed on an app and the shell takes over, after checking with the server itself.
+A URL whose response is `application/wasm` is an app: a WebAssembly component built against `wit/ui.wit`. Which engine a URL gets is decided by that content type, not by its scheme or file name. For an address typed or opened in a new tab, the shell asks the server (a `HEAD` request) before choosing. For a link followed inside a page, the web engine reports that it landed on an app and the shell takes over, after checking with the server itself.
 
 An app describes a tree of nodes (boxes, text, scroll areas, text inputs, surfaces) with typed styles and accessibility information, and commits changes in batches. The browser owns the tree: layout, drawing, hover and pressed styles, text editing and the accessibility tree all happen in the browser without calling the app. The interface is write-only; the app hears back only through the events it asked for.
 
@@ -177,28 +177,30 @@ impl Render for Counter {
 
 ```
 browser                      the shell: window, tabs, network requests for apps, origins' stores
-├─ browser-servo             one per tab: Servo's network, cache and GPU drawing
-│  └─ browser-servo --content-process …    scripts and layout, grouped by Servo   [sandboxed]
+├─ browser-chromium          one for all tabs: Chromium's network, profile and painting
+│  ├─ browser-chromium Helper (Renderer)   scripts and layout, a process to a site   [sandboxed]
+│  └─ browser-chromium Helper …            Chromium's GPU, network and storage services
 └─ browser-app               one per app origin: every app from that origin   [sandboxed]
 ```
 
 Code from the web runs only in the two sandboxed kinds of process. On macOS each applies a deny-by-default profile to itself as it starts, before it reads anything from a site, and first closes every file descriptor it inherited:
 
 - **`browser-app`** can compute and talk to the browser over the socket it was started with. It cannot open a file, make a connection, or start a program. Requests and storage are done by the browser on its behalf, which is where the origin checks are. Apps of one origin share a process (and so can be no better isolated from each other than they are by WebAssembly); apps of different origins never do. The process ends when its last app closes.
-- **Servo content processes** can reach the engine process that started them, and read the system's fonts. They cannot open other files, make a connection, or start a program; the engine process fetches and draws for them. They exit when their engine does.
+- **Chromium's renderer processes** are confined by Chromium's own sandbox, which the helper program switches on before any of Chromium's code runs in it. They exit when the engine does.
 
 The shell treats everything these processes send as untrusted: messages are decoded strictly, tree changes are validated, storage limits are enforced again on the browser's side, and a request's origin is the one the browser recorded, not one the process names.
 
-`BROWSER_NO_SANDBOX=1` runs Servo content processes unconfined, and `browser-servo --single-process` puts everything back in the engine process; both are for debugging.
 
 ## Building (macOS)
 
 Needs rustup (the toolchain is pinned in `rust-toolchain.toml`) and full Xcode in `/Applications` (it does not need to be the `xcode-select` default; `.cargo/config.toml` points builds at it).
 
 ```sh
-(cd engines/servo && cargo build)   # first build compiles Servo: about 4 minutes, 6.5 GB
+engines/chromium/bundle.sh          # first build downloads Chromium (about 350 MB) to ~/.local/share/cef
 cargo run -p shell                  # or: cargo run -p shell -- <address>
 ```
+
+The engine's build also needs `cmake` and `ninja` (`brew install cmake ninja`). Chromium only runs from inside an app bundle, with a helper app for each kind of process it starts; `bundle.sh` builds the engine and lays that out as `engines/chromium/target/<profile>/browser-chromium.app`, where the shell looks for it (`BROWSER_ENGINE_BIN` names another). Run it again after changing the engine. `CEF_PATH` says where Chromium is downloaded to.
 
 rustup's `~/.cargo/bin` must come before any other Rust installation on your `PATH`. If Homebrew's `rustc` comes first it is used instead of the pinned toolchain, even when `~/.cargo/bin/cargo` is called by its full path.
 
@@ -221,37 +223,37 @@ Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or
 - **Tree**: every node, with its kind, text, role and link. Selecting one outlines it in the page and lists what the browser knows about it: its size as laid out, its styles (including those for hovered, pressed and focused), its label, what events it listens for, and how many commands a surface's drawing has. *Pick a node* makes the next click in the page select the node under the pointer instead of reaching the app.
 - **Log**: each commit the app made, summed up by kind of change, each event the browser sent it, and why it stopped if it did. Runs of the same line fold into one with a count.
 
-- **Network**: every request made for the tab. The browser makes the requests of apps and documents itself, so those are shown in full: the probe that finds out what an address serves, the download of the app or document (its size counting up as a document streams in), and each request an app makes, including the ones the browser refused and why. A web page's requests happen inside Servo, which reports that they were made (method, address, headers, purpose) but not what came back. Columns sort when clicked; the buttons list requests by who made them or only those that failed; the filter takes words the address must contain, `method:`, `status:` (`status:4` is any 4xx), `type:` and `from:`, and a leading `-` to leave matches out. Selecting a request shows its headers, the body sent and received (JSON laid out, bytes as hex, the first 64 KiB kept), and its timing, with buttons to copy its address or a `curl` command that makes it again. The log starts afresh with each page unless *Preserve log* is on, and keeps the newest 1000 requests.
+- **Network**: every request made for the tab. The browser makes the requests of apps and documents itself, so those are shown in full: the probe that finds out what an address serves, the download of the app or document (its size counting up as a document streams in), and each request an app makes, including the ones the browser refused and why. A web page's requests happen inside Chromium, which reports that they were made (method, address, headers, purpose) but not what came back. Columns sort when clicked; the buttons list requests by who made them or only those that failed; the filter takes words the address must contain, `method:`, `status:` (`status:4` is any 4xx), `type:` and `from:`, and a leading `-` to leave matches out. Selecting a request shows its headers, the body sent and received (JSON laid out, bytes as hex, the first 64 KiB kept), and its timing, with buttons to copy its address or a `curl` command that makes it again. The log starts afresh with each page unless *Preserve log* is on, and keeps the newest 1000 requests.
 
 The tools read what the browser already holds. The app is asked nothing and cannot tell it is being looked at.
 
-Zoom belongs to the tab and covers both engines: Servo is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help.
+Zoom belongs to the tab and covers both engines: Chromium is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help.
 
 ## Tests
 
 ```sh
 cargo test --workspace              # protocol, shell, app host and process, sandbox, renderer, Rust SDK
 cargo test -p platform-host -- --ignored   # the Go counter; needs TinyGo and wasm-tools
-(cd engines/servo && cargo test)    # drives the real Servo process against local test pages
+(cd engines/chromium && ./bundle.sh && cargo test)   # drives the real engine process against local test pages
 ```
 
 The shell and renderer tests use a simulated GPUI window. The app host tests build and run real components, including one that tries to read files, open a socket, use all memory and loop forever.
 
-The sandbox tests run a probe program under each profile and check what it could still do (`~/.ssh`, files, connections, starting programs). The shell's tests start real `browser-app` processes: that they are confined, shared by origin and no further, keep nothing the browser had open, are refused requests to other origins (with a second local server that must never be contacted), and get their origin's store and nobody else's. The engine's tests check that Servo's content processes are confined, hold none of the engine's files or sockets, and exit with it.
+The sandbox tests run a probe program under each profile and check what it could still do (`~/.ssh`, files, connections, starting programs). The shell's tests start real `browser-app` processes: that they are confined, shared by origin and no further, keep nothing the browser had open, are refused requests to other origins (with a second local server that must never be contacted), and get their origin's store and nobody else's. The engine's tests check that Chromium's renderer processes are confined and exit with the engine, that views in one engine share what sites keep and close apart, and that the engine ends when the shell does.
 
 ## Current limits
 
-- No downloads: Servo 0.9 has no hook for them, so a response it cannot display is not saved anywhere.
-- A page that opens a new view (`target="_blank"`, `window.open`) gets a new tab with its own engine process, so the two pages have no script connection to each other (`window.opener` is absent, and `window.open` with no URL opens nothing).
-- Permission prompts work, but Servo ships the features behind them (notifications, geolocation and so on) switched off, and the shell does not switch any on. Answers are not remembered between requests.
-- Loading shows as a dot on the tab; there is no progress bar, because Servo reports load stages rather than progress.
-- Background tabs stop painting but keep their process and memory.
+- No downloads: a response the engine cannot display is not saved anywhere.
+- A page that opens a new view (`target="_blank"`, `window.open`) gets a new tab of its own, so the two pages have no script connection to each other (`window.opener` is absent, and `window.open` with no URL opens nothing).
+- Permission prompts cover the camera, microphone, location and notifications; anything else a page asks for is shown as "other". Answers are not remembered between requests.
+- Loading shows as a dot on the tab; there is no progress bar.
+- Background tabs stop painting but keep their renderer and memory.
 - The address bar is a minimal text field: typing at the end, backspace, paste and select-all only.
 - Text input into pages covers plain keys; no input-method support yet.
-- The engine process itself (`browser-servo` without `--content-process`) is not sandboxed: it holds the network, the cache and the GPU. A page that broke out of a content process into it would have the user's access.
-- Sandboxing is macOS only. On other platforms the content processes say so on standard error and run unconfined. Servo's own sandbox is not used: it does not support Apple silicon.
-- Content processes may still look up the system's font services and read system libraries and fonts. They keep the browser's standard output and error.
-- Killing an engine makes its content processes print a panic as they notice; they exit regardless.
+- The engine process itself (`browser-chromium`) is not sandboxed: it holds the network, the profile and the GPU, as Chromium's browser process does in any browser built on it.
+- Chromium paints in software and each frame is copied once into the surface the shell shows. Painting on the GPU straight into a shared surface is not built.
+- A menu a page opens outside itself (the list of a `<select>`) is not shown, the pointer does not change shape over links and text, and pages cannot go full screen, print, or show their own alerts and file choosers.
+- The engine builds and runs on macOS only so far. App processes are sandboxed on macOS only; on other platforms they say so on standard error and run unconfined.
 - GPU surface sharing is macOS only; other platforms would use the slow pixel path and have not been built.
 
 App platform:
@@ -263,8 +265,8 @@ App platform:
 - A compiled document is cut into batches by size of source, not at sensible places in the page.
 - An app for part of a page always replaces what the document put in its node, even when it builds the very same thing, and what was typed into a text field there before it arrived is lost. It starts as soon as it can: there is no `start=first-use` for it. A document cannot have such apps and an `app` line both, and one cannot be inside another. An app that stops leaves its nodes on the page, where they no longer answer. The apps of a page share the page's limit on nodes and its origin's on requests.
 - A link shows no address when hovered, cannot be opened in a new tab, and has no visited state. Links cannot point within a page (`#part`).
-- Find does not work in web pages yet (Servo 0.9 has no find interface), does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
-- Developer tools cover the tree and the log only. They do not show an app's requests, its origin's store, its output (which is discarded) or its memory and time, and a node's style cannot be edited. The log keeps the last 500 lines and is not saved. For web pages there are no tools: Servo's own remote debugging server is not switched on.
+- Find does not work in web pages yet, does not look inside surfaces or text fields, and matches within one text node only, so a phrase split across nodes is not found. Zoom is not remembered per site or between runs.
+- Developer tools cover the tree and the log only. They do not show an app's requests, its origin's store, its output (which is discarded) or its memory and time, and a node's style cannot be edited. The log keeps the last 500 lines and is not saved. For web pages there are no tools beyond the Network pane's list of requests: Chromium's own developer tools are not switched on.
 - No text selection or copying in apps and documents, no extensions, and no JS polyfill for running apps in other browsers.
 - Requests are whole: no streaming, bodies up to 16 MiB, 30 seconds, at most 32 at once per origin, and methods GET, HEAD, POST, PUT and DELETE. There is no way to ask another origin, with or without that origin's consent, and no permission prompts for anything further yet, because nothing further exists to ask for.
 - An origin's store is written out whole on every change, and there is no interface for the user to see or clear it. Two tabs writing the same key: the last one wins.
@@ -274,4 +276,4 @@ App platform:
 - Styles have no transitions or animations yet.
 - A tab's history covers pages, apps and documents alike, but an app or document is fetched and started again when you go back or forward to it: it does not come back in the state it was left in.
 - Children are matched by position when the Rust SDK compares descriptions; there are no keys, so inserting at the start of a long list re-sends the rest.
-- Looking up a typed address costs one extra `HEAD` request, made by the shell outside Servo's cookies and cache.
+- Looking up a typed address costs one extra `HEAD` request, made by the shell outside Chromium's cookies and cache.

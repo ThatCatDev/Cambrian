@@ -1,35 +1,49 @@
-//! Content process that renders the web with Chromium.
+//! The engine process: shows the web with Chromium.
 //!
-//! The shell starts this program with one end of a Unix socket pair as its
-//! standard input, exactly as it starts the Servo engine. Commands arrive on
-//! it as [`ToEngine`] messages; page state goes back as [`FromEngine`]
-//! messages. Standard output and error stay free for logging.
+//! One of these serves every tab. The shell starts it with a listening Unix
+//! socket as its standard input and `--profile=<directory>`. The first
+//! connection the shell makes is its lifeline: nothing is sent on it, and
+//! when it closes the shell has gone and the engine ends. Each connection
+//! after it is a view (a tab's page): it starts with an [`OpenView`]
+//! message, then commands arrive as [`ToEngine`] messages and page state
+//! goes back as [`FromEngine`] messages. Standard output and error stay free
+//! for logging.
 //!
-//! Chromium paints off screen. Started with `--surface-service=<name>`
-//! (macOS), each frame is copied into a surface shared with the shell;
-//! otherwise its pixels go over the socket.
+//! `--ephemeral` says the profile is only for this run, and is deleted at
+//! the end of it.
+//!
+//! All views share one profile, so a site signed in to in one tab is signed
+//! in to in the next, and stays so between runs. Chromium allows one process
+//! to a profile, which is why there is one engine and not one a tab.
+//!
+//! Chromium paints off screen. A view opened with a surface service (macOS)
+//! has each frame copied into a surface shared with the shell; otherwise its
+//! pixels go over the connection.
 //!
 //! Chromium is itself several processes. This one is its browser process;
 //! the helper program beside it is the rest. On macOS both must sit in an
 //! app bundle (see `bundle.sh`).
 //!
-//! Chromium calls back on its own threads. What belongs to the page (the
-//! browser, its size, the surfaces) lives on the UI thread, in [`STATE`];
-//! commands from the shell are read on a thread of their own and posted to
-//! the UI thread. The socket's writing end can be used from any thread.
+//! Chromium calls back on its own threads. What belongs to a view (its
+//! browser, its size, its surfaces) lives on the UI thread, in [`VIEWS`];
+//! each connection is read on a thread of its own, which posts what it reads
+//! to the UI thread. The writing ends can be used from any thread.
 
 mod input;
 #[cfg(target_os = "macos")]
 mod mac;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::os::fd::FromRawFd;
-use std::os::unix::net::UnixStream;
-use std::sync::{Mutex, OnceLock};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::{LazyLock, Mutex};
 
 use cef::{args::Args, *};
-use engine_ipc::{FromEngine, LoadStatus, Permission, ToEngine, read_message, write_message};
+use engine_ipc::{
+    FromEngine, LoadStatus, OpenView, Permission, ToEngine, read_message, write_message,
+};
 
 /// Media types the app platform shows and this engine cannot.
 const PLATFORM_MEDIA_TYPES: [&str; 3] = [
@@ -38,21 +52,26 @@ const PLATFORM_MEDIA_TYPES: [&str; 3] = [
     "application/vnd.browser.document-stream",
 ];
 
-/// The socket to the shell, for writing.
-static SHELL: OnceLock<Mutex<UnixStream>> = OnceLock::new();
+/// Names a view for as long as the engine runs.
+type ViewId = u64;
 
-/// Sends a message to the shell. A failure means the shell has gone, which
-/// the reading thread notices and ends the process for.
-fn send(message: FromEngine, payload: &[u8]) {
-    if let Some(shell) = SHELL.get()
-        && let Ok(mut shell) = shell.lock()
+/// Each view's connection to the shell, for writing.
+static SHELL: LazyLock<Mutex<HashMap<ViewId, UnixStream>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Sends a message to the shell about a view. A failure means the view's
+/// connection has gone, which the thread reading it notices and closes the
+/// view for.
+fn send(view: ViewId, message: FromEngine, payload: &[u8]) {
+    if let Ok(mut shell) = SHELL.lock()
+        && let Some(connection) = shell.get_mut(&view)
     {
-        let _ = write_message(&mut *shell, &message, payload);
+        let _ = write_message(connection, &message, payload);
     }
 }
 
-/// What the UI thread holds about the page.
-struct State {
+/// What the UI thread holds about a view.
+struct View {
     browser: Option<Browser>,
     /// The page area in device pixels, and device pixels per point.
     width: u32,
@@ -60,8 +79,8 @@ struct State {
     scale: f32,
     /// A page the shell asked for before the browser existed.
     wanted_url: Option<String>,
-    zoom: f32,
-    visible: bool,
+    /// The shell has let go of the view; its browser is on its way out.
+    closing: bool,
     pointer: input::Pointer,
     #[cfg(target_os = "macos")]
     surfaces: Option<mac::Surfaces>,
@@ -79,30 +98,24 @@ enum Asked {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State {
-        browser: None,
-        width: 1024,
-        height: 768,
-        scale: 1.0,
-        wanted_url: None,
-        zoom: 1.0,
-        visible: true,
-        pointer: input::Pointer::default(),
-        #[cfg(target_os = "macos")]
-        surfaces: None,
-        permissions: HashMap::new(),
-        next_permission: 1,
-    });
+    static VIEWS: RefCell<HashMap<ViewId, View>> = RefCell::new(HashMap::new());
+    /// The shell has gone: the engine ends once its views have closed.
+    static ENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The browser, for calling into Chromium. Never call Chromium while
-/// [`STATE`] is borrowed: it may call straight back into a handler here.
-fn browser() -> Option<Browser> {
-    STATE.with_borrow(|state| state.browser.clone())
+/// Looks at or changes a view, if it is still there. Never call Chromium
+/// from inside: it may call straight back into a handler here.
+fn with_view<R>(view: ViewId, look: impl FnOnce(&mut View) -> R) -> Option<R> {
+    VIEWS.with_borrow_mut(|views| views.get_mut(&view).map(look))
 }
 
-fn host() -> Option<BrowserHost> {
-    browser()?.host()
+/// A view's browser, for calling into Chromium.
+fn browser(view: ViewId) -> Option<Browser> {
+    with_view(view, |view| view.browser.clone())?
+}
+
+fn host(view: ViewId) -> Option<BrowserHost> {
+    browser(view)?.host()
 }
 
 fn text(value: Option<&CefString>) -> String {
@@ -132,38 +145,6 @@ wrap_app! {
             // smooth as their hand; easing it again makes it lag.
             command_line.append_switch(Some(&"disable-smooth-scrolling".into()));
         }
-
-        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(EngineBrowserProcess::new(()))
-        }
-    }
-}
-
-wrap_browser_process_handler! {
-    struct EngineBrowserProcess {
-        _nothing: (),
-    }
-
-    impl BrowserProcessHandler {
-        fn on_context_initialized(&self) {
-            let window = WindowInfo {
-                windowless_rendering_enabled: 1,
-                ..Default::default()
-            };
-            let settings = BrowserSettings {
-                windowless_frame_rate: 60,
-                ..Default::default()
-            };
-            let mut client = EngineClient::new(());
-            browser_host_create_browser(
-                Some(&window),
-                Some(&mut client),
-                Some(&"about:blank".into()),
-                Some(&settings),
-                None,
-                None,
-            );
-        }
     }
 }
 
@@ -171,39 +152,39 @@ wrap_browser_process_handler! {
 
 wrap_client! {
     struct EngineClient {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl Client {
         fn render_handler(&self) -> Option<RenderHandler> {
-            Some(Painter::new(()))
+            Some(Painter::new(self.view))
         }
 
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(Display::new(()))
+            Some(Display::new(self.view))
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
-            Some(Loads::new(()))
+            Some(Loads::new(self.view))
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(LifeSpan::new(()))
+            Some(LifeSpan::new(self.view))
         }
 
         fn request_handler(&self) -> Option<RequestHandler> {
-            Some(Requests::new(()))
+            Some(Requests::new(self.view))
         }
 
         fn permission_handler(&self) -> Option<PermissionHandler> {
-            Some(Permissions::new(()))
+            Some(Permissions::new(self.view))
         }
     }
 }
 
 wrap_render_handler! {
     struct Painter {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl RenderHandler {
@@ -213,7 +194,8 @@ wrap_render_handler! {
             };
             // Chromium lays out in points and must never be given no room.
             let (width, height, scale) =
-                STATE.with_borrow(|state| (state.width, state.height, state.scale));
+                with_view(self.view, |view| (view.width, view.height, view.scale))
+                    .unwrap_or((1024, 768, 1.0));
             rect.x = 0;
             rect.y = 0;
             rect.width = ((width as f32 / scale).round() as i32).max(1);
@@ -228,7 +210,8 @@ wrap_render_handler! {
             let Some(screen_info) = screen_info else {
                 return 0;
             };
-            screen_info.device_scale_factor = STATE.with_borrow(|state| state.scale);
+            screen_info.device_scale_factor =
+                with_view(self.view, |view| view.scale).unwrap_or(1.0);
             1
         }
 
@@ -253,17 +236,17 @@ wrap_render_handler! {
 
             #[cfg(target_os = "macos")]
             {
-                let shared = STATE.with_borrow_mut(|state| {
-                    state
-                        .surfaces
+                let shared = with_view(self.view, |view| {
+                    view.surfaces
                         .as_mut()
                         .map(|surfaces| surfaces.show(pixels, width, height))
                 });
-                if shared == Some(true) {
+                if shared == Some(Some(true)) {
                     return;
                 }
             }
             send(
+                self.view,
                 FromEngine::Frame {
                     width: width as u32,
                     height: height as u32,
@@ -276,7 +259,7 @@ wrap_render_handler! {
 
 wrap_display_handler! {
     struct Display {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl DisplayHandler {
@@ -287,16 +270,20 @@ wrap_display_handler! {
             url: Option<&CefString>,
         ) {
             if frame.is_some_and(|frame| frame.is_main() != 0) {
-                send(FromEngine::UrlChanged { url: text(url) }, &[]);
+                send(self.view, FromEngine::UrlChanged { url: text(url) }, &[]);
                 // Until the new page names an icon it has none.
-                send(FromEngine::Favicon { width: 0, height: 0 }, &[]);
-                report_history();
+                let no_icon = FromEngine::Favicon {
+                    width: 0,
+                    height: 0,
+                };
+                send(self.view, no_icon, &[]);
+                report_history(self.view);
             }
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = Some(text(title)).filter(|title| !title.is_empty());
-            send(FromEngine::TitleChanged { title }, &[]);
+            send(self.view, FromEngine::TitleChanged { title }, &[]);
         }
 
         fn on_favicon_urlchange(
@@ -305,8 +292,8 @@ wrap_display_handler! {
             icon_urls: Option<&mut CefStringList>,
         ) {
             let first = icon_urls.and_then(first_of);
-            if let (Some(url), Some(host)) = (first, host()) {
-                let mut arrived = IconArrived::new(());
+            if let (Some(url), Some(host)) = (first, host(self.view)) {
+                let mut arrived = IconArrived::new(self.view);
                 host.download_image(Some(&url.as_str().into()), 1, 64, 0, Some(&mut arrived));
             }
         }
@@ -334,7 +321,7 @@ fn first_of(list: &mut CefStringList) -> Option<String> {
 
 wrap_download_image_callback! {
     struct IconArrived {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl DownloadImageCallback {
@@ -366,19 +353,24 @@ wrap_download_image_callback! {
                 (width > 0 && height > 0 && bytes.len() == (width * height * 4) as usize)
                     .then_some((width as u32, height as u32, bytes))
             });
-            match icon {
-                Some((width, height, pixels)) => {
-                    send(FromEngine::Favicon { width, height }, &pixels);
+            let (message, pixels) = match icon {
+                Some((width, height, pixels)) => (FromEngine::Favicon { width, height }, pixels),
+                None => {
+                    let none = FromEngine::Favicon {
+                        width: 0,
+                        height: 0,
+                    };
+                    (none, Vec::new())
                 }
-                None => send(FromEngine::Favicon { width: 0, height: 0 }, &[]),
-            }
+            };
+            send(self.view, message, &pixels);
         }
     }
 }
 
 wrap_load_handler! {
     struct Loads {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl LoadHandler {
@@ -394,15 +386,15 @@ wrap_load_handler! {
             } else {
                 LoadStatus::Complete
             };
-            send(FromEngine::LoadStatus { status }, &[]);
-            report_history();
+            send(self.view, FromEngine::LoadStatus { status }, &[]);
+            report_history(self.view);
         }
     }
 }
 
 wrap_life_span_handler! {
     struct LifeSpan {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl LifeSpanHandler {
@@ -410,18 +402,25 @@ wrap_life_span_handler! {
             let Some(browser) = browser.cloned() else {
                 return;
             };
-            let wanted = STATE.with_borrow_mut(|state| {
-                state.browser = Some(browser.clone());
-                state.wanted_url.take()
+            let kept = with_view(self.view, |view| {
+                view.browser = Some(browser.clone());
+                (!view.closing).then(|| view.wanted_url.take())
             });
-            if let Some(host) = browser.host() {
-                host.set_focus(1);
-                host.was_resized();
+            let Some(host) = browser.host() else {
+                return;
+            };
+            match kept {
+                Some(Some(wanted)) => {
+                    host.set_focus(1);
+                    host.was_resized();
+                    if let (Some(url), Some(frame)) = (wanted, browser.main_frame()) {
+                        frame.load_url(Some(&url.as_str().into()));
+                    }
+                    send(self.view, FromEngine::Ready, &[]);
+                }
+                // The shell let go of the view while its browser was being made.
+                _ => host.close_browser(1),
             }
-            if let (Some(url), Some(frame)) = (wanted, browser.main_frame()) {
-                frame.load_url(Some(&url.as_str().into()));
-            }
-            send(FromEngine::Ready, &[]);
         }
 
         fn on_before_popup(
@@ -443,21 +442,20 @@ wrap_life_span_handler! {
             // The shell opens it as a tab of its own; nothing opens here.
             let url = text(target_url);
             if !url.is_empty() && url != "about:blank" {
-                send(FromEngine::OpenTab { url }, &[]);
+                send(self.view, FromEngine::OpenTab { url }, &[]);
             }
             1
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            STATE.with_borrow_mut(|state| state.browser = None);
-            quit_message_loop();
+            forget(self.view);
         }
     }
 }
 
 wrap_request_handler! {
     struct Requests {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl RequestHandler {
@@ -471,7 +469,7 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
-            Some(Resources::new(()))
+            Some(Resources::new(self.view))
         }
 
         fn on_render_process_terminated(
@@ -485,7 +483,7 @@ wrap_request_handler! {
                 reason if reason.is_empty() => format!("the page's process ended ({error_code})"),
                 reason => reason,
             };
-            send(FromEngine::Crashed { reason }, &[]);
+            send(self.view, FromEngine::Crashed { reason }, &[]);
         }
     }
 }
@@ -512,7 +510,7 @@ fn purpose(kind: ResourceType) -> &'static str {
 // Runs on Chromium's network thread: only the socket is touched.
 wrap_resource_request_handler! {
     struct Resources {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl ResourceRequestHandler {
@@ -528,6 +526,7 @@ wrap_resource_request_handler! {
                 request.header_map(Some(&mut headers));
                 let purpose = purpose(request.resource_type());
                 send(
+                    self.view,
                     FromEngine::Request {
                         method: CefString::from(&request.method()).to_string(),
                         url: CefString::from(&request.url()).to_string(),
@@ -563,7 +562,7 @@ wrap_resource_request_handler! {
                     .any(|known| media_type.eq_ignore_ascii_case(known))
                 {
                     let url = CefString::from(&request.url()).to_string();
-                    send(FromEngine::AppDocument { url }, &[]);
+                    send(self.view, FromEngine::AppDocument { url }, &[]);
                 }
             }
             0
@@ -573,7 +572,7 @@ wrap_resource_request_handler! {
 
 wrap_permission_handler! {
     struct Permissions {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl PermissionHandler {
@@ -594,7 +593,7 @@ wrap_permission_handler! {
             } else {
                 Permission::Microphone
             };
-            ask(feature, Asked::Media(callback, requested_permissions));
+            ask(self.view, feature, Asked::Media(callback, requested_permissions));
             1
         }
 
@@ -616,28 +615,30 @@ wrap_permission_handler! {
                 asked if asked & NOTIFICATIONS != 0 => Permission::Notifications,
                 _ => Permission::Other,
             };
-            ask(feature, Asked::Prompt(callback));
+            ask(self.view, feature, Asked::Prompt(callback));
             1
         }
     }
 }
 
 /// Passes a permission request on to the shell and keeps it until answered.
-fn ask(feature: Permission, asked: Asked) {
-    let id = STATE.with_borrow_mut(|state| {
-        let id = state.next_permission;
-        state.next_permission += 1;
-        state.permissions.insert(id, asked);
+fn ask(view: ViewId, feature: Permission, asked: Asked) {
+    let id = with_view(view, |view| {
+        let id = view.next_permission;
+        view.next_permission += 1;
+        view.permissions.insert(id, asked);
         id
     });
-    send(FromEngine::PermissionRequest { id, feature }, &[]);
+    if let Some(id) = id {
+        send(view, FromEngine::PermissionRequest { id, feature }, &[]);
+    }
 }
 
 // ------------------------------------------------------------ history
 
 wrap_navigation_entry_visitor! {
     struct History {
-        _nothing: (),
+        view: ViewId,
     }
 
     impl NavigationEntryVisitor {
@@ -654,6 +655,7 @@ wrap_navigation_entry_visitor! {
             }
             if let Some(entry) = entry {
                 send(
+                    self.view,
                     FromEngine::HistoryChanged {
                         position: index.max(0) as u32,
                         length: total.max(0) as u32,
@@ -668,10 +670,128 @@ wrap_navigation_entry_visitor! {
 }
 
 /// Tells the shell where the view is in its own history.
-fn report_history() {
-    if let Some(host) = host() {
-        let mut visitor = History::new(());
+fn report_history(view: ViewId) {
+    if let Some(host) = host(view) {
+        let mut visitor = History::new(view);
         host.navigation_entries(Some(&mut visitor), 0);
+    }
+}
+
+// -------------------------------------------------------------- views
+
+wrap_task! {
+    struct Open {
+        view: ViewId,
+        surface_service: Option<String>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            #[cfg(target_os = "macos")]
+            let surfaces = self.surface_service.as_deref().and_then(|service| {
+                mac::Surfaces::connect(service)
+                    .inspect_err(|error| {
+                        eprintln!("browser-chromium: no surface sharing, sending pixels: {error}");
+                    })
+                    .ok()
+            });
+            VIEWS.with_borrow_mut(|views| {
+                views.insert(
+                    self.view,
+                    View {
+                        browser: None,
+                        width: 1024,
+                        height: 768,
+                        scale: 1.0,
+                        wanted_url: None,
+                        closing: false,
+                        pointer: input::Pointer::default(),
+                        #[cfg(target_os = "macos")]
+                        surfaces,
+                        permissions: HashMap::new(),
+                        next_permission: 1,
+                    },
+                );
+            });
+            let window = WindowInfo {
+                windowless_rendering_enabled: 1,
+                ..Default::default()
+            };
+            let settings = BrowserSettings {
+                windowless_frame_rate: 60,
+                ..Default::default()
+            };
+            let mut client = EngineClient::new(self.view);
+            // Its handlers hear of the browser once it exists. It is given
+            // nowhere to go: the shell has nothing to hear about until it
+            // sends the view somewhere.
+            browser_host_create_browser(
+                Some(&window),
+                Some(&mut client),
+                None,
+                Some(&settings),
+                None,
+                None,
+            );
+        }
+    }
+}
+
+/// The shell has let go of a view: closes its browser, after which the view
+/// is forgotten.
+fn close(view: ViewId) {
+    let browser = with_view(view, |view| {
+        view.closing = true;
+        view.browser.clone()
+    });
+    // With no browser yet, the view closes as soon as it has one.
+    if let Some(host) = browser.flatten().and_then(|browser| browser.host()) {
+        host.close_browser(1);
+    }
+}
+
+/// A view's browser has gone.
+fn forget(view: ViewId) {
+    let none_left = VIEWS.with_borrow_mut(|views| {
+        views.remove(&view);
+        views.is_empty()
+    });
+    if let Ok(mut shell) = SHELL.lock() {
+        shell.remove(&view);
+    }
+    if none_left && ENDING.get() {
+        quit_message_loop();
+    }
+}
+
+wrap_task! {
+    struct Close {
+        view: ViewId,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            close(self.view);
+        }
+    }
+}
+
+wrap_task! {
+    struct End {
+        _nothing: (),
+    }
+
+    impl Task {
+        fn execute(&self) {
+            ENDING.set(true);
+            let views: Vec<ViewId> = VIEWS.with_borrow(|views| views.keys().copied().collect());
+            if views.is_empty() {
+                quit_message_loop();
+            }
+            for view in views {
+                close(view);
+            }
+        }
     }
 }
 
@@ -679,56 +799,62 @@ fn report_history() {
 
 wrap_task! {
     struct Command {
+        view: ViewId,
         command: ToEngine,
     }
 
     impl Task {
         fn execute(&self) {
-            obey(self.command.clone());
+            obey(self.view, self.command.clone());
         }
     }
 }
 
-/// Carries out a command from the shell, on the UI thread.
-fn obey(command: ToEngine) {
+/// Carries out a command from the shell for a view, on the UI thread.
+fn obey(view: ViewId, command: ToEngine) {
     match command {
-        ToEngine::Navigate { url } => match browser().and_then(|browser| browser.main_frame()) {
-            Some(frame) => frame.load_url(Some(&url.as_str().into())),
-            None => STATE.with_borrow_mut(|state| state.wanted_url = Some(url)),
-        },
+        ToEngine::Navigate { url } => {
+            match browser(view).and_then(|browser| browser.main_frame()) {
+                Some(frame) => frame.load_url(Some(&url.as_str().into())),
+                None => {
+                    with_view(view, |view| view.wanted_url = Some(url));
+                }
+            }
+        }
         ToEngine::Resize {
             width,
             height,
             scale,
         } => {
-            let scale_changed = STATE.with_borrow_mut(|state| {
-                let changed = (state.scale - scale).abs() > f32::EPSILON;
-                (state.width, state.height, state.scale) = (width.max(1), height.max(1), scale);
+            let scale_changed = with_view(view, |view| {
+                let changed = (view.scale - scale).abs() > f32::EPSILON;
+                (view.width, view.height, view.scale) = (width.max(1), height.max(1), scale);
                 changed
             });
-            if let Some(host) = host() {
-                if scale_changed {
+            if let Some(host) = host(view) {
+                if scale_changed == Some(true) {
                     host.notify_screen_info_changed();
                 }
                 host.was_resized();
             }
         }
         ToEngine::MouseMove { x, y } => {
-            let event = STATE.with_borrow_mut(|state| state.pointer.moved(x, y, state.scale));
-            if let Some(host) = host() {
+            let event = with_view(view, |view| view.pointer.moved(x, y, view.scale));
+            if let (Some(event), Some(host)) = (event, host(view)) {
                 host.send_mouse_move_event(Some(&event), 0);
             }
         }
         ToEngine::MouseLeft => {
-            let event = STATE.with_borrow(|state| state.pointer.event());
-            if let Some(host) = host() {
+            let event = with_view(view, |view| view.pointer.event());
+            if let (Some(event), Some(host)) = (event, host(view)) {
                 host.send_mouse_move_event(Some(&event), 1);
             }
         }
         ToEngine::MouseButton { x, y, button, down } => {
-            let pressed = STATE
-                .with_borrow_mut(|state| state.pointer.pressed(x, y, state.scale, button, down));
-            let Some(host) = host() else {
+            let pressed = with_view(view, |view| {
+                view.pointer.pressed(x, y, view.scale, button, down)
+            });
+            let (Some(pressed), Some(host)) = (pressed, host(view)) else {
                 return;
             };
             match pressed {
@@ -741,19 +867,16 @@ fn obey(command: ToEngine) {
                 // The mouse's own back and forward buttons.
                 input::Pressed::Travel(delta) => {
                     if !down {
-                        obey(ToEngine::Traverse { delta });
+                        obey(view, ToEngine::Traverse { delta });
                     }
                 }
             }
         }
         ToEngine::Wheel { x, y, dx, dy } => {
-            let (event, scale) = STATE.with_borrow_mut(|state| {
-                (
-                    state.pointer.moved(x, y, state.scale),
-                    f64::from(state.scale),
-                )
+            let moved = with_view(view, |view| {
+                (view.pointer.moved(x, y, view.scale), f64::from(view.scale))
             });
-            if let Some(host) = host() {
+            if let (Some((event, scale)), Some(host)) = (moved, host(view)) {
                 host.send_mouse_wheel_event(
                     Some(&event),
                     (dx / scale).round() as i32,
@@ -766,7 +889,7 @@ fn obey(command: ToEngine) {
             down,
             modifiers,
         } => {
-            let Some(browser) = browser() else {
+            let Some(browser) = browser(view) else {
                 return;
             };
             // Cut, copy, paste and the like are commands on a Mac, not keys.
@@ -790,7 +913,7 @@ fn obey(command: ToEngine) {
             }
         }
         ToEngine::Traverse { delta } => {
-            let Some(browser) = browser() else {
+            let Some(browser) = browser(view) else {
                 return;
             };
             for _ in 0..delta.unsigned_abs() {
@@ -802,21 +925,19 @@ fn obey(command: ToEngine) {
             }
         }
         ToEngine::Reload => {
-            if let Some(browser) = browser() {
+            if let Some(browser) = browser(view) {
                 browser.reload();
             }
         }
         ToEngine::SetZoom { factor } => {
-            STATE.with_borrow_mut(|state| state.zoom = factor);
-            if let Some(host) = host() {
+            if let Some(host) = host(view) {
                 // Chromium counts zoom in steps of a fifth: level n shows
                 // the page 1.2ⁿ times its usual size.
                 host.set_zoom_level(f64::from(factor.max(0.1)).ln() / 1.2_f64.ln());
             }
         }
         ToEngine::SetVisible { visible } => {
-            STATE.with_borrow_mut(|state| state.visible = visible);
-            if let Some(host) = host() {
+            if let Some(host) = host(view) {
                 host.was_hidden((!visible).into());
                 if visible {
                     host.invalidate(PaintElementType::VIEW);
@@ -824,7 +945,7 @@ fn obey(command: ToEngine) {
             }
         }
         ToEngine::PermissionResponse { id, allow } => {
-            let asked = STATE.with_borrow_mut(|state| state.permissions.remove(&id));
+            let asked = with_view(view, |view| view.permissions.remove(&id)).flatten();
             match asked {
                 Some(Asked::Prompt(callback)) => callback.cont(if allow {
                     PermissionRequestResult::ACCEPT
@@ -836,28 +957,42 @@ fn obey(command: ToEngine) {
                 None => {}
             }
         }
-        ToEngine::Shutdown => shut_down(),
+        ToEngine::Shutdown => close(view),
     }
 }
 
-/// Closes the page, which ends the message loop once it has gone.
-fn shut_down() {
-    match host() {
-        Some(host) => host.close_browser(1),
-        None => quit_message_loop(),
+/// Serves one connection from the shell: a view, from its opening message
+/// until the shell lets go of it.
+fn serve(mut connection: UnixStream, view: ViewId) {
+    let Ok((OpenView { surface_service }, _)) = read_message::<OpenView>(&mut connection) else {
+        return;
+    };
+    let Ok(writer) = connection.try_clone() else {
+        return;
+    };
+    if let Ok(mut shell) = SHELL.lock() {
+        shell.insert(view, writer);
     }
+    let mut open = Open::new(view, surface_service);
+    post_task(ThreadId::UI, Some(&mut open));
+    while let Ok((command, _)) = read_message::<ToEngine>(&mut connection) {
+        let mut task = Command::new(view, command);
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+    // The shell closed the connection.
+    let mut close = Close::new(view);
+    post_task(ThreadId::UI, Some(&mut close));
 }
 
-wrap_task! {
-    struct ShellGone {
-        _nothing: (),
-    }
+/// The value of `--<name>=<value>` on the command line.
+fn argument(name: &str) -> Option<String> {
+    let prefix = format!("--{name}=");
+    std::env::args().find_map(|argument| argument.strip_prefix(&prefix).map(str::to_owned))
+}
 
-    impl Task {
-        fn execute(&self) {
-            shut_down();
-        }
-    }
+fn fail(why: &str) -> std::process::ExitCode {
+    eprintln!("browser-chromium: {why}");
+    std::process::ExitCode::FAILURE
 }
 
 fn main() -> std::process::ExitCode {
@@ -866,12 +1001,11 @@ fn main() -> std::process::ExitCode {
     #[cfg(target_os = "macos")]
     let _loader = {
         let Ok(program) = std::env::current_exe() else {
-            return std::process::ExitCode::FAILURE;
+            return fail("cannot tell where this program is");
         };
         let loader = library_loader::LibraryLoader::new(&program, false);
         if !loader.load() {
-            eprintln!("browser-chromium: could not load Chromium");
-            return std::process::ExitCode::FAILURE;
+            return fail("could not load Chromium");
         }
         loader
     };
@@ -893,38 +1027,19 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
-    // SAFETY: The shell passes the socket as file descriptor 0 and nothing
-    // else in this process uses standard input.
-    let socket = unsafe { UnixStream::from_raw_fd(0) };
-    let Ok(mut reader) = socket.try_clone() else {
-        eprintln!("browser-chromium: standard input is not the shell's socket");
-        return std::process::ExitCode::FAILURE;
+    let Some(profile) = argument("profile") else {
+        return fail("started without --profile=<directory>");
     };
-    let _ = SHELL.set(Mutex::new(socket));
-
-    #[cfg(target_os = "macos")]
-    {
-        let service = std::env::args().find_map(|argument| {
-            argument
-                .strip_prefix("--surface-service=")
-                .map(str::to_owned)
-        });
-        if let Some(service) = service {
-            match mac::Surfaces::connect(&service) {
-                Ok(surfaces) => STATE.with_borrow_mut(|state| state.surfaces = Some(surfaces)),
-                Err(error) => {
-                    eprintln!("browser-chromium: no surface sharing, sending pixels: {error}");
-                }
-            }
-        }
+    // SAFETY: The shell passes its listening socket as file descriptor 0 and
+    // nothing else in this process uses standard input.
+    let listener = unsafe { UnixListener::from_raw_fd(0) };
+    if listener.local_addr().is_err() {
+        return fail("standard input is not the shell's listening socket");
     }
 
-    // Each engine process keeps what it stores apart from every other, and
-    // only for as long as it runs: Chromium allows one process to a profile.
-    let profile = std::env::temp_dir().join(format!("browser-chromium-{}", std::process::id()));
     let settings = Settings {
         windowless_rendering_enabled: 1,
-        root_cache_path: profile.to_string_lossy().as_ref().into(),
+        root_cache_path: profile.as_str().into(),
         ..Default::default()
     };
     if initialize(
@@ -934,29 +1049,52 @@ fn main() -> std::process::ExitCode {
         std::ptr::null_mut(),
     ) != 1
     {
-        eprintln!("browser-chromium: Chromium would not start");
-        return std::process::ExitCode::FAILURE;
+        return fail("Chromium would not start; is another browser using this profile?");
     }
 
-    let spawned = std::thread::Builder::new()
-        .name("shell-reader".into())
+    let listening = std::thread::Builder::new()
+        .name("shell-listener".into())
         .spawn(move || {
-            while let Ok((command, _)) = read_message::<ToEngine>(&mut reader) {
-                let mut task = Command::new(command);
-                post_task(ThreadId::UI, Some(&mut task));
+            let mut connections = listener.incoming().flatten();
+            if let Some(lifeline) = connections.next() {
+                let _ = std::thread::Builder::new()
+                    .name("shell-lifeline".into())
+                    .spawn(move || outlive(lifeline));
             }
-            // The shell closed the connection.
-            let mut task = ShellGone::new(());
-            post_task(ThreadId::UI, Some(&mut task));
+            for (view, connection) in (1..).zip(connections) {
+                let _ = std::thread::Builder::new()
+                    .name(format!("view-{view}"))
+                    .spawn(move || serve(connection, view));
+            }
         });
-    if spawned.is_err() {
-        eprintln!("browser-chromium: could not start the thread that reads the shell");
+    if listening.is_err() {
         shutdown();
-        return std::process::ExitCode::FAILURE;
+        return fail("could not start the thread that listens to the shell");
     }
 
     run_message_loop();
     shutdown();
-    let _ = std::fs::remove_dir_all(profile);
+    clear_up();
     std::process::ExitCode::SUCCESS
+}
+
+/// Waits for the shell to go, then ends the engine.
+fn outlive(mut lifeline: UnixStream) {
+    let mut waiting = [0; 64];
+    while matches!(lifeline.read(&mut waiting), Ok(read) if read > 0) {}
+    let mut end = End::new(());
+    post_task(ThreadId::UI, Some(&mut end));
+    // A page that will not close must not keep the engine.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    clear_up();
+    std::process::exit(0);
+}
+
+/// Deletes a profile that was only for this run.
+fn clear_up() {
+    if std::env::args().any(|argument| argument == "--ephemeral")
+        && let Some(profile) = argument("profile")
+    {
+        let _ = std::fs::remove_dir_all(profile);
+    }
 }

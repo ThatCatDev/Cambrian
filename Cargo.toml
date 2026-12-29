@@ -9,11 +9,10 @@ members = [
     "crates/platform-render",
     "crates/sandbox",
 ]
-# Servo lives in its own workspace (engines/servo) and runs as a separate
-# process: its pinned dependencies (ICU, freetype, unicode-properties) cannot
-# share a dependency graph with GPUI.
+# The web engine lives in its own workspace (engines/chromium) and runs as a
+# separate process: it builds against Chromium, which the rest need not.
 # Example apps are built for WebAssembly, each on its own.
-exclude = ["engines/servo", "examples"]
+exclude = ["engines/chromium", "examples"]
 
 [workspace.package]
 edition = "2024"

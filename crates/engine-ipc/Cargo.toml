@@ -7,7 +7,7 @@ license = "Apache-2.0"
 publish = false
 
 # Deliberately tiny: this crate is compiled into two separate workspaces (the
-# GPUI shell and the Servo engine) whose dependency graphs must not constrain
+# GPUI shell and the web engine) whose dependency graphs must not constrain
 # each other.
 [dependencies]
 serde = { version = "1", features = ["derive"] }

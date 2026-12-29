@@ -1,12 +1,15 @@
-//! A content-engine child process and the socket the shell talks to it over.
+//! The engine process, which shows the web, and the connections the shell
+//! talks to it over: one for each tab's view.
 
+use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 
-use engine_ipc::{FromEngine, ToEngine, read_message, write_message};
+use engine_ipc::{FromEngine, OpenView, ToEngine, read_message, write_message};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
 /// Something an engine process sent to the shell.
@@ -18,52 +21,135 @@ pub enum EngineEvent {
     Surface(surface_share::SharedSurface),
 }
 
-/// Handle to a running engine process. Dropping it shuts the process down.
+/// Handle to a view (a tab's web page) in the engine process. Dropping it
+/// closes the view.
 pub struct Engine {
     link: Link,
 }
 
 enum Link {
-    Process {
-        child: Child,
-        socket: UnixStream,
-    },
+    /// The view's connection to the engine process.
+    Connection(UnixStream),
     /// Records commands instead of running an engine.
     #[cfg(test)]
     Fake(std::sync::mpsc::Sender<ToEngine>),
 }
 
-impl Engine {
-    /// Starts the engine process, which shows the web with Chromium, and
-    /// returns it with the stream of events it sends back.
-    pub fn spawn() -> io::Result<(Self, UnboundedReceiver<EngineEvent>)> {
-        let (ours, theirs) = UnixStream::pair()?;
-        let (sender, receiver) = unbounded();
+/// The engine process, which every tab's view lives in: Chromium keeps one
+/// profile (cookies, cache, what sites have stored) for all of them, and
+/// allows one process to a profile.
+struct Process {
+    child: Child,
+    /// Where views connect.
+    socket: PathBuf,
+    /// The engine ends when this closes, which it does when the shell ends
+    /// in any way at all.
+    _lifeline: UnixStream,
+    /// Held for as long as this shell uses the profile.
+    _profile: Option<File>,
+}
+
+static PROCESS: Mutex<Option<Process>> = Mutex::new(None);
+
+impl Process {
+    fn start() -> io::Result<Self> {
+        let socket =
+            std::env::temp_dir().join(format!("browser-engine-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket)?;
         let mut command = Command::new(engine_binary());
-        // The engine receives its end of the socket as standard input, which
-        // keeps its stdout and stderr free for logs and needs no socket file.
-        command.stdin(Stdio::from(OwnedFd::from(theirs)));
+        // The engine receives the listening socket as standard input, which
+        // keeps its stdout and stderr free for logs. Connections made before
+        // it is ready wait in the socket's queue.
+        command.stdin(Stdio::from(OwnedFd::from(listener)));
+
+        let (directory, lock) = profile();
+        command.arg(format!("--profile={}", directory.display()));
+        if lock.is_none() {
+            command.arg("--ephemeral");
+        }
+        let child = command.spawn()?;
+        let lifeline = UnixStream::connect(&socket)?;
+        Ok(Self {
+            child,
+            socket,
+            _lifeline: lifeline,
+            _profile: lock,
+        })
+    }
+
+    /// Opens a connection for a new view, starting the engine process if it
+    /// is not running. Returns the connection and the process's id.
+    fn connect() -> io::Result<(UnixStream, u32)> {
+        let mut process = PROCESS.lock().map_err(|_| io::Error::other("poisoned"))?;
+        // An engine that has ended (it crashed, or was killed) is replaced.
+        if let Some(running) = process.as_mut()
+            && !matches!(running.child.try_wait(), Ok(None))
+        {
+            *process = None;
+        }
+        let running = match process.as_mut() {
+            Some(running) => running,
+            None => process.insert(Self::start()?),
+        };
+        Ok((UnixStream::connect(&running.socket)?, running.child.id()))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Where Chromium keeps its profile, and the lock that says this shell is
+/// the one using it. A second browser running at the same time cannot share
+/// it, so it gets a profile of its own that lasts only as long as it runs.
+fn profile() -> (PathBuf, Option<File>) {
+    let kept = std::env::var_os("BROWSER_PROFILE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(crate::broker::default_storage_directory()?.with_file_name("chromium")));
+    if let Some(directory) = kept
+        && std::fs::create_dir_all(&directory).is_ok()
+        && let Ok(lock) = File::create(directory.join("in-use"))
+        && lock.try_lock().is_ok()
+    {
+        return (directory, Some(lock));
+    }
+    let own = std::env::temp_dir().join(format!("browser-chromium-{}", std::process::id()));
+    (own, None)
+}
+
+impl Engine {
+    /// Opens a view in the engine process, which shows the web with
+    /// Chromium, and returns it with the stream of events it sends back.
+    pub fn spawn() -> io::Result<(Self, UnboundedReceiver<EngineEvent>)> {
+        let (mut connection, process) = Process::connect()?;
+        let (sender, receiver) = unbounded();
 
         // Offer the engine a way to share GPU surfaces. Without one it falls
-        // back to sending pixels over the socket.
+        // back to sending pixels over the connection.
         #[cfg(target_os = "macos")]
-        let surfaces = match surface_share::SurfaceReceiver::new() {
-            Ok((surfaces, service)) => {
-                command.arg(format!("--surface-service={service}"));
-                Some(surfaces)
+        let (surfaces, surface_service) = match surface_share::SurfaceReceiver::new() {
+            Ok((mut surfaces, service)) => {
+                // Only the engine process may put surfaces on screen.
+                surfaces.accept_only(process);
+                (Some(surfaces), Some(service))
             }
             Err(error) => {
                 eprintln!("GPU surface sharing is unavailable, using pixel frames: {error}");
-                None
+                (None, None)
             }
         };
+        #[cfg(not(target_os = "macos"))]
+        let (surface_service, _) = (None, process);
 
-        let child = command.spawn()?;
+        write_message(&mut connection, &OpenView { surface_service }, &[])?;
 
         #[cfg(target_os = "macos")]
         if let Some(mut surfaces) = surfaces {
-            // Only the process just started may put surfaces on screen.
-            surfaces.accept_only(child.id());
             let sender = sender.clone();
             std::thread::Builder::new()
                 .name("engine-surfaces".into())
@@ -87,7 +173,7 @@ impl Engine {
                 })?;
         }
 
-        let mut reader = ours.try_clone()?;
+        let mut reader = connection.try_clone()?;
         std::thread::Builder::new()
             .name("engine-reader".into())
             .spawn(move || {
@@ -104,10 +190,7 @@ impl Engine {
 
         Ok((
             Self {
-                link: Link::Process {
-                    child,
-                    socket: ours,
-                },
+                link: Link::Connection(connection),
             },
             receiver,
         ))
@@ -117,8 +200,8 @@ impl Engine {
     /// shell learns from its message stream ending, so it is not reported here.
     pub fn send(&mut self, command: ToEngine) {
         match &mut self.link {
-            Link::Process { socket, .. } => {
-                let _ = write_message(socket, &command, &[]);
+            Link::Connection(connection) => {
+                let _ = write_message(connection, &command, &[]);
             }
             #[cfg(test)]
             Link::Fake(commands) => {
@@ -142,12 +225,12 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // The engine closes the view when its connection closes; the
+        // reading thread holds another end of it, so that is said outright.
         self.send(ToEngine::Shutdown);
-        match &mut self.link {
-            Link::Process { child, .. } => {
-                // The engine also exits when the socket closes; kill covers a hung engine.
-                let _ = child.kill();
-                let _ = child.wait();
+        match &self.link {
+            Link::Connection(connection) => {
+                let _ = connection.shutdown(std::net::Shutdown::Both);
             }
             #[cfg(test)]
             Link::Fake(_) => {}

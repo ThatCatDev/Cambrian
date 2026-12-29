@@ -20,6 +20,16 @@ const MAX_HEADER_LEN: u32 = 1 << 20;
 /// Upper bound on a payload: an 8K frame of 4-byte pixels, with headroom.
 const MAX_PAYLOAD_LEN: u32 = 256 << 20;
 
+/// The first message on each connection to the engine: the shell opens one
+/// connection for every view (a tab's page) it wants, and the rest of the
+/// connection is that view's [`ToEngine`] and [`FromEngine`] messages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenView {
+    /// Where the engine can send this view's frames as shared GPU surfaces,
+    /// if the shell can take them. Without it, frames come as pixels.
+    pub surface_service: Option<String>,
+}
+
 /// Messages the shell sends to an engine process.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToEngine {

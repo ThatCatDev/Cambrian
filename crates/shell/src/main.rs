@@ -31,7 +31,7 @@ use platform_host::ipc::Program;
 use platform_render::network::NetworkLog;
 use platform_render::{AppView, DevTools, FindStatus, LinkFollowed, PageColourChanged};
 
-const HOME_URL: &str = "https://servo.org/";
+const HOME_URL: &str = "https://www.wikipedia.org/";
 const NEW_TAB_URL: &str = "about:blank";
 /// A page can ask for new tabs; this bounds how many it can pile up.
 const MAX_TABS: usize = 100;
@@ -2045,7 +2045,7 @@ mod tests {
 
     #[test]
     fn address_gets_a_scheme_when_it_has_none() {
-        assert_eq!(normalize_address(" servo.org "), "https://servo.org");
+        assert_eq!(normalize_address(" example.org "), "https://example.org");
         assert_eq!(
             normalize_address("localhost:8000/x"),
             "http://localhost:8000/x"
@@ -2432,7 +2432,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_url_that_serves_an_app_opens_in_the_app_platform_not_servo(cx: &mut TestAppContext) {
+    fn a_url_that_serves_an_app_opens_in_the_app_platform_not_the_web_engine(
+        cx: &mut TestAppContext,
+    ) {
         let mut harness = Harness::new(cx);
         harness.sent(0);
         let app_url = "https://apps.example/counter.wasm";
@@ -2445,7 +2447,7 @@ mod tests {
         harness.cx.simulate_keystrokes("cmd-l");
         harness.cx.simulate_input("apps.example/counter.wasm");
         harness.cx.simulate_keystrokes("enter");
-        // Servo is not asked to load it, and its page is taken off screen.
+        // The web engine is not asked to load it, and its page is taken off screen.
         let sent = harness.sent(0);
         assert!(
             sent.contains(&ToEngine::SetVisible { visible: false }),
@@ -2475,7 +2477,7 @@ mod tests {
         assert_eq!(harness.sent(0), [ToEngine::SetVisible { visible: true }]);
         assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
 
-        // And from a page, a page URL goes to Servo as before.
+        // And from a page, a page URL goes to the web engine as before.
         harness.cx.simulate_keystrokes("cmd-l");
         harness.cx.simulate_input("example.org");
         harness.cx.simulate_keystrokes("enter");
@@ -2725,12 +2727,21 @@ mod tests {
 
         // The page the browser sent the engine to, and what is in it.
         harness.engine_says(0, request(HOME_URL, "document", true));
-        harness.engine_says(0, request("https://servo.org/logo.png", "image", false));
-        assert_eq!(logged(&mut harness), ["servo.org/", "logo.png"]);
+        harness.engine_says(
+            0,
+            request("https://www.wikipedia.org/logo.png", "image", false),
+        );
+        assert_eq!(logged(&mut harness), ["www.wikipedia.org/", "logo.png"]);
 
         // The page goes somewhere by itself: a new page, a new log.
-        harness.engine_says(0, request("https://servo.org/blog/", "document", true));
-        harness.engine_says(0, request("https://servo.org/blog.css", "style", false));
+        harness.engine_says(
+            0,
+            request("https://www.wikipedia.org/blog/", "document", true),
+        );
+        harness.engine_says(
+            0,
+            request("https://www.wikipedia.org/blog.css", "style", false),
+        );
         assert_eq!(logged(&mut harness), ["blog/", "blog.css"]);
 
         // So does going somewhere from the address bar, unless the log is
