@@ -8,7 +8,9 @@ mod history;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod page_ui;
+mod prefs;
 mod session;
+mod sheet;
 mod tab;
 mod visited;
 
@@ -62,6 +64,10 @@ actions!(
         StopLoading,
         ReopenTab,
         NewWindow,
+        ShowHistory,
+        ShowBookmarks,
+        ShowSettings,
+        ToggleBookmark,
         SelectTab1,
         SelectTab2,
         SelectTab3,
@@ -204,6 +210,14 @@ struct Browser {
     /// lists them is showing.
     downloads: Vec<tab::Download>,
     downloads_shown: bool,
+    /// What the user has chosen and kept. The browser's windows share it.
+    prefs: Rc<RefCell<prefs::Prefs>>,
+    /// The history, the bookmarks or the settings, while one is showing
+    /// in place of the page, with the field at its top.
+    sheet: Option<sheet::Sheet>,
+    sheet_edit: TextEdit,
+    sheet_drawn: text_edit::Drawn,
+    sheet_focus: FocusHandle,
     /// Where the tabs closed lately were, the latest last.
     closed_tabs: Vec<String>,
     /// Where the open tabs are written down, to be opened again next time,
@@ -243,6 +257,11 @@ impl Browser {
             page_menu: None,
             downloads: Vec::new(),
             downloads_shown: false,
+            prefs: Rc::default(),
+            sheet: None,
+            sheet_edit: TextEdit::new(""),
+            sheet_drawn: text_edit::Drawn::default(),
+            sheet_focus: cx.focus_handle(),
             closed_tabs: Vec::new(),
             session_file: None,
             session_saved: String::new(),
@@ -329,6 +348,9 @@ impl Browser {
         if let Some(app) = tab.app().cloned() {
             app.update(cx, |app, cx| app.set_zoom(zoom, cx));
         }
+        // The site is shown at this size from now on, in any tab.
+        let site = site_of(self.active_tab().display_url()).to_owned();
+        self.prefs.borrow_mut().set_zoom(&site, zoom);
         cx.notify();
     }
 
@@ -689,6 +711,8 @@ impl Browser {
     ) {
         if index == self.active {
             self.end_find(cx);
+            // Going somewhere puts the page back in the page's place.
+            self.sheet = None;
         }
         let tab = &mut self.tabs[index];
         let (id, navigation) = (tab.id, tab.begin_navigation(url.clone()));
@@ -736,7 +760,7 @@ impl Browser {
                     if this.tabs[index].is_holding() {
                         this.hold_until_drawn(this.tabs[index].id, view, cx);
                     }
-                    this.note_visit(index);
+                    this.note_visit(index, cx);
                 }
                 window.set_window_title(this.active_tab().label());
                 cx.notify();
@@ -779,6 +803,7 @@ impl Browser {
         self.end_find(cx);
         self.active = index;
         self.address_draft = None;
+        self.sheet = None;
         let (bounds, scale) = (self.page_bounds, window.scale_factor());
         for (position, tab) in self.tabs.iter_mut().enumerate() {
             tab.set_visible(position == index);
@@ -825,7 +850,7 @@ impl Browser {
 
     /// Writes down where a tab has got to, once for each place, and what
     /// the page there is called.
-    fn note_visit(&mut self, index: usize) {
+    fn note_visit(&mut self, index: usize, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[index];
         if tab.is_loading() || tab.error.is_some() {
             return;
@@ -834,6 +859,19 @@ impl Browser {
         if tab.recorded.as_deref() != Some(&url) {
             tab.recorded = Some(url.clone());
             self.visited.borrow_mut().record(&url);
+        }
+        // A tab that has come to another site takes the size kept for it.
+        let site = site_of(&url);
+        if tab.zoom_site != site {
+            tab.zoom_site = site.to_owned();
+            let zoom = self.prefs.borrow().zoom(site);
+            if (tab.zoom - zoom).abs() > 0.001 {
+                tab.zoom = zoom;
+                tab.send(ToEngine::SetZoom { factor: zoom });
+                if let Some(app) = tab.app().cloned() {
+                    app.update(cx, |app, cx| app.set_zoom(zoom, cx));
+                }
+            }
         }
         if let Some(title) = self.tabs[index].page_title() {
             self.visited.borrow_mut().name(&url, title);
@@ -887,7 +925,7 @@ impl Browser {
                     Some(TabRequest::Fullscreen(_)) => {}
                     None => {}
                 }
-                self.note_visit(index);
+                self.note_visit(index, cx);
                 self.save_session();
                 if is_active {
                     window.set_window_title(self.active_tab().label());
@@ -978,7 +1016,7 @@ impl Browser {
                 let chosen = draft.chosen.and_then(|at| suggestions.get(at));
                 let url = match chosen {
                     Some(visit) => visit.url.clone(),
-                    None => normalize_address(draft.edit.text()),
+                    None => address_or_search(draft.edit.text(), self.prefs.borrow().search_url()),
                 };
                 if !url.is_empty() {
                     self.navigate(self.active, url, false, window, cx);
@@ -1214,6 +1252,7 @@ impl Browser {
         let button = |id: &'static str, label: &'static str, enabled: bool| {
             div()
                 .id(id)
+                .debug_selector(move || id.into())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1256,7 +1295,9 @@ impl Browser {
             )
             .child(
                 button("home", "⌂", true).on_click(cx.listener(|this, _, window, cx| {
-                    this.navigate(this.active, HOME_URL.into(), false, window, cx);
+                    let home = this.prefs.borrow().home().to_owned();
+                    this.close_sheet(window, cx);
+                    this.navigate(this.active, home, false, window, cx);
                 })),
             )
             .child(div().flex_none().w_1())
@@ -1461,6 +1502,28 @@ impl Browser {
                         .text_xs()
                         .text_color(rgb(look.dim))
                         .child(format!("{percent}%")),
+                )
+            })
+            // The star marks the page to come back to, and shows that it is.
+            .when(tab.display_url() != NEW_TAB_URL && !editing, |field| {
+                let marked = self.prefs.borrow().is_bookmarked(tab.display_url());
+                field.child(
+                    div()
+                        .id("bookmark")
+                        .debug_selector(|| "bookmark".into())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size_5()
+                        .rounded_sm()
+                        .text_color(rgb(if marked { look.accent } else { look.dim }))
+                        .hover(|style| style.bg(rgb(look.edge)).text_color(rgb(look.text)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_bookmark(cx);
+                        }))
+                        .child(if marked { "★" } else { "☆" }),
                 )
             })
             .child(
@@ -1780,6 +1843,18 @@ impl Browser {
                         ),
                 )
                 .child(rule())
+                .child(item("menu-history", "History", "⌘Y").on_click(close_then(
+                    |this, window, cx| this.show_sheet(sheet::Sheet::History, window, cx),
+                )))
+                .child(
+                    item("menu-bookmarks", "Bookmarks", "⌥⌘B").on_click(close_then(
+                        |this, window, cx| this.show_sheet(sheet::Sheet::Bookmarks, window, cx),
+                    )),
+                )
+                .child(item("menu-settings", "Settings", "⌘,").on_click(close_then(
+                    |this, window, cx| this.show_sheet(sheet::Sheet::Settings, window, cx),
+                )))
+                .child(rule())
                 .child(
                     item("menu-tools", "Developer tools", "⌥⌘I")
                         .on_click(close_then(|this, _, cx| this.toggle_devtools(cx))),
@@ -2023,6 +2098,16 @@ impl Render for Browser {
                 this.close_tab(this.active, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
+                this.show_sheet(sheet::Sheet::History, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| {
+                this.show_sheet(sheet::Sheet::Bookmarks, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
+                this.show_sheet(sheet::Sheet::Settings, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
             .on_action(
                 cx.listener(|this, _: &SelectTab1, window, cx| this.activate_tab(0, window, cx)),
             )
@@ -2067,7 +2152,12 @@ impl Render for Browser {
                         this.resize_tools(event.event.position, event.bounds, cx);
                     },
                 ));
-                let (page, tools) = (self.render_page(cx), self.render_devtools(cx));
+                // The history, bookmarks or settings stand in the page's place.
+                let page = match self.render_sheet(window, cx) {
+                    Some(sheet) => sheet.into_any_element(),
+                    None => self.render_page(cx),
+                };
+                let tools = self.render_devtools(cx);
                 match self.dock {
                     Dock::Top => body.flex_col().children(tools).child(page),
                     Dock::Left => body.flex_row().children(tools).child(page),
@@ -2449,6 +2539,26 @@ fn is_address(input: &str) -> bool {
 /// Turns what was typed in the address bar into a URL to load: the address
 /// it gives, or a search for it. Empty input gives an empty string.
 fn normalize_address(input: &str) -> String {
+    address_or_search(input, SEARCH_URL)
+}
+
+/// The address of a search for `words` by the searcher at `search_url`.
+fn search_for(words: &str, search_url: &str) -> String {
+    let mut search = search_url.to_owned();
+    for byte in words.trim().bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                search.push(byte as char);
+            }
+            b' ' => search.push('+'),
+            _ => search.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    search
+}
+
+/// As [`normalize_address`], searching with the searcher at `search_url`.
+fn address_or_search(input: &str, search_url: &str) -> String {
     let input = input.trim();
     if input.is_empty()
         || input.contains("://")
@@ -2458,17 +2568,7 @@ fn normalize_address(input: &str) -> String {
         return input.to_owned();
     }
     if !is_address(input) {
-        let mut search = SEARCH_URL.to_owned();
-        for byte in input.bytes() {
-            match byte {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    search.push(byte as char);
-                }
-                b' ' => search.push('+'),
-                _ => search.push_str(&format!("%{byte:02X}")),
-            }
-        }
-        return search;
+        return search_for(input, search_url);
     }
     let here =
         input.starts_with("localhost") || input.starts_with("127.") || input.starts_with("[::1]");
@@ -2512,6 +2612,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-t", ReopenTab, None),
         KeyBinding::new("cmd-n", NewWindow, None),
+        KeyBinding::new("cmd-y", ShowHistory, None),
+        KeyBinding::new("cmd-alt-b", ShowBookmarks, None),
+        KeyBinding::new("cmd-,", ShowSettings, None),
+        KeyBinding::new("cmd-d", ToggleBookmark, None),
         KeyBinding::new("cmd-1", SelectTab1, None),
         KeyBinding::new("cmd-2", SelectTab2, None),
         KeyBinding::new("cmd-3", SelectTab3, None),
@@ -2540,6 +2644,7 @@ fn bind_keys(cx: &mut App) {
 /// What the browser's windows share.
 struct Shared {
     visited: Rc<RefCell<visited::Visited>>,
+    prefs: Rc<RefCell<prefs::Prefs>>,
     /// Where the first window's tabs are written down.
     session: Option<std::path::PathBuf>,
 }
@@ -2575,10 +2680,11 @@ fn open_window(first: bool, cx: &mut App) {
                 .skip(1)
                 .filter(|_| first)
                 .partition(|argument| argument.starts_with("--"));
-            let (visited, session) = {
+            let (visited, prefs, session) = {
                 let shared = cx.global::<Shared>();
                 (
                     shared.visited.clone(),
+                    shared.prefs.clone(),
                     shared.session.clone().filter(|_| first),
                 )
             };
@@ -2590,7 +2696,7 @@ fn open_window(first: bool, cx: &mut App) {
             let start_url = match (addresses.first(), &restored) {
                 (Some(address), _) => normalize_address(address),
                 (None, Some((urls, _))) => urls[0].clone(),
-                (None, None) if first => HOME_URL.to_owned(),
+                (None, None) if first => prefs.borrow().home().to_owned(),
                 (None, None) => NEW_TAB_URL.to_owned(),
             };
             cx.new(|cx| {
@@ -2599,6 +2705,7 @@ fn open_window(first: bool, cx: &mut App) {
                 let mut browser =
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
                 browser.visited = visited;
+                browser.prefs = prefs;
                 if let Some((urls, active)) = &restored {
                     browser.restore(urls, *active, window, cx);
                 }
@@ -2625,6 +2732,19 @@ fn open_window(first: bool, cx: &mut App) {
                 }
                 browser.menu_open = flags.iter().any(|flag| flag == "--menu");
                 browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
+                // `--sheet=history` (or `bookmarks`, `settings`) starts on
+                // that screen.
+                let sheet = flags.iter().find_map(|flag| {
+                    Some(match flag.strip_prefix("--sheet=")? {
+                        "history" => sheet::Sheet::History,
+                        "bookmarks" => sheet::Sheet::Bookmarks,
+                        "settings" => sheet::Sheet::Settings,
+                        _ => return None,
+                    })
+                });
+                if let Some(sheet) = sheet {
+                    browser.show_sheet(sheet, window, cx);
+                }
                 // `--page-menu` starts with a page's menu open, as if a
                 // link had been pressed on, and a file listed as saved.
                 if flags.iter().any(|flag| flag == "--page-menu") {
@@ -2687,8 +2807,13 @@ fn main() {
             Some(directory) => visited::Visited::load(directory.join("history")),
             None => visited::Visited::default(),
         };
+        let prefs = match &directory {
+            Some(directory) => prefs::Prefs::load(directory.join("settings")),
+            None => prefs::Prefs::default(),
+        };
         cx.set_global(Shared {
             visited: Rc::new(RefCell::new(visited)),
+            prefs: Rc::new(RefCell::new(prefs)),
             session: directory.map(|directory| directory.join("session")),
         });
         cx.on_action(|_: &NewWindow, cx| open_window(false, cx));
@@ -3175,6 +3300,140 @@ mod tests {
             session::explain("ERR_CERT_DATE_INVALID", "a").0,
             "This connection is not private"
         );
+    }
+
+    #[gpui::test]
+    fn the_history_is_listed_searched_and_forgotten(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        for address in ["example.org/apples", "example.org/pears"] {
+            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_input(address);
+            harness.cx.simulate_keystrokes("enter");
+            harness.cx.run_until_parked();
+            harness.engine_says(0, FromEngine::Ready);
+        }
+        harness.cx.simulate_keystrokes("cmd-y");
+        assert!(harness.cx.debug_bounds("sheet").is_some());
+        // The home page and both of these.
+        assert!(harness.cx.debug_bounds("sheet-row-2").is_some());
+        // Typing narrows the list.
+        harness.cx.simulate_input("pears");
+        assert!(harness.cx.debug_bounds("sheet-row-0").is_some());
+        assert!(harness.cx.debug_bounds("sheet-row-1").is_none());
+        // A press on a row goes there, and the page is back.
+        let row = harness.cx.debug_bounds("sheet-row-0").expect("a row");
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().0, ["https://example.org/pears"]);
+        assert!(harness.cx.debug_bounds("sheet").is_none());
+
+        // One visit can be forgotten, or all of them.
+        harness.cx.simulate_keystrokes("cmd-y");
+        let forget = harness.cx.debug_bounds("sheet-drop-0").expect("forget");
+        harness
+            .cx
+            .simulate_click(forget.center(), Modifiers::default());
+        let left = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.visited.borrow().latest().len()
+            })
+        };
+        assert_eq!(left(&mut harness), 2);
+        let clear = harness.cx.debug_bounds("history-clear").expect("clear");
+        harness
+            .cx
+            .simulate_click(clear.center(), Modifiers::default());
+        assert_eq!(left(&mut harness), 0);
+        harness.cx.simulate_keystrokes("escape");
+        assert!(harness.cx.debug_bounds("sheet").is_none());
+    }
+
+    #[gpui::test]
+    fn a_page_is_marked_with_the_star_and_found_among_the_bookmarks(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let star = harness.cx.debug_bounds("bookmark").expect("the star");
+        harness
+            .cx
+            .simulate_click(star.center(), Modifiers::default());
+        let marked = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.prefs.borrow().bookmarks().to_vec()
+            })
+        };
+        assert_eq!(marked(&mut harness)[0].url, HOME_URL);
+        // The shortcut takes the mark away again, and puts it back.
+        harness.cx.simulate_keystrokes("cmd-d");
+        assert!(marked(&mut harness).is_empty());
+        harness.cx.simulate_keystrokes("cmd-d");
+
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("example.org/elsewhere");
+        harness.cx.simulate_keystrokes("enter");
+        harness.cx.run_until_parked();
+        harness.cx.simulate_keystrokes("cmd-alt-b");
+        let row = harness.cx.debug_bounds("sheet-row-0").expect("a bookmark");
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().0, [HOME_URL]);
+    }
+
+    #[gpui::test]
+    fn settings_choose_the_home_page_and_who_searches(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.cx.simulate_keystrokes("cmd-,");
+        // The field holds the home page; what is typed replaces it.
+        harness.cx.simulate_keystrokes("cmd-a");
+        harness.cx.simulate_input("example.org/start");
+        harness.cx.simulate_keystrokes("enter");
+        let duck = harness.cx.debug_bounds("searcher-1").expect("a searcher");
+        harness
+            .cx
+            .simulate_click(duck.center(), Modifiers::default());
+        harness.cx.simulate_keystrokes("escape");
+
+        let home = harness.cx.debug_bounds("home").expect("the home button");
+        harness
+            .cx
+            .simulate_click(home.center(), Modifiers::default());
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().0, ["https://example.org/start"]);
+
+        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_input("two words");
+        harness.cx.simulate_keystrokes("enter");
+        harness.cx.run_until_parked();
+        assert_eq!(harness.tabs().0, ["https://duckduckgo.com/?q=two+words"]);
+    }
+
+    #[gpui::test]
+    fn a_site_keeps_the_size_it_was_given(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let go = |harness: &mut Harness, address: &str| {
+            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_input(address);
+            harness.cx.simulate_keystrokes("enter");
+            harness.cx.run_until_parked();
+            harness.engine_says(0, FromEngine::Ready);
+        };
+        let zoom = |harness: &mut Harness| {
+            harness
+                .browser
+                .read_with(harness.cx, |browser, _| browser.active_tab().zoom)
+        };
+        go(&mut harness, "big.example/one");
+        harness.cx.simulate_keystrokes("cmd-=");
+        assert_eq!(zoom(&mut harness), 1.1);
+        // Another site is its usual size; back on the first, its own.
+        go(&mut harness, "other.example/");
+        assert_eq!(zoom(&mut harness), 1.0);
+        harness.sent(0);
+        go(&mut harness, "big.example/two");
+        assert_eq!(zoom(&mut harness), 1.1);
+        assert!(harness.sent(0).contains(&ToEngine::SetZoom { factor: 1.1 }));
     }
 
     #[test]

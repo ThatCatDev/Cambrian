@@ -93,6 +93,8 @@ pub struct Tab {
     held: Option<Entity<AppView>>,
     /// The address last written down as visited, so that it is written once.
     pub recorded: Option<String>,
+    /// The site whose kept size the tab last took.
+    pub zoom_site: String,
     /// A URL being looked up, before it is known which engine it is for.
     pending_url: Option<String>,
     /// Counts navigations, to tell the answer to an old lookup from the current one.
@@ -191,6 +193,7 @@ impl Tab {
             loading: false,
             held: None,
             recorded: None,
+            zoom_site: String::new(),
             error,
             permission_requests: VecDeque::new(),
             cursor: engine_ipc::Cursor::Default,

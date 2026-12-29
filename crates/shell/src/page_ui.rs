@@ -218,7 +218,7 @@ impl Browser {
             }
             MenuAct::Edit(action) => self.send(ToEngine::Edit { action }),
             MenuAct::Search => {
-                let url = normalize_address(&format!("? {}", menu.selection.trim()));
+                let url = search_for(&menu.selection, self.prefs.borrow().search_url());
                 self.open_tab(url, window, cx);
             }
             MenuAct::Back => self.travel(Travel::Back, window, cx),

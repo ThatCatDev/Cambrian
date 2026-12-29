@@ -41,8 +41,6 @@ pub fn bare(url: &str) -> &str {
     rest.strip_prefix("www.").unwrap_or(rest)
 }
 
-// Listing and forgetting are for the history page.
-#[allow(dead_code)]
 impl Visited {
     /// What `file` holds; nothing if it cannot be read. Changes are written back to it.
     pub fn load(file: PathBuf) -> Self {
