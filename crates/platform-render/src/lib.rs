@@ -477,6 +477,12 @@ impl AppView {
         }
 
         let element = match kind {
+            // The page itself scrolls when what is on it is taller than the
+            // window, whether or not whoever wrote it thought of that.
+            NodeKind::Box if id == ROOT => {
+                let handle = self.scroll.entry(id).or_default().clone();
+                element.overflow_y_scroll().track_scroll(&handle)
+            }
             NodeKind::Box => element,
             NodeKind::Scroll => {
                 let handle = self.scroll.entry(id).or_default().clone();
@@ -1323,6 +1329,48 @@ mod tests {
             assert_eq!(view.zoom, 0.25);
         });
         harness.cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_page_taller_than_the_window_scrolls_though_nothing_in_it_says_so(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        // An app that fills the page with a plain column, as most do, and
+        // puts more in it than fits.
+        let mut batch = filling(NodeKind::Box);
+        batch.push(Mutation::SetStyle {
+            id: 1,
+            style: vec![
+                StyleProp::Direction(Direction::Column),
+                StyleProp::Width(Length::Fraction(1.0)),
+                StyleProp::MinHeight(Length::Fraction(1.0)),
+            ],
+        });
+        batch.extend((2..302).flat_map(|id| {
+            [
+                Mutation::CreateNode {
+                    id,
+                    kind: NodeKind::Text,
+                },
+                Mutation::SetText {
+                    id,
+                    text: format!("Line {id} of the page"),
+                },
+                Mutation::AppendChild {
+                    parent: 1,
+                    child: id,
+                },
+            ]
+        }));
+        harness.commit(batch);
+        let status = harness
+            .view
+            .update(harness.cx, |view, cx| view.find("line 301", cx));
+        harness.cx.run_until_parked();
+        assert_eq!(status.total, 1);
+        let scrolled = harness
+            .view
+            .read_with(harness.cx, |view, _| view.scroll[&ROOT].offset().y);
+        assert!(scrolled < px(-1000.0), "{scrolled:?}");
     }
 
     #[gpui::test]
