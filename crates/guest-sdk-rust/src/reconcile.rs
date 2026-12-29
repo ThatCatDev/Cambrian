@@ -23,6 +23,8 @@ pub trait Render: Sized + 'static {
 #[derive(Default)]
 pub struct Context {
     notified: bool,
+    /// Whether the view asked not to be described until it says it changed.
+    waits: bool,
     /// Requests made by the handler, each with a `ResponseHandler<V>` for
     /// the view type it was written for.
     requests: Vec<(Request, Box<dyn Any>)>,
@@ -46,6 +48,18 @@ impl Context {
     /// handler returns.
     pub fn notify(&mut self) {
         self.notified = true;
+    }
+
+    /// For `start`: the view has nothing worth showing until something it
+    /// asked for arrives, so it is first described when it next says it
+    /// changed, and not as soon as `start` returns. Until then the browser
+    /// shows what was there before: the page the visitor came from, or the
+    /// document's own nodes for a box an app was given.
+    ///
+    /// Whatever the view waits for must end in `notify`, failure included,
+    /// or nothing is ever shown.
+    pub fn wait_to_render(&mut self) {
+        self.waits = true;
     }
 }
 
@@ -317,7 +331,9 @@ impl<V: Render, S: Sink> Runtime<V, S> {
         let mut cx = Context::default();
         self.view.start(&mut cx);
         self.send_requests(&mut cx);
-        self.render();
+        if !cx.waits || cx.notified {
+            self.render();
+        }
     }
 
     /// Runs what was waiting for the answer to a request.
@@ -597,6 +613,44 @@ mod tests {
                 "commit",
             ]
         );
+    }
+
+    #[test]
+    fn a_view_that_waits_is_first_described_when_its_answer_comes() {
+        struct Waits(Option<String>);
+        impl Render for Waits {
+            fn start(&mut self, cx: &mut Context) {
+                cx.wait_to_render();
+                cx.fetch(Request::get("/words"), |this: &mut Self, response, cx| {
+                    this.0 = Some(match response {
+                        Ok(_) => "here".to_owned(),
+                        Err(error) => error,
+                    });
+                    cx.notify();
+                });
+            }
+            fn render(&mut self) -> Element<Self> {
+                div().child(text(self.0.clone().unwrap_or_else(|| "waiting".into())))
+            }
+        }
+        let mut runtime = Runtime::new(Waits(None), Recorder::default());
+        runtime.start();
+        // Asked for, and nothing drawn: not even the words for waiting.
+        let sent = std::mem::take(&mut runtime.ids.sink.0);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("fetch"), "{sent:?}");
+
+        runtime.respond(0, Err("no answer".into()));
+        let sent = &runtime.ids.sink.0;
+        assert!(
+            sent.iter().any(|change| change.contains("no answer")),
+            "{sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|change| change.contains("waiting")),
+            "{sent:?}"
+        );
+        assert_eq!(sent.last().map(String::as_str), Some("commit"));
     }
 
     #[test]

@@ -124,6 +124,8 @@ impl Detail {
 
 impl Render for Detail {
     fn start(&mut self, cx: &mut Context) {
+        // Nothing here is worth showing before the issues are.
+        cx.wait_to_render();
         cx.fetch(
             Request::get(tracker_ui::ISSUES),
             |this: &mut Self, response, cx| {
