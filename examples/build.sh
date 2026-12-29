@@ -15,6 +15,15 @@ for app in counter-rs sketch-rs; do
     cp "$app/target/wasm32-wasip2/release/$(echo "$app" | tr - _).wasm" "dist/$app.wasm"
 done
 
+# The tracker: one app for each of its parts, its overview page, and the
+# data its parts ask the server for.
+mkdir -p dist/tracker
+(cd tracker && cargo build --release --target wasm32-wasip2)
+for part in board issue settings stats activity; do
+    cp "tracker/target/wasm32-wasip2/release/tracker_$part.wasm" "dist/tracker/$part.wasm"
+done
+cp tracker/index.page tracker/data/issues.json dist/tracker/
+
 rm -f dist/*.doc.json
 cp docs/*.page dist/
 

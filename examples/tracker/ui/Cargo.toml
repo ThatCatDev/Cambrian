@@ -1,0 +1,12 @@
+[package]
+name = "tracker-ui"
+description = "What the tracker's parts share: its data, its look and its side bar."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+browser-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true

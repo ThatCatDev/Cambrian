@@ -1,0 +1,443 @@
+[
+ {
+  "id": 1,
+  "title": "Search box loses focus after each key",
+  "status": "open",
+  "author": "Dalia",
+  "day": "21 Dec",
+  "labels": [
+   "bug"
+  ],
+  "body": "Search box loses focus after each key. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Emre",
+    "day": "4 Dec",
+    "text": "A fix is on its way."
+   },
+   {
+    "author": "Emre",
+    "day": "2 Dec",
+    "text": "Could we do the simple version first?"
+   }
+  ]
+ },
+ {
+  "id": 2,
+  "title": "Export the board as CSV",
+  "status": "open",
+  "author": "Ada",
+  "day": "14 Dec",
+  "labels": [
+   "bug",
+   "feature"
+  ],
+  "body": "Export the board as CSV. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Ada",
+    "day": "18 Dec",
+    "text": "This would help our team a lot."
+   }
+  ]
+ },
+ {
+  "id": 3,
+  "title": "Dark theme for the side bar",
+  "status": "in-progress",
+  "author": "Ada",
+  "day": "8 Dec",
+  "labels": [
+   "design"
+  ],
+  "body": "Dark theme for the side bar. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": []
+ },
+ {
+  "id": 4,
+  "title": "Dates show in the wrong time zone",
+  "status": "in-progress",
+  "author": "Ada",
+  "day": "8 Dec",
+  "labels": [
+   "design"
+  ],
+  "body": "Dates show in the wrong time zone. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Bao",
+    "day": "10 Dec",
+    "text": "This would help our team a lot."
+   },
+   {
+    "author": "Bao",
+    "day": "18 Dec",
+    "text": "I can see this too."
+   },
+   {
+    "author": "Emre",
+    "day": "10 Dec",
+    "text": "Could we do the simple version first?"
+   },
+   {
+    "author": "Freya",
+    "day": "6 Dec",
+    "text": "I can see this too."
+   }
+  ]
+ },
+ {
+  "id": 5,
+  "title": "Keyboard shortcuts for moving between issues",
+  "status": "in-progress",
+  "author": "Freya",
+  "day": "7 Dec",
+  "labels": [
+   "bug",
+   "design"
+  ],
+  "body": "Keyboard shortcuts for moving between issues. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Freya",
+    "day": "3 Dec",
+    "text": "Could we do the simple version first?"
+   },
+   {
+    "author": "Ada",
+    "day": "20 Dec",
+    "text": "Is this still happening on the latest build?"
+   },
+   {
+    "author": "Dalia",
+    "day": "22 Dec",
+    "text": "Could we do the simple version first?"
+   },
+   {
+    "author": "Dalia",
+    "day": "25 Dec",
+    "text": "A fix is on its way."
+   }
+  ]
+ },
+ {
+  "id": 6,
+  "title": "Explain labels in the guide",
+  "status": "in-progress",
+  "author": "Dalia",
+  "day": "12 Dec",
+  "labels": [
+   "feature",
+   "question"
+  ],
+  "body": "Explain labels in the guide. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Freya",
+    "day": "25 Dec",
+    "text": "Is this still happening on the latest build?"
+   },
+   {
+    "author": "Ada",
+    "day": "19 Dec",
+    "text": "A fix is on its way."
+   },
+   {
+    "author": "Emre",
+    "day": "16 Dec",
+    "text": "A fix is on its way."
+   }
+  ]
+ },
+ {
+  "id": 7,
+  "title": "Slow first load on large boards",
+  "status": "open",
+  "author": "Emre",
+  "day": "3 Dec",
+  "labels": [
+   "design"
+  ],
+  "body": "Slow first load on large boards. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Dalia",
+    "day": "6 Dec",
+    "text": "Added a note to the guide for now."
+   },
+   {
+    "author": "Chidi",
+    "day": "5 Dec",
+    "text": "This would help our team a lot."
+   },
+   {
+    "author": "Dalia",
+    "day": "2 Dec",
+    "text": "Moved to this week."
+   }
+  ]
+ },
+ {
+  "id": 8,
+  "title": "Let comments be edited",
+  "status": "in-progress",
+  "author": "Emre",
+  "day": "26 Dec",
+  "labels": [
+   "docs",
+   "question"
+  ],
+  "body": "Let comments be edited. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": []
+ },
+ {
+  "id": 9,
+  "title": "Attachments over 5 MB fail without a message",
+  "status": "in-progress",
+  "author": "Emre",
+  "day": "26 Dec",
+  "labels": [
+   "bug",
+   "question"
+  ],
+  "body": "Attachments over 5 MB fail without a message. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Chidi",
+    "day": "16 Dec",
+    "text": "Moved to this week."
+   },
+   {
+    "author": "Freya",
+    "day": "3 Dec",
+    "text": "I can see this too."
+   },
+   {
+    "author": "Freya",
+    "day": "23 Dec",
+    "text": "A fix is on its way."
+   },
+   {
+    "author": "Freya",
+    "day": "19 Dec",
+    "text": "Moved to this week."
+   }
+  ]
+ },
+ {
+  "id": 10,
+  "title": "Filter by more than one label",
+  "status": "open",
+  "author": "Freya",
+  "day": "13 Dec",
+  "labels": [
+   "bug",
+   "performance"
+  ],
+  "body": "Filter by more than one label. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Chidi",
+    "day": "6 Dec",
+    "text": "Could we do the simple version first?"
+   },
+   {
+    "author": "Ada",
+    "day": "16 Dec",
+    "text": "I can see this too."
+   },
+   {
+    "author": "Bao",
+    "day": "25 Dec",
+    "text": "A fix is on its way."
+   }
+  ]
+ },
+ {
+  "id": 11,
+  "title": "Remember the last filter used",
+  "status": "done",
+  "author": "Bao",
+  "day": "13 Dec",
+  "labels": [
+   "performance",
+   "bug"
+  ],
+  "body": "Remember the last filter used. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Bao",
+    "day": "15 Dec",
+    "text": "This would help our team a lot."
+   }
+  ]
+ },
+ {
+  "id": 12,
+  "title": "Sign-in page is not centred on small windows",
+  "status": "open",
+  "author": "Bao",
+  "day": "27 Dec",
+  "labels": [
+   "design",
+   "docs"
+  ],
+  "body": "Sign-in page is not centred on small windows. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Freya",
+    "day": "14 Dec",
+    "text": "A fix is on its way."
+   },
+   {
+    "author": "Freya",
+    "day": "13 Dec",
+    "text": "Is this still happening on the latest build?"
+   },
+   {
+    "author": "Bao",
+    "day": "3 Dec",
+    "text": "Is this still happening on the latest build?"
+   },
+   {
+    "author": "Bao",
+    "day": "8 Dec",
+    "text": "Moved to this week."
+   }
+  ]
+ },
+ {
+  "id": 13,
+  "title": "Weekly summary by email",
+  "status": "open",
+  "author": "Dalia",
+  "day": "27 Dec",
+  "labels": [
+   "docs"
+  ],
+  "body": "Weekly summary by email. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Chidi",
+    "day": "1 Dec",
+    "text": "Is this still happening on the latest build?"
+   }
+  ]
+ },
+ {
+  "id": 14,
+  "title": "Pasting a table loses its columns",
+  "status": "in-progress",
+  "author": "Chidi",
+  "day": "20 Dec",
+  "labels": [
+   "feature",
+   "design"
+  ],
+  "body": "Pasting a table loses its columns. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Emre",
+    "day": "21 Dec",
+    "text": "Moved to this week."
+   },
+   {
+    "author": "Freya",
+    "day": "2 Dec",
+    "text": "This would help our team a lot."
+   },
+   {
+    "author": "Freya",
+    "day": "26 Dec",
+    "text": "Could we do the simple version first?"
+   }
+  ]
+ },
+ {
+  "id": 15,
+  "title": "Archive issues that are done",
+  "status": "in-progress",
+  "author": "Dalia",
+  "day": "13 Dec",
+  "labels": [
+   "performance"
+  ],
+  "body": "Archive issues that are done. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Freya",
+    "day": "13 Dec",
+    "text": "I can see this too."
+   },
+   {
+    "author": "Bao",
+    "day": "3 Dec",
+    "text": "Is this still happening on the latest build?"
+   },
+   {
+    "author": "Dalia",
+    "day": "6 Dec",
+    "text": "I can see this too."
+   }
+  ]
+ },
+ {
+  "id": 16,
+  "title": "Undo for a status changed by mistake",
+  "status": "in-progress",
+  "author": "Ada",
+  "day": "4 Dec",
+  "labels": [
+   "design"
+  ],
+  "body": "Undo for a status changed by mistake. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Bao",
+    "day": "18 Dec",
+    "text": "I can see this too."
+   },
+   {
+    "author": "Chidi",
+    "day": "20 Dec",
+    "text": "I can see this too."
+   }
+  ]
+ },
+ {
+  "id": 17,
+  "title": "Count of open issues is off by one",
+  "status": "open",
+  "author": "Emre",
+  "day": "13 Dec",
+  "labels": [
+   "question"
+  ],
+  "body": "Count of open issues is off by one. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": []
+ },
+ {
+  "id": 18,
+  "title": "Printing an issue cuts off long comments",
+  "status": "open",
+  "author": "Emre",
+  "day": "12 Dec",
+  "labels": [
+   "bug",
+   "question"
+  ],
+  "body": "Printing an issue cuts off long comments. This came up while trying the tracker with a real board. Steps, what was expected and what happened are written below so that whoever picks it up can see it for themselves.",
+  "comments": [
+   {
+    "author": "Dalia",
+    "day": "15 Dec",
+    "text": "This would help our team a lot."
+   },
+   {
+    "author": "Dalia",
+    "day": "10 Dec",
+    "text": "I can see this too."
+   }
+  ]
+ }
+]

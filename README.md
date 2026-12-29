@@ -216,6 +216,8 @@ cargo run -p shell -- localhost:8000/index.page
 
 That opens a document that links to the others: the counters (`counter-rs.wasm`, `counter-go.wasm`), the drawing pad (`sketch-rs.wasm`), a page its app takes over, a page with two apps in it, a web page, and a long document in both forms. Adding `?slow` to an address makes the example server send the file a little at a time, which is how the long document's links show it appearing as it arrives.
 
+`examples/tracker` is a larger one: a made-up issue tracker in several parts. Its overview is a document with two boxes given to apps (`stats.wasm`, `activity.wasm`); the list of issues, a single issue and the settings are each an app of their own (`board.wasm`, `issue.wasm?id=4`, `settings.wasm`), reached by links. A visit fetches and compiles only the parts it shows, and each part is compiled once and kept. The parts share a crate that is built into each of them, and no memory: what one changes (an issue's state, a comment, your name) the others find in the origin's store. The issues themselves are a JSON file the parts ask the example server for.
+
 Shortcuts: `cmd-t` new tab, `cmd-w` close tab, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match.
 
 ### Developer tools
