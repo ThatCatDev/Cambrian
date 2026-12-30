@@ -6,7 +6,6 @@
 //! again while it is worked on. `--size=WIDTHxHEIGHT` sets the window's size.
 
 mod stories;
-mod tab_ideas;
 
 use design::theme::{self, Rgb};
 use design::{Assets, Theme, radius, size, space, text};

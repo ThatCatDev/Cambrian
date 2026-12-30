@@ -25,11 +25,10 @@ pub enum Story {
     Notices,
     Chips,
     Bar,
-    TabIdeas,
 }
 
 impl Story {
-    pub const ALL: [Story; 13] = [
+    pub const ALL: [Story; 12] = [
         Story::Colour,
         Story::Type,
         Story::Scale,
@@ -42,7 +41,6 @@ impl Story {
         Story::Notices,
         Story::Chips,
         Story::Bar,
-        Story::TabIdeas,
     ];
 
     pub fn name(self) -> &'static str {
@@ -59,7 +57,6 @@ impl Story {
             Story::Notices => "Notices",
             Story::Chips => "Chips and meters",
             Story::Bar => "The bar",
-            Story::TabIdeas => "Tabs: four ways",
         }
     }
 
@@ -78,7 +75,6 @@ impl Story {
             Story::Notices => "notices",
             Story::Chips => "chips",
             Story::Bar => "bar",
-            Story::TabIdeas => "tab-ideas",
         }
     }
 
@@ -86,7 +82,6 @@ impl Story {
         match self {
             Story::Colour | Story::Type | Story::Scale | Story::Icons => "Foundations",
             Story::Bar => "Together",
-            Story::TabIdeas => "Being decided",
             _ => "Parts",
         }
     }
@@ -126,9 +121,6 @@ impl Story {
             Story::Chips => {
                 "A chip labels a thing in a word or two. A meter says how far along something is."
             }
-            Story::TabIdeas => {
-                "Four ways the tabs could go, each built from the parts and sizes above and shown with the same five tabs. The second is the one in the browser."
-            }
             Story::Bar => {
                 "The one row above the page: back, forward and home, the tabs with the active one as the address, and the menu. Forty points tall, so that nearly all of the window is the page."
             }
@@ -150,13 +142,12 @@ impl Story {
             Story::Notices => notices(look, frame),
             Story::Chips => chips(look, frame),
             Story::Bar => bar(look, frame, page),
-            Story::TabIdeas => crate::tab_ideas::tab_ideas(look, frame, page),
         }
     }
 }
 
 /// One thing shown, with what it is called and when to use it.
-pub(crate) fn specimen(
+fn specimen(
     frame: Theme,
     label: &'static str,
     note: &'static str,
