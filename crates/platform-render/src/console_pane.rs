@@ -23,6 +23,9 @@ pub(crate) enum Show {
     All,
     /// Only what the app said for itself.
     Said,
+    /// Only what passed between a page that goes on arriving and its
+    /// server: the changes that came and the events that went.
+    Stream,
     /// Only what went wrong, or may have.
     Problems,
 }
@@ -60,6 +63,7 @@ pub(crate) fn matches(entry: &Entry, show: Show, filter: &str) -> bool {
     let shown = match show {
         Show::All => true,
         Show::Said => entry.kind.is_said(),
+        Show::Stream => entry.kind.is_stream(),
         Show::Problems => entry.kind.is_problem(),
     };
     let text = entry.text.to_lowercase();
@@ -261,6 +265,7 @@ impl DevTools {
             .child(div().w(px(1.0)).h_3().mx_1().bg(rgb(LINE)))
             .child(show("console-all", "All", Show::All, cx))
             .child(show("console-said", "App", Show::Said, cx))
+            .child(show("console-stream", "Stream", Show::Stream, cx))
             .child(show("console-problems", "Problems", Show::Problems, cx))
             .child(filter)
             .child(div().flex_1())
@@ -326,6 +331,8 @@ impl DevTools {
                     Kind::Frame if faint => 0x9a6a62,
                     Kind::Err | Kind::Error | Kind::Frame | Kind::Stopped => RED,
                     Kind::Warn => YELLOW,
+                    Kind::Change => 0x7fc8c8,
+                    Kind::Posted => 0xc8a0e0,
                     Kind::Out | Kind::Info => 0xe6e6e6,
                     Kind::Debug | Kind::Commit | Kind::Event | Kind::Notice => DIM,
                 };

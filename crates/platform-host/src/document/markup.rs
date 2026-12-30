@@ -205,10 +205,21 @@ enum Change {
 const MAX_WAITING: usize = super::MAX_SIZE;
 /// How long a node's name can be.
 const MAX_NAME: usize = 64;
+/// The longest line that is kept to be quoted when something is wrong on
+/// it, and the most of one that is quoted.
+const MAX_QUOTED: usize = 200;
+/// The most changes that are summed up for the developer tools between one
+/// asking and the next.
+const MAX_CHANGES_NOTED: usize = 256;
 
 pub struct Reader {
     /// Bytes that have arrived and are not yet whole tokens.
     buffer: Vec<u8>,
+    /// Where in the buffer the line being read begins, while that is still
+    /// in the buffer.
+    line_start: Option<usize>,
+    /// Where in the buffer the token read last begins.
+    token_at: usize,
     /// How much of the buffer has been read.
     at: usize,
     line: usize,
@@ -242,6 +253,12 @@ pub struct Reader {
     fault: Option<String>,
     /// Whether the document has changed a node it made earlier.
     changes: bool,
+    /// The change being read, as the document wrote its first two words,
+    /// and how much was waiting to be shown when it began.
+    changing: Option<(String, usize)>,
+    /// The changes read whole since they were last asked for, each summed
+    /// up in a line, for the developer tools.
+    changed: Vec<String>,
 }
 
 impl Reader {
@@ -249,6 +266,8 @@ impl Reader {
     pub fn new() -> Self {
         Self {
             buffer: Vec::new(),
+            line_start: Some(0),
+            token_at: 0,
             at: 0,
             line: 1,
             state: State::Start,
@@ -270,6 +289,8 @@ impl Reader {
             line_ended: false,
             fault: None,
             changes: false,
+            changing: None,
+            changed: Vec::new(),
         }
     }
 
@@ -317,10 +338,21 @@ impl Reader {
         self.buffer.extend_from_slice(bytes);
         self.read(ended)
             .and_then(|()| self.fault.take().map_or(Ok(()), Err))
-            .map_err(|error| format!("line {}: {error}", self.line))?;
-        self.buffer.drain(..self.at);
-        self.at = 0;
-        if self.buffer.len() > MAX_WAITING {
+            .map_err(|error| format!("line {}: {error}{}", self.line, self.quote()))?;
+        // The line being read is kept if it is short, to be quoted should
+        // something be wrong with it.
+        let keep = match self.line_start {
+            Some(start) if self.at - start <= MAX_QUOTED => start,
+            _ => self.at,
+        };
+        self.buffer.drain(..keep);
+        self.at -= keep;
+        self.line_start = self
+            .line_start
+            .filter(|start| *start >= keep)
+            .map(|start| start - keep);
+        self.token_at = self.token_at.saturating_sub(keep);
+        if self.buffer.len() > MAX_WAITING + MAX_QUOTED {
             return Err("it is too large".into());
         }
         // A change is shown whole or not at all.
@@ -328,6 +360,85 @@ impl Reader {
             self.release();
         }
         Ok(std::mem::take(&mut self.ready))
+    }
+
+    /// The line the token read last is on, with a mark under the token:
+    /// two more lines for a message about what is wrong with it. Nothing
+    /// if the line is no longer at hand.
+    fn quote(&self) -> String {
+        let Some(start) = self.line_start.filter(|start| *start <= self.token_at) else {
+            return String::new();
+        };
+        let rest = &self.buffer[start..];
+        let end = rest
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .unwrap_or(rest.len());
+        let line = String::from_utf8_lossy(&rest[..end]);
+        let before = String::from_utf8_lossy(&self.buffer[start..self.token_at]);
+        let column = before.chars().count();
+        // A fault found at the end of everything has no word to mark.
+        if column >= MAX_QUOTED || column >= line.chars().count() {
+            return String::new();
+        }
+        // Tabs are drawn as one space each, so that the mark lines up.
+        let shown: String = line
+            .chars()
+            .take(MAX_QUOTED)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let number = self.line.to_string();
+        format!(
+            "\n{number} | {shown}\n{} | {}^",
+            " ".repeat(number.len()),
+            " ".repeat(column)
+        )
+    }
+
+    /// The changes the document made to its page since this was last asked,
+    /// each in a line: `set count "41"`, `append log: 2 nodes`.
+    pub fn take_changes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Writes down the change that has just been read whole.
+    fn changed(&mut self) {
+        let Some((words, from)) = self.changing.take() else {
+            return;
+        };
+        if self.changed.len() >= MAX_CHANGES_NOTED {
+            return;
+        }
+        let made = self.batch.get(from..).unwrap_or_default();
+        let count = |wanted: fn(&Mutation) -> bool| made.iter().filter(|m| wanted(m)).count();
+        let nodes = count(|change| matches!(change, Mutation::CreateNode { .. }));
+        let mut line = words;
+        if line.starts_with("set ") {
+            let text = made.iter().find_map(|change| match change {
+                Mutation::SetText { text, .. } => Some(text),
+                _ => None,
+            });
+            if let Some(text) = text {
+                let short: String = text.chars().take(MAX_QUOTED).collect();
+                let more = if short.len() < text.len() { "…" } else { "" };
+                line.push_str(&format!(" {short:?}{more}"));
+            }
+            let styles = count(|change| {
+                matches!(
+                    change,
+                    Mutation::SetStyle { .. } | Mutation::SetStateStyle { .. }
+                )
+            });
+            if styles > 0 {
+                line.push_str(" and its style");
+            }
+        } else if !line.starts_with("remove ") {
+            line.push_str(&match nodes {
+                1 => ": 1 node".to_owned(),
+                nodes => format!(": {nodes} nodes"),
+            });
+        }
+        self.changed.push(line);
     }
 
     /// Lets what has been read so far be shown.
@@ -342,6 +453,7 @@ impl Reader {
         if matches!(self.change, Some(Change::Setting)) && self.awaiting_value.is_none() {
             self.finish_current();
             self.change = None;
+            self.changed();
             self.release();
         }
     }
@@ -367,6 +479,7 @@ impl Reader {
         };
         let kind = self.nodes.get(&id).map_or(NodeKind::Box, |node| node.kind);
         let holds = matches!(kind, NodeKind::Box | NodeKind::Scroll);
+        self.changing = Some((format!("{word} {name}"), self.batch.len()));
         match word {
             "remove" => {
                 for node in self.nodes.values_mut() {
@@ -375,6 +488,7 @@ impl Reader {
                 self.forget(id);
                 self.batch.push(Mutation::Remove { id });
                 self.change = None;
+                self.changed();
                 self.release();
             }
             "set" => {
@@ -451,6 +565,7 @@ impl Reader {
                 [b'\n', ..] => {
                     self.line += 1;
                     self.at += 1;
+                    self.line_start = Some(self.at);
                     self.line_ended = true;
                 }
                 [byte, ..] if byte.is_ascii_whitespace() => self.at += 1,
@@ -464,6 +579,7 @@ impl Reader {
                 _ => break,
             }
         }
+        self.token_at = self.at;
         let rest = &self.buffer[self.at..];
         let Some(&first) = rest.first() else {
             return Ok(None);
@@ -489,6 +605,10 @@ impl Reader {
                     }
                 }
                 let (text, lines) = unquote(&rest[1..end])?;
+                // A string that runs over lines ends on a later one.
+                if let Some(last) = rest[..end].iter().rposition(|&byte| byte == b'\n') {
+                    self.line_start = Some(self.at + last + 1);
+                }
                 self.at += end + 1;
                 self.line += lines;
                 Ok(Some(Token::Text(text)))
@@ -723,6 +843,7 @@ impl Reader {
                 }
                 if self.open.len() == 1 && matches!(self.change, Some(Change::Inside)) {
                     self.change = None;
+                    self.changed();
                     self.release();
                 }
             }
@@ -1172,8 +1293,73 @@ mod tests {
         tree
     }
 
+    #[test]
+    fn each_change_to_the_page_is_summed_up_in_a_line() {
+        let mut reader = Reader::new();
+        let page = "document 1\n\"0\" name=count\ncolumn name=log { \"first\" name=one }\n";
+        reader.feed(page.as_bytes(), false).unwrap();
+        // Building the page is not a change to it.
+        assert_eq!(reader.take_changes(), [""; 0]);
+        let changes = "set count \"41\"\nset count text-color=#f00\n\
+                       append log { \"a\" row { \"b\" } }\nreplace log { \"only\" }\nremove count\n";
+        // However it is cut as it arrives, each is told once it is whole.
+        for cut in 1..changes.len() {
+            let mut reader = Reader::new();
+            reader.feed(page.as_bytes(), false).unwrap();
+            reader.feed(&changes.as_bytes()[..cut], false).unwrap();
+            let mut told = reader.take_changes();
+            reader.feed(&changes.as_bytes()[cut..], false).unwrap();
+            told.extend(reader.take_changes());
+            assert_eq!(
+                told,
+                [
+                    "set count \"41\"",
+                    "set count and its style",
+                    "append log: 3 nodes",
+                    "replace log: 1 node",
+                    "remove count",
+                ],
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fault_quotes_its_line_and_marks_the_place() {
+        let fault = |document: &str| read(document).unwrap_err();
+        assert_eq!(
+            fault("document 1\ncolumn {\n    \"Hello\" role=banner gap=3\n}"),
+            "line 3: `banner` is not a role\n3 |     \"Hello\" role=banner gap=3\n  |             ^"
+        );
+        // A tab is drawn as a space, so the mark stays under the word.
+        assert_eq!(
+            fault("document 1\n\tbox {\n\t\tsprocket\n}"),
+            "line 3: `sprocket` is not a kind of node\n3 |   sprocket\n  |   ^"
+        );
+        // The same wherever the document happens to be cut as it arrives.
+        let whole = "document 1\ncolumn {\n  \"a\"\n  \"b\" role=banner\n}";
+        for cut in 1..whole.len() {
+            let mut reader = Reader::new();
+            let first = reader.feed(&whole.as_bytes()[..cut], false);
+            let error = first.and_then(|_| reader.feed(&whole.as_bytes()[cut..], true));
+            assert_eq!(
+                error.unwrap_err(),
+                "line 4: `banner` is not a role\n4 |   \"b\" role=banner\n  |       ^",
+                "cut at {cut}"
+            );
+        }
+        // What has no line to show says only what it always said.
+        assert_eq!(fault("document 1 box {"), "line 1: a `{` is never closed");
+    }
+
+    /// What is wrong with a document, without the line it quotes.
     fn error_of(document: &str) -> String {
-        read(document).unwrap_err()
+        what(read(document).unwrap_err())
+    }
+
+    /// The first line of a fault: what is wrong, without the line quoted.
+    fn what(fault: String) -> String {
+        fault.lines().next().unwrap_or_default().to_owned()
     }
 
     /// The nodes of a document's tree: the page's children.
@@ -1298,9 +1484,11 @@ mod tests {
             "line 2: `\u{ff}` is not a kind of node"
         );
         assert_eq!(
-            Reader::new()
-                .feed(b"document 1 \"\xff\"", true)
-                .unwrap_err(),
+            what(
+                Reader::new()
+                    .feed(b"document 1 \"\xff\"", true)
+                    .unwrap_err()
+            ),
             "line 1: it is not text (UTF-8)"
         );
         for bad in [
@@ -1565,7 +1753,7 @@ mod tests {
         reader.feed(b"box ", false).unwrap();
         assert!(reader.app().is_some());
 
-        let error = |document: &str| app_of(document).unwrap_err();
+        let error = |document: &str| what(app_of(document).unwrap_err());
         assert_eq!(
             error("document 1 app"),
             "line 1: `app` does not say where the app is"
@@ -1643,7 +1831,7 @@ mod tests {
 
     #[test]
     fn says_what_is_wrong_with_an_app_for_part_of_a_page() {
-        let error = |body: &str| islands_of(&format!("document 1 {body}")).unwrap_err();
+        let error = |body: &str| what(islands_of(&format!("document 1 {body}")).unwrap_err());
         let no_inside = "line 1: `app=` goes on a `box`, `row`, `column` or `scroll`: the app \
                          makes what is inside the node, and a `text` node has no inside";
         assert_eq!(error("\"A string\" app=a.wasm"), no_inside);

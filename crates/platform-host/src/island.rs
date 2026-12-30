@@ -672,7 +672,10 @@ impl<H: AppHost> AppHost for IslandHost<H> {
                 return self.inner.update(said);
             }
             // Not something an app says for itself.
-            AppUpdate::Takeover(_) | AppUpdate::Notice(_) | AppUpdate::Lost => return,
+            AppUpdate::Takeover(_)
+            | AppUpdate::Notice(_)
+            | AppUpdate::Lost
+            | AppUpdate::Owner { .. } => return,
         };
         if matches!(state.phase, Phase::Stopped) {
             return;
@@ -730,6 +733,10 @@ impl<H: AppHost> AppHost for IslandHost<H> {
         state.phase = Phase::Catching;
         batch.extend(changes);
         self.inner.update(AppUpdate::Commit(batch));
+        self.inner.update(AppUpdate::Owner {
+            node: self.mount,
+            app: self.url.clone(),
+        });
     }
 
     fn accepts_kept(&self, node: NodeId, event: &Event) -> bool {

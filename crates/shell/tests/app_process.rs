@@ -100,12 +100,12 @@ impl AppProcess {
         }
     }
 
-    /// The next update that is not something an app said for its
-    /// developer to read.
+    /// The next update that changes or ends a page: not what an app said
+    /// for its developer to read, nor which app makes which part.
     fn next_update(&mut self) -> (InstanceId, AppUpdate) {
         loop {
             match self.next_spoken() {
-                (_, AppUpdate::Said(..)) => {}
+                (_, AppUpdate::Said(..) | AppUpdate::Owner { .. }) => {}
                 other => return other,
             }
         }
@@ -1283,6 +1283,7 @@ fn the_islands_of_a_page_each_get_the_answers_to_their_own_requests() {
             }
             (FromApp::Update { instance: 1 }, payload) => match decode_update(&payload) {
                 Some(AppUpdate::Commit(batch)) => tree.apply(batch).unwrap(),
+                Some(AppUpdate::Owner { .. }) => {}
                 other => panic!("expected a commit, got {other:?}"),
             },
             (other, _) => panic!("expected a request or a commit, got {other:?}"),

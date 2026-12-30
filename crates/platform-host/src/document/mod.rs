@@ -250,6 +250,16 @@ impl Reader {
         }
     }
 
+    /// The changes the document has made to nodes it made earlier since
+    /// this was last asked, each summed up in a line for the developer
+    /// tools. A stream's changes are not told apart from its first page.
+    pub fn take_changes(&mut self) -> Vec<String> {
+        match &mut self.format {
+            Inner::Text(reader) => reader.take_changes(),
+            Inner::Stream(_) => Vec::new(),
+        }
+    }
+
     /// The islands the document has named so far, in the order they came.
     pub fn islands(&self) -> &[Island] {
         match &self.format {

@@ -69,6 +69,9 @@ pub enum AppUpdate {
     /// a message it logged, or where it was when it crashed. For the
     /// developer tools; it changes nothing on the page.
     Said(Voice, String),
+    /// Everything inside `node` is now made by the app at `app`, which a
+    /// document gave that part of its page to. For the developer tools.
+    Owner { node: NodeId, app: String },
 }
 
 /// How an app said something.
@@ -86,6 +89,12 @@ pub enum Voice {
     /// One frame of the stack the app was on when it stopped, innermost
     /// first.
     Frame,
+    /// A change a document that goes on arriving made to its page, as the
+    /// document put it.
+    Change,
+    /// An event posted to such a document's server, or what the server
+    /// answered.
+    Posted,
 }
 
 /// What an app is given beyond its interface, and where its output goes.

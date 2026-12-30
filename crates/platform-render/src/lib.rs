@@ -150,6 +150,8 @@ pub struct AppView {
     journal: VecDeque<devtools::Entry>,
     /// How many lines have ever been added to it.
     said: u64,
+    /// The nodes a document gave to apps, and which app each went to.
+    owners: HashMap<NodeId, String>,
     /// When the page was opened, which the journal's times count from.
     opened: std::time::Instant,
     /// How many commits the app has made.
@@ -222,6 +224,7 @@ impl AppView {
             reveal_pending: false,
             journal: VecDeque::new(),
             said: 0,
+            owners: HashMap::new(),
             opened: std::time::Instant::now(),
             commits: 0,
             inspected: None,
@@ -234,6 +237,13 @@ impl AppView {
     fn send(&mut self, id: NodeId, event: Event) {
         self.note(devtools::Entry::event(id, &event));
         (self.send_event)(id, event);
+    }
+
+    /// Writes a remark of the browser's about this page into the developer
+    /// tools' console.
+    pub fn remark(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.note(devtools::Entry::notice(text));
+        cx.notify();
     }
 
     /// Empties the developer tools' console.
@@ -383,6 +393,11 @@ impl AppView {
                 if let Err(error) = self.tree.apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
+                // What the app built differently from the page it took
+                // over is what the page got wrong.
+                for difference in devtools::differences(&before, &self.tree) {
+                    self.note(devtools::Entry::notice(&difference));
+                }
                 for (id, node) in before.nodes() {
                     if node.kind == NodeKind::TextInput {
                         self.tree.set_input_text(id, node.text.clone());
@@ -392,6 +407,12 @@ impl AppView {
             }
             AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
             AppUpdate::Said(voice, text) => self.note(devtools::Entry::said(voice, &text)),
+            AppUpdate::Owner { node, app } => {
+                self.note(devtools::Entry::notice(&format!(
+                    "node {node} and what is inside it are now made by `{app}`"
+                )));
+                self.owners.insert(node, app);
+            }
             AppUpdate::Stopped(reason) => self.stop(reason),
             AppUpdate::Lost => {
                 self.lost = true;

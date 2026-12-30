@@ -21,7 +21,7 @@ use crate::ipc::{
 use crate::island::{Islands, keep_event};
 use crate::storage::Storage;
 use crate::tree::{Mutation, Tree, kind_of};
-use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, start};
+use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, Voice, start};
 
 /// The body of the app process's `main`.
 pub fn run() -> ExitCode {
@@ -159,6 +159,8 @@ struct Post {
 /// The number of the request that posts a document's events. The apps of
 /// islands count up from nothing, and a document has those or this.
 const EVENT_POST: u32 = u32::MAX;
+/// How much of a posted event is passed on for the developer tools.
+const MAX_POST_SHOWN: usize = 512;
 
 /// Where a document's app has got to.
 enum Wanted {
@@ -173,6 +175,11 @@ impl Document {
     /// Shows what a piece of the document added, or says why it cannot be
     /// shown. Returns whether the document is still good.
     fn show(&mut self, read: Result<Vec<Vec<Mutation>>, String>) -> bool {
+        // What it changed is said before the change is made.
+        let changes = self.reader.as_mut().map(Reader::take_changes);
+        for change in changes.unwrap_or_default() {
+            self.host.update(AppUpdate::Said(Voice::Change, change));
+        }
         let shown = read.and_then(|batches| {
             for batch in batches {
                 // Kept here too, to compare with what the app builds.
@@ -184,7 +191,15 @@ impl Document {
             Ok(())
         });
         if let Err(error) = &shown {
-            let reason = format!("This document cannot be shown: {error}.");
+            // What is wrong comes first. The line it is on, if the reader
+            // quoted it, is for whoever wrote the document.
+            let mut lines = error.lines();
+            let what = lines.next().unwrap_or_default();
+            for quoted in lines {
+                let said = AppUpdate::Said(Voice::Error, quoted.to_owned());
+                self.host.update(said);
+            }
+            let reason = format!("This document cannot be shown: {what}.");
             self.host.update(AppUpdate::Stopped(reason));
         }
         shown.is_ok()
@@ -295,6 +310,8 @@ impl Document {
             return;
         };
         self.posting = true;
+        let said: String = post.body.chars().take(MAX_POST_SHOWN).collect();
+        self.host.update(AppUpdate::Said(Voice::Posted, said));
         let request = Request {
             method: crate::Method::Post,
             url: url.to_owned(),
@@ -589,6 +606,20 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     app.send_response(id, response);
                 } else if let Some(document) = documents.get_mut(&instance) {
                     if id == EVENT_POST && document.posting {
+                        let said = match decode_response(&payload) {
+                            Some(Ok(response)) => {
+                                let voice = match response.status {
+                                    200..=299 => Voice::Posted,
+                                    _ => Voice::Warn,
+                                };
+                                (voice, format!("the server answered {}", response.status))
+                            }
+                            Some(Err(why)) => {
+                                (Voice::Warn, format!("the event was not taken: {why}"))
+                            }
+                            None => (Voice::Warn, "the event's answer could not be read".into()),
+                        };
+                        document.host.update(AppUpdate::Said(said.0, said.1));
                         // Whatever the server said, the next may go.
                         document.posting = false;
                         document.post_next();

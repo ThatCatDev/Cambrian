@@ -213,6 +213,14 @@ A compiled stream can do the same: a frame says where events go, each later fram
 
 `examples/live.py` is a whole server for one such page in about two hundred lines of Python: a clock, a count and messages shared by every window that has it open, and a count each window has to itself. `examples/live-go` is the same page in Go, with nothing but the standard library, and laid out as a larger one would be: a package that builds the markup from values, one that serves any page made of components (sessions, events, the stream), and the page itself as a component a file. Any language that can hold a connection open and write text can serve one.
 
+## Finding what is wrong
+
+- `browser-doc check page.page` reads a document as the browser would and builds its page. It prints how many nodes the page has, or what is wrong, with the line quoted and a mark under the word; its exit status says which, so a build can run it over every page.
+- In the browser, the developer tools' Console (`cmd-alt-i`) shows the same fault for a document that cannot be shown.
+- For a live page, the Console's *Stream* button lists what passed between the page and its server: each change that came, in the document's words, beside the commit it made, and each event that was posted with the server's answer. If the connection is lost it says so, and when the page is being asked for again.
+- When an app takes over a page and builds it differently, the Console lists the nodes that differ.
+- In the Tree pane, a node given to an app says which app makes what is inside it.
+
 ## Which to use
 
 | You want | Use |

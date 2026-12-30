@@ -150,6 +150,7 @@ Nodes inside such a node may have `listens=`. An event for one from before the a
 ```sh
 cargo run -p shell --bin browser-doc -- compile page.page page.pagec
 cargo run -p shell --bin browser-doc -- show page.pagec
+cargo run -p shell --bin browser-doc -- check page.page
 ```
 
 The Rust SDK mirrors GPUI's way of writing interfaces. A view re-describes its interface after a change, and the SDK sends only the differences:
@@ -233,8 +234,18 @@ Started with no address, the browser opens the tabs that were open last time. St
 
 `cmd-alt-i`, or `--devtools` on the command line, opens a panel under the page (`--devtools=network` opens it on the requests, `--devtools=console` on what the app says). Tree and Console are for the app or document the tab shows; Network works for web pages too:
 
-- **Tree**: every node, with its kind, text, role and link. Selecting one outlines it in the page and lists what the browser knows about it: its size as laid out, its styles (including those for hovered, pressed and focused), its label, what events it listens for, and how many commands a surface's drawing has. *Pick a node* makes the next click in the page select the node under the pointer instead of reaching the app.
+- **Tree**: every node, with its kind, text, role and link, and for a node a document gave to an app, which app makes what is inside it. Selecting one outlines it in the page and lists what the browser knows about it: its size as laid out, its styles (including those for hovered, pressed and focused), its label, what events it listens for, and how many commands a surface's drawing has. *Pick a node* makes the next click in the page select the node under the pointer instead of reaching the app.
 - **Console**: what the app said, among what it and the browser did to each other, oldest first, each line with the time into the page's life. What the app said is every line it printed to standard output or standard error (`println!` in Rust, `fmt.Println` in Go, and a panic's message), and every message it logged through the `console` interface at one of four levels (`browser_ui::console::warn("…")` with the Rust SDK). What happened is each commit, summed up by kind of change, each event the browser sent, and the browser's own remarks. When an app crashes, the stack it was on is listed innermost first, with each function's name and, if the app was built with debug information, its file and line; frames in the app's own code stand out from those in its language's library. Runs of the same line fold into one with a count. *All*, *App* and *Problems* choose which lines are listed, the filter takes words a line must contain, and *Copy* and *Save…* take what is listed as text. The newest 2000 lines are kept. An app that says more than 400 lines in a second has the rest of that second dropped and counted, and a line longer than 4096 bytes is cut. `examples/console-rs` is an app that prints, logs and crashes when asked to (`console-rs.wasm?panic` crashes as it starts).
+
+  For a document the Console also says what is wrong with it and where. A fault in markup is quoted with a mark under the word it is about:
+
+  ```text
+  4 |     "There" role=banner text-size=20
+    |             ^
+  ✕ stopped: This document cannot be shown: line 4: `banner` is not a role.
+  ```
+
+  `browser-doc check page.page` says the same on the command line, and its exit status says whether the document can be shown, for use in a build. For a live page (*Stream* lists only these, and `--devtools=stream` opens on them) each change the server sent is a line in the document's own words (`⇣ set count "41"`, `⇣ append log: 2 nodes`), next to the commit it made; each event posted is a line (`⇡ {"node":"add","event":"click",…}`) followed by the server's answer; and when the connection is lost the Console says so, and when and for which time the page is being asked for again. When a page's app takes it over and builds something different, the nodes that differ are listed, which is what the prerendered page got wrong.
 
 - **Network**: every request made for the tab. The browser makes the requests of apps and documents itself, so those are shown in full: the probe that finds out what an address serves, the download of the app or document (its size counting up as a document streams in), and each request an app makes, including the ones the browser refused and why. A web page's requests happen inside Chromium, which reports that they were made (method, address, headers, purpose) but not what came back. Columns sort when clicked; the buttons list requests by who made them or only those that failed; the filter takes words the address must contain, `method:`, `status:` (`status:4` is any 4xx), `type:` and `from:`, and a leading `-` to leave matches out. Selecting a request shows its headers, the body sent and received (JSON laid out, bytes as hex, the first 64 KiB kept), and its timing, with buttons to copy its address or a `curl` command that makes it again. The log starts afresh with each page unless *Preserve log* is on, and keeps the newest 1000 requests.
 

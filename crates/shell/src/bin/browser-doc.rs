@@ -2,6 +2,7 @@
 //!
 //!     browser-doc compile page.page page.pagec    markup to a stream of changes
 //!     browser-doc show page.pagec                 what a document says, change by change
+//!     browser-doc check page.page                 whether a document can be shown
 //!     browser-doc render app.wasm <url> page.pagec  the page an app builds, as a document
 //!
 //! `render` starts the app as if it had been loaded from `<url>`, the
@@ -14,8 +15,11 @@
 //! page; `--app=<address>` names it otherwise, and `--start=first-use` has
 //! the browser wait for the page to be used before it starts the app.
 //!
-//! `show` reads either kind of document; a name ending `.pagec` is taken to
-//! be a stream of changes and anything else markup.
+//! `show` and `check` read either kind of document; a name ending `.pagec`
+//! is taken to be a stream of changes and anything else markup. `check`
+//! reads a document as the browser would and builds its page: it says how
+//! large the page is, or what is wrong and on which line, and its exit
+//! status says which, for use in a build.
 
 use std::process::ExitCode;
 
@@ -32,9 +36,11 @@ fn main() -> ExitCode {
     let outcome = match arguments[..] {
         ["compile", from, to] => compile(from, to),
         ["show", path] => show(path),
+        ["check", path] => check(path),
         ["render", app, url, to, ref options @ ..] => render(app, url, to, options),
         _ => Err(
             "usage: browser-doc compile <markup> <stream> | browser-doc show <document> \
+                  | browser-doc check <document> \
                   | browser-doc render <app> <url> <stream> [--app=<address>] [--start=first-use]"
                 .into(),
         ),
@@ -87,6 +93,34 @@ fn render(app: &str, url: &str, to: &str, options: &[&str]) -> Result<(), String
     // refused here.
     document::read(Format::Stream, &document).map_err(|error| format!("{app}: {error}"))?;
     std::fs::write(to, document).map_err(|error| format!("{to}: {error}"))
+}
+
+fn check(path: &str) -> Result<(), String> {
+    let format = match path.ends_with(".pagec") {
+        true => Format::Stream,
+        false => Format::Text,
+    };
+    let whole = document::read_document(format, &read(path)?)
+        .map_err(|error| format!("{path}: {error}"))?;
+    // Reading finds what is wrong with how it is written; building its
+    // page finds the rest (a node put inside itself, say).
+    let mut tree = platform_host::Tree::new();
+    for batch in whole.batches {
+        tree.apply(batch)
+            .map_err(|error| format!("{path}: {error}"))?;
+    }
+    document::check_islands(&tree, &whole.islands).map_err(|error| format!("{path}: {error}"))?;
+    let mut parts = vec![format!("{} nodes", tree.len())];
+    if let Some(app) = whole.app {
+        parts.push(format!("taken over by {}", app.url));
+    }
+    match whole.islands.len() {
+        0 => {}
+        1 => parts.push("1 node given to an app".into()),
+        count => parts.push(format!("{count} nodes given to apps")),
+    }
+    println!("{path}: a document, {}", parts.join(", "));
+    Ok(())
 }
 
 fn show(path: &str) -> Result<(), String> {

@@ -983,9 +983,15 @@ mod tests {
             )
             .unwrap();
         let mut tree = platform_host::Tree::new();
-        let mut show = |tree: &mut platform_host::Tree| match next(&mut updates) {
-            AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
-            other => panic!("expected a commit, got {other:?}"),
+        // What passed between the page and its server, as the developer
+        // tools are told of it.
+        let said = std::cell::RefCell::new(Vec::new());
+        let mut show = |tree: &mut platform_host::Tree| loop {
+            match next(&mut updates) {
+                AppUpdate::Commit(batch) => break tree.apply(batch).unwrap(),
+                AppUpdate::Said(voice, text) => said.borrow_mut().push((voice, text)),
+                other => panic!("expected a commit, got {other:?}"),
+            }
         };
         let page = "document 1\nevents /events?session=7\n\"0\" name=count\n\
                     \"Add\" name=add listens=click\ninput name=message\n\"Plain\" name=plain\n\
@@ -1032,6 +1038,27 @@ mod tests {
             .unwrap();
         show(&mut tree);
         assert!(tree.nodes().any(|(_, node)| node.text == "Added twice"));
+        // The tools were told of each event that went and its answer, and
+        // of each change that came, in the document's own words.
+        use platform_host::Voice;
+        let said = said.into_inner();
+        let posted: Vec<&str> = said
+            .iter()
+            .filter(|(voice, _)| *voice == Voice::Posted)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert_eq!(posted.len(), 4, "{said:?}");
+        assert!(
+            posted[0].starts_with("{\"node\":\"add\",\"event\":\"click\""),
+            "{posted:?}"
+        );
+        assert!(posted[1].starts_with("the server answered 2"), "{posted:?}");
+        let changes: Vec<&str> = said
+            .iter()
+            .filter(|(voice, _)| *voice == Voice::Change)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert_eq!(changes, ["set count \"2\"", "append log: 1 node"]);
 
         // Its server going is not a fault in the page: it stays, and the
         // browser is told so that it can ask again.
@@ -1098,13 +1125,19 @@ mod tests {
         // for each app that could not be had, in whatever order they come.
         let mut tree = platform_host::Tree::new();
         let mut notes = Vec::new();
-        for _ in 0..5 {
+        let mut owners = Vec::new();
+        while notes.len() + owners.len() < 4 {
             match next(&mut updates) {
                 AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
                 AppUpdate::Notice(note) => notes.push(note),
+                // Which app makes which part, for the developer tools.
+                AppUpdate::Owner { node, app } => owners.push((node, app)),
                 other => panic!("expected a commit or a note, got {other:?}"),
             }
         }
+        owners.sort();
+        let apps: Vec<&str> = owners.iter().map(|(_, app)| app.as_str()).collect();
+        assert_eq!(apps, ["counter.wasm", "counter.wasm"]);
         notes.sort();
         assert_eq!(
             notes,

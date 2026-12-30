@@ -43,6 +43,10 @@ pub(crate) enum Kind {
     Error,
     /// One frame of the stack the app was on when it stopped.
     Frame,
+    /// A document that goes on arriving changed its page.
+    Change,
+    /// An event went to such a document's server, or its answer came.
+    Posted,
     /// Why the app stopped.
     Stopped,
 }
@@ -52,8 +56,14 @@ impl Kind {
     pub(crate) fn is_said(self) -> bool {
         !matches!(
             self,
-            Kind::Commit | Kind::Event | Kind::Notice | Kind::Stopped
+            Kind::Commit | Kind::Event | Kind::Notice | Kind::Stopped | Kind::Change | Kind::Posted
         )
+    }
+
+    /// Whether this passed between a document that goes on arriving and
+    /// its server, either way.
+    pub(crate) fn is_stream(self) -> bool {
+        matches!(self, Kind::Change | Kind::Posted)
     }
 
     /// Whether this is something going wrong, or a warning of it.
@@ -77,6 +87,8 @@ impl Kind {
             Kind::Warn => "warn",
             Kind::Error => "error",
             Kind::Frame => "stack",
+            Kind::Change => "change",
+            Kind::Posted => "post",
             Kind::Stopped => "stop",
         }
     }
@@ -112,6 +124,8 @@ impl Entry {
             Voice::Warn => Kind::Warn,
             Voice::Error => Kind::Error,
             Voice::Frame => Kind::Frame,
+            Voice::Change => return Self::new(Kind::Change, format!("⇣ {text}")),
+            Voice::Posted => return Self::new(Kind::Posted, format!("⇡ {text}")),
         };
         Self::new(kind, text.to_owned())
     }
@@ -184,6 +198,73 @@ impl Entry {
     pub(crate) fn stopped(reason: &str) -> Self {
         Self::new(Kind::Stopped, format!("✕ stopped: {reason}"))
     }
+}
+
+/// The most differences between two pages that are listed.
+const MAX_DIFFERENCES: usize = 20;
+
+/// How the page an app built differs from the one it took over, node by
+/// node, in the order of the nodes' numbers. Nothing if they are the same.
+pub(crate) fn differences(before: &Tree, after: &Tree) -> Vec<String> {
+    let mut ids: Vec<NodeId> = before
+        .nodes()
+        .chain(after.nodes())
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut found = Vec::new();
+    for id in ids {
+        let what = match (before.node(id), after.node(id)) {
+            (Some(_), None) => "the app did not build it".to_owned(),
+            (None, Some(node)) => format!("the page did not have this {}", kind_name(node.kind)),
+            (Some(was), Some(is)) => {
+                let mut parts = Vec::new();
+                if was.kind != is.kind {
+                    parts.push(format!(
+                        "was a {}, is a {}",
+                        kind_name(was.kind),
+                        kind_name(is.kind)
+                    ));
+                }
+                // What was typed into an input is the browser's, not a
+                // difference between the two.
+                if was.text != is.text && is.kind != NodeKind::TextInput {
+                    parts.push(format!(
+                        "text was {:?}, is {:?}",
+                        shorten(&was.text),
+                        shorten(&is.text)
+                    ));
+                }
+                let styles = [
+                    (&was.style, &is.style),
+                    (&was.hover_style, &is.hover_style),
+                    (&was.active_style, &is.active_style),
+                    (&was.focus_style, &is.focus_style),
+                ];
+                if styles.iter().any(|(was, is)| was != is) {
+                    parts.push("its style differs".to_owned());
+                }
+                if was.children != is.children {
+                    parts.push("what is inside it differs".to_owned());
+                }
+                if was.semantics != is.semantics || was.link != is.link {
+                    parts.push("its role, label or link differs".to_owned());
+                }
+                if parts.is_empty() {
+                    continue;
+                }
+                parts.join("; ")
+            }
+            (None, None) => continue,
+        };
+        if found.len() == MAX_DIFFERENCES {
+            found.push("… and more".to_owned());
+            break;
+        }
+        found.push(format!("  node {id}: {what}"));
+    }
+    found
 }
 
 fn shorten(text: &str) -> String {
@@ -326,11 +407,17 @@ impl DevTools {
     }
 
     /// Turns to the pane called `name`: `tree`, `console` (or `log`, as it
-    /// used to be called) or `network`. Any other name changes nothing.
+    /// used to be called), `stream` or `network`. Any other name changes
+    /// nothing.
     pub fn show_pane(&mut self, name: &str, cx: &mut Context<Self>) {
         self.pane = match name {
             "tree" => Pane::Tree,
             "console" | "log" => Pane::Console,
+            // The console, on what passes between a page and its server.
+            "stream" => {
+                self.console.show = crate::console_pane::Show::Stream;
+                Pane::Console
+            }
             "network" => Pane::Network,
             _ => return,
         };
@@ -404,7 +491,12 @@ impl DevTools {
             .child(body)
     }
 
-    fn rows(&self, tree: &Tree, selected: Option<NodeId>) -> (Vec<Row>, bool) {
+    fn rows(
+        &self,
+        tree: &Tree,
+        selected: Option<NodeId>,
+        owners: &std::collections::HashMap<NodeId, String>,
+    ) -> (Vec<Row>, bool) {
         let mut rows = Vec::new();
         let mut stack = vec![(ROOT, 0)];
         while let Some((id, depth)) = stack.pop() {
@@ -418,7 +510,7 @@ impl DevTools {
             rows.push(Row {
                 id,
                 depth,
-                label: row_label(id, node),
+                label: row_label(id, node, owners.get(&id)),
                 has_children: !node.children.is_empty(),
                 collapsed,
                 selected: selected == Some(id),
@@ -431,7 +523,7 @@ impl DevTools {
     }
 }
 
-fn row_label(id: NodeId, node: &Node) -> String {
+fn row_label(id: NodeId, node: &Node, owner: Option<&String>) -> String {
     let mut label = format!("{} #{id}", kind_name(node.kind));
     if id == ROOT {
         label.push_str(" (root)");
@@ -446,6 +538,9 @@ fn row_label(id: NodeId, node: &Node) -> String {
     {
         label.push_str(&format!(" [{role}]"));
     }
+    if let Some(app) = owner {
+        label.push_str(&format!(" ⟵ made by {app}"));
+    }
     if node.link.is_some() {
         label.push_str(" → link");
     }
@@ -458,6 +553,15 @@ fn details(id: NodeId, node: &Node, tree: &Tree, app: &AppView) -> Vec<(String, 
     let mut add = |name: &str, value: String| lines.push((name.to_owned(), value));
     if let Some(parent) = tree.parent(id) {
         add("inside", format!("#{parent}"));
+    }
+    // The nearest node above it, or itself, that was given to an app.
+    let mut above = Some(id);
+    while let Some(at) = above {
+        if let Some(owner) = app.owners.get(&at) {
+            add("made by", format!("{owner} (given #{at})"));
+            break;
+        }
+        above = tree.parent(at);
     }
     if !node.children.is_empty() {
         add("children", node.children.len().to_string());
@@ -536,7 +640,7 @@ impl Render for DevTools {
         let app = app.read(cx);
         let picking = app.picking;
         let selected = app.inspected;
-        let (rows, cut_short) = self.rows(&app.tree, selected);
+        let (rows, cut_short) = self.rows(&app.tree, selected, &app.owners);
         let detail = selected
             .and_then(|id| Some((id, app.tree.node(id)?)))
             .map(|(id, node)| details(id, node, &app.tree, app));
@@ -696,6 +800,54 @@ mod tests {
             "← commit: 2 create, 1 text, 1 listen"
         );
         assert_eq!(Entry::commit(2, &[]).text, "← commit: nothing changed");
+    }
+
+    #[test]
+    fn a_takeover_lists_what_the_app_built_differently() {
+        let text = |id, text: &str| {
+            vec![
+                Mutation::CreateNode {
+                    id,
+                    kind: NodeKind::Text,
+                },
+                Mutation::SetText {
+                    id,
+                    text: text.into(),
+                },
+                Mutation::AppendChild {
+                    parent: ROOT,
+                    child: id,
+                },
+            ]
+        };
+        let page = |texts: &[(NodeId, &str)]| {
+            let mut tree = Tree::new();
+            for (id, said) in texts {
+                tree.apply(text(*id, said)).unwrap();
+            }
+            tree
+        };
+        let before = page(&[(1, "Count"), (2, "0"), (3, "old")]);
+        // The same page again is no difference at all.
+        assert_eq!(
+            differences(&before, &page(&[(1, "Count"), (2, "0"), (3, "old")])),
+            [""; 0]
+        );
+        let after = page(&[(1, "Count"), (2, "41"), (4, "new")]);
+        assert_eq!(
+            differences(&before, &after),
+            [
+                "  node 0: what is inside it differs",
+                "  node 2: text was \"0\", is \"41\"",
+                "  node 3: the app did not build it",
+                "  node 4: the page did not have this text",
+            ]
+        );
+        // A page that differs everywhere is not listed for ever.
+        let many: Vec<(NodeId, &str)> = (1..100).map(|id| (id, "x")).collect();
+        let listed = differences(&Tree::new(), &page(&many));
+        assert_eq!(listed.len(), MAX_DIFFERENCES + 1);
+        assert_eq!(listed.last().unwrap(), "… and more");
     }
 
     #[test]

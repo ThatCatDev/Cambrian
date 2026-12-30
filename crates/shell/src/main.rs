@@ -782,6 +782,14 @@ impl Browser {
         };
         self.lost.insert(id, (now, tries));
         let wait = std::time::Duration::from_secs(1 << tries.min(5)).min(RECONNECT_AT_MOST);
+        let remark = match (wait.as_secs(), tries) {
+            (1, 0) => "Asking for the page again in 1 second.".to_owned(),
+            (seconds, tries) => format!(
+                "Asking for the page again in {seconds} seconds (try {}).",
+                tries + 1
+            ),
+        };
+        view.update(cx, |view, cx| view.remark(&remark, cx));
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |this, window, cx| {
