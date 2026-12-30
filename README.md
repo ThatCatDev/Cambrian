@@ -27,6 +27,7 @@ How it works is explained, with diagrams, in [`docs/`](docs/README.md): the proc
 | `examples/counter-rs`, `examples/counter-go` | The same counter app in Rust (with the SDK) and Go (raw interface). |
 | `examples/console-rs` | An app that prints, logs and crashes on request, to try the developer tools on. |
 | `examples/sketch-rs` | A drawing pad: an app that draws in a surface. |
+| `examples/spinner-rs` | Spinners: still pictures in surfaces, each turned by the browser from one animation style. |
 | `examples/docs` | Documents: pages with no code. |
 
 ### Pages
