@@ -113,6 +113,16 @@ pub mod motion {
         1.0 - (1.0 - delta).powi(5)
     }
 
+    /// A panel coming into view: it fades in as it opens. `id` is the
+    /// panel's own, so that it plays once each time the panel is opened.
+    pub fn arriving<E>(id: impl Into<gpui::ElementId>, panel: E) -> gpui::AnimationElement<E>
+    where
+        E: gpui::IntoElement + gpui::Styled + 'static,
+    {
+        use gpui::AnimationExt as _;
+        panel.with_animation(id, once(PANEL), |panel, along| panel.opacity(along))
+    }
+
     /// Something that happens once.
     pub fn once(duration: Duration) -> Animation {
         Animation::new(duration).with_easing(ease)

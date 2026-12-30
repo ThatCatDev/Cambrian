@@ -1927,7 +1927,7 @@ impl Browser {
                     .position(at)
                     .anchor(gpui::Anchor::TopLeft)
                     .snap_to_window_with_margin(px(6.0))
-                    .child(panel),
+                    .child(design::motion::arriving("tab-menu-in", panel)),
             )
             .with_priority(1),
         )
@@ -2321,7 +2321,7 @@ impl Browser {
             .border_1()
             .border_color(look.edge)
             .bg(look.sheet)
-            .shadow_lg()
+            .shadow(look.shadow())
             .children(rows);
         Some(
             div()
@@ -2391,7 +2391,7 @@ impl Browser {
             .border_1()
             .border_color(look.edge)
             .bg(look.sheet)
-            .shadow_lg()
+            .shadow(look.shadow())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.site_info_open = false;
                 this.site_info_closed = Some(std::time::Instant::now());
@@ -2415,7 +2415,7 @@ impl Browser {
                     gpui::anchored()
                         .anchor(gpui::Anchor::TopLeft)
                         .snap_to_window_with_margin(px(6.0))
-                        .child(panel),
+                        .child(design::motion::arriving("site-info-in", panel)),
                 )
                 .with_priority(1),
             ),
@@ -2451,7 +2451,7 @@ impl Browser {
                 .border_1()
                 .border_color(look.edge)
                 .bg(look.sheet)
-                .shadow_lg()
+                .shadow(look.shadow())
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.menu_open = false;
                     this.menu_closed = Some(std::time::Instant::now());
@@ -2545,7 +2545,7 @@ impl Browser {
                     gpui::anchored()
                         .anchor(gpui::Anchor::TopRight)
                         .snap_to_window_with_margin(px(6.0))
-                        .child(panel),
+                        .child(design::motion::arriving("menu-in", panel)),
                 )
                 .with_priority(1),
             ),
