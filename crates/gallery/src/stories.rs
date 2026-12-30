@@ -829,6 +829,32 @@ fn buttons(look: Theme, frame: Theme) -> Vec<AnyElement> {
         ),
         specimen(
             frame,
+            "Switched on",
+            "A word that turns something on and off. On, it is written in the accent and filled like a field; several can be on at once without competing with the thing to press.",
+            on(look.sheet, look, frame).children([
+                state(
+                    look,
+                    "off",
+                    Button::new("off", "Preserve log", look).weight(Weight::Quiet),
+                ),
+                state(
+                    look,
+                    "on",
+                    Button::new("on", "Preserve log", look)
+                        .weight(Weight::Quiet)
+                        .selected(true),
+                ),
+                state(
+                    look,
+                    "on, edged",
+                    Button::new("on-plain", "Pick", look)
+                        .weight(Weight::Plain)
+                        .selected(true),
+                ),
+            ]),
+        ),
+        specimen(
+            frame,
             "With an icon",
             "Only when the icon says something the word does not.",
             on(look.sheet, look, frame).items_center().children([

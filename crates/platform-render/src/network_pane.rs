@@ -337,15 +337,7 @@ impl DevTools {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
-        self.weighted_button(
-            id,
-            label,
-            // One that is on is filled with the accent, as the thing to
-            // press is: either way it is what the eye should find.
-            if lit { Weight::Main } else { Weight::Quiet },
-            cx,
-            act,
-        )
+        self.weighted_button(id, label, Weight::Quiet, lit, cx, act)
     }
 
     /// A button in a toolbar that is the thing to press.
@@ -356,7 +348,7 @@ impl DevTools {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
-        self.weighted_button(id, label, Weight::Main, cx, act)
+        self.weighted_button(id, label, Weight::Main, false, cx, act)
     }
 
     /// A button beside something in a pane, with an edge: any other thing
@@ -369,8 +361,7 @@ impl DevTools {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
-        let weight = if lit { Weight::Main } else { Weight::Plain };
-        self.weighted_button(id, label, weight, cx, act)
+        self.weighted_button(id, label, Weight::Plain, lit, cx, act)
     }
 
     /// The design system's button, as small as the tools' rows are.
@@ -379,11 +370,13 @@ impl DevTools {
         id: &'static str,
         label: impl Into<SharedString>,
         weight: Weight,
+        lit: bool,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
         let button = Button::new(id, label, self.theme)
             .weight(weight)
+            .selected(lit)
             .on_click(cx.listener(move |this, _, _, cx| {
                 act(this, cx);
                 cx.notify();

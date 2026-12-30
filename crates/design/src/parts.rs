@@ -331,6 +331,7 @@ pub struct Button {
     enabled: bool,
     hovered: bool,
     on_click: Option<OnClick>,
+    selected: bool,
 }
 
 impl Button {
@@ -340,6 +341,7 @@ impl Button {
             name: None,
             label: label.into(),
             theme,
+            selected: false,
             weight: Weight::Plain,
             icon: None,
             enabled: true,
@@ -383,6 +385,12 @@ impl Button {
         self
     }
 
+    /// Whether what it switches is on.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
     pub fn element(self) -> Stateful<Div> {
         let theme = self.theme;
         let (fill, lit, ink, edge) = match self.weight {
@@ -394,6 +402,18 @@ impl Button {
             ),
             Weight::Plain => (Some(theme.pill), theme.hover, theme.text, Some(theme.edge)),
             Weight::Quiet => (None, theme.hover, theme.text, None),
+        };
+        // One that is switched on is filled like a field and written in the
+        // accent: found at a glance, without shouting as the thing to press
+        // does, since several may be on at once.
+        let (fill, lit, ink, edge) = match self.selected && self.weight != Weight::Main {
+            true => (
+                Some(theme.pill),
+                theme.hover,
+                theme.accent,
+                Some(theme.edge),
+            ),
+            false => (fill, lit, ink, edge),
         };
         // One that cannot be pressed keeps its shape and loses its colour.
         let (fill, ink, edge) = match self.enabled {
@@ -441,6 +461,10 @@ impl Button {
                     .focusable()
                     .tab_stop(true)
                     .focus_visible(|style| style.shadow(theme.ring()))
+                    // As for every part: a press leaves the keyboard be.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
             })
             .role(gpui::Role::Button)
     }
