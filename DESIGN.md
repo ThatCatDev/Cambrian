@@ -117,11 +117,19 @@ The source of truth is the `design` crate (`crates/design`). This file describes
 
 The direction is **Monoline, tinted by the page**. The browser has one row above the page, forty points tall: back, forward and home, the tabs, and the menu. The active tab is the address field, so there is no separate tab strip and toolbar. The row takes a shade of the page under it, so the bar and the page read as one thing and nearly all of the window is the page.
 
+At rest the field is the tab: the site's picture, the page's title, and the site after it, which is never hidden. Under the pointer, or while typing, it is the address, and its star and reload buttons show; they keep their places while hidden, so nothing moves. A new tab opens on a page of the browser's own in the bar's colour, with a way into the address field, the pages kept and the ones lately visited.
+
 It is an interface for getting somewhere and then getting out of the way. Precision and restraint over expression: familiar controls, the system's own typeface, one accent, and colour kept for things that mean something (a secure page, a warning, the thing to press).
 
 ## Colors
 
-There is no fixed light or dark theme. `Theme::of(page)` takes the colour of the top of the page and works every other colour out from it. The frontmatter lists the result at the two ends: `night-*` with no page at all (the browser's own dark, for a new tab and the browser's own pages) and `white-*` over a white page.
+There is no fixed light or dark theme. `Theme::of(page)` takes the colour of the top of the page and works every other colour out from it. The frontmatter lists the result at the two ends: `night-*` with no page while the system is dark and `white-*` over a white page.
+
+Where the page's colour comes from, in order: the colour the page names for the browser (`<meta name="theme-color">`, with its light and dark variants, followed as it changes); the background an app or document gives its outermost node; the colour seen at the page's top edge; and with none of those (a new tab, the browser's own pages), `Theme::of_system(dark)`, the system's light or dark. The developer tools are always in the system's. When the page changes, the bar eases from one colour to the next.
+
+A window that is not the one in use is drawn with `Theme::resting()`: the text falls back to `dim` and the accent goes quiet, as the system's own title bars do.
+
+**Glass** is a choice in the menu, off by default: the window lets what is behind it show through, blurred, and the bar is the page's tint laid over that at 78 parts in 100. The text is chosen for the tint at full strength, so the contrast rule below is promised only for the solid bar.
 
 How the colours are made:
 
@@ -143,7 +151,9 @@ How the colours are made:
 
 The system's own face, so the bar looks like it belongs to the machine it runs on. Three sizes: 20 for the heading of one of the browser's own pages, 14 for everything, 12 for notes, shortcuts and second lines. Weight (regular, medium, semibold) says what matters within a size.
 
-A fixed-width face (Menlo) is for what is read character by character: code, addresses and numbers in the developer tools. It is not used to make something look technical.
+A fixed-width face (`text::MONO_FACE`: Menlo, Consolas or DejaVu Sans Mono by system) is for what is read character by character: code, addresses and numbers in the developer tools. It is not used to make something look technical. The tools' labels, tabs and headings are in the system's face.
+
+Lines are 1.25 times the size where text is a label and 1.45 where it is read. Numbers that change in place or sit in a column (a zoom, a count of matches, sizes and times) use tabular numerals, `text::numerals()`, so they do not shift.
 
 In an address the site is in `text` and the rest in `dim`, so the part that says where you are is the part that is read.
 
@@ -151,11 +161,19 @@ In an address the site is in `text` and the rest in `dim`, so the part that says
 
 A four-point grid with two half steps: 2, 4, 6, 8, 10, 12, 16, 24. Tight inside a group (4 between controls in a row, 8 between the parts of one control) and wide between groups (16, 24).
 
-Heights: the bar is 40. A control on the bar or in a panel is 28, leaving 6 above and below. A button that steps a number is 24, a control inside a field is 20, and the smallest thing that can be pressed is 16.
+Heights: the bar is 40. A control on the bar or in a panel is 28, leaving 6 above and below. A button that steps a number is 24, a control inside a field is 20, and the smallest thing that is drawn to be pressed is 16. Whatever its drawing, nothing that can be pressed takes less than 24 by 24 of the pointer.
+
+The field takes the room the bar has, to 720. Tabs give way to each other, each down to its picture alone (34), before the strip scrolls, so the buttons after it are never pushed off.
 
 ## Elevation & Depth
 
-Two levels. The bar and what is on it are flat: a one-point `line` under the bar is all that separates it from the page. Panels that drop from the bar (the menu, what is known of a site, suggestions) float over the page on `sheet`, with a one-point `edge` and a soft offset shadow. Nothing else has a shadow.
+Two levels. The bar and what is on it are flat: a one-point `line` under the bar is all that separates it from the page. Panels that drop from the bar (the menu, what is known of a site, suggestions) float over the page on `sheet`, with a one-point `edge` and the one shadow there is, `Theme::shadow()`. Nothing else has a shadow.
+
+The focus ring, `Theme::ring()`, is two points of the accent around whatever the keyboard is on. It shows for the keyboard only, not for a press.
+
+## Motion
+
+Three durations, one ease-out (`design::motion`): 160 ms for a panel, 260 ms for the bar's colour going from one page's to the next, 1400 ms for one sweep of the loading line. Motion says that something changed or is under way; nothing moves for its own sake, and when the system asks for less motion the colour is simply taken and the loading line stands still.
 
 ## Shapes
 
@@ -168,16 +186,18 @@ Icons are drawn on a sixteen-point square with a 1.5-point line, round caps and 
 Each is in `crates/design/src/parts.rs` and has a story in the gallery.
 
 ### Icon buttons
-`IconButton`, in four fits. **Bar**: 28, as strong as text, `pill` behind it under the pointer or while what it opens is open. **Step**: 24 with an edge, for stepping a number in a panel. **Field**: 20, `dim` until the pointer comes. **Tab**: 16, closes the tab it is in. One that cannot be used is drawn in `off` and does nothing.
+`IconButton`, in four fits. **Bar**: 28, as strong as text, `pill` behind it under the pointer or while what it opens is open. **Step**: 24 with an edge, for stepping a number in a panel. **Field**: 20, `dim` until the pointer comes. **Tab**: 16, closes the tab it is in. One that cannot be used is drawn in `off` and does nothing. Each has a name, read by a screen reader and shown with its shortcut in a `Tip` when the pointer rests on it. Every part that can be pressed is reached with Tab and pressed with Return or Space, and a press with the pointer leaves the keyboard where it was.
 
 ### Buttons
-`Button`, in three weights. **Main** is filled with the accent: the answer the browser expects, at most one in a group, and last. **Plain** is `pill` with an edge: any other answer. **Quiet** has no fill until the pointer comes. An icon goes before the words only when it says something they do not.
+`Button`, in three weights. **Main** is filled with the accent: the answer the browser expects, at most one in a group, and last. **Plain** is `pill` with an edge: any other answer. **Quiet** has no fill until the pointer comes. A Plain or Quiet button that switches something on and off is `selected` while it is on: filled like a field and written in the accent, so that several can be on at once without competing with the Main one. An icon goes before the words only when it says something they do not.
 
 ### Fields
 `Field` is `pill` with an `edge`, which takes the accent while typing goes there and a signal's colour when something is wrong with what was typed. The address field starts with a `TrustMark`: a lock in `good` for a page that came over an encrypted connection, an open lock and the words "Not secure" in `warning` for one that did not, and a quiet mark for this machine.
 
 ### Tabs
-`Tab` is a tab that is not being looked at: the site's picture (or a dot in the accent while it loads), its title in `dim`, and a close button. At most 150 wide; a long title is cut short. The tab being looked at is the address field.
+`Tab` is a tab that is not being looked at: the site's picture (or a dot in the accent while it loads), its title in `dim`, and a close button. At most 150 wide; a long title is cut off, and the close button shows only under the pointer, over the end of the title. A site with no picture has a globe; one kept from an earlier visit is shown before the tab loads. A tab can also say: a speaker while its page makes a sound and a crossed one when silenced (`Sound`), a warning in place of the picture when the page has stopped working (`TabMark::Fault`), and pinned, when it is its picture alone at the start of the strip. The tab being looked at is the address field.
+
+While the page on screen loads, a two-point line in the accent runs along the bottom of the bar.
 
 ### Panels and menus
 `panel()` is the floating surface; `MenuRow` is one thing a menu offers, with the keys that do the same at the end in `dim`; `rule()` divides groups.

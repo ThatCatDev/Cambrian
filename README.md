@@ -244,7 +244,11 @@ cargo run -p design --example tokens ffffff            # the colours over a page
 
 The gallery lists its stories down the side, and the row along the top chooses the page colour the parts are shown over. `--size=WIDTHxHEIGHT` sets the window's size.
 
-So far the bar, the menu's rows and the permission question are built from these parts. The developer tools, the history, bookmarks and settings pages, the find bar and the downloads list still draw themselves with colours of their own.
+All of the browser's own interface is built from these parts: the bar, its menus and questions, the new tab page, history, bookmarks and settings, the find bar, downloads, and the developer tools.
+
+The bar takes its colour from the page: the colour the page names with `<meta name="theme-color">` if it names one, else the background an app or document gives its outermost node, else what is seen at the page's top edge, else the system's light or dark. *See-through bar* in the menu lets what is behind the window show through the bar; it is off unless chosen.
+
+Sites' pictures are kept, small, in `icons` beside the history (at most 400 sites), and shown wherever a place is listed. A tab's own menu (a secondary press on it) pins it, closes it, or closes the others.
 
 ### Developer tools
 
