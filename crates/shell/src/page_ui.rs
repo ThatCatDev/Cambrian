@@ -2,6 +2,10 @@
 //! of what was pressed on, where a link goes, the files being saved, and
 //! the pointer's shape.
 
+use design::{
+    Chip, EDGE, Fit, Glyph, Icon, IconButton, MenuRow, Meter, Tone, radius, size, space, text,
+};
+
 use super::*;
 use engine_ipc::{Cursor, DownloadState, Edit};
 use tab::{Download, PageMenu};
@@ -24,6 +28,13 @@ pub fn cursor_style(cursor: Cursor) -> gpui::CursorStyle {
         Cursor::ResizeLeftRight => Style::ResizeLeftRight,
         Cursor::ResizeUpDown => Style::ResizeUpDown,
     }
+}
+
+/// A part that can be reached with the keyboard takes the keyboard when it
+/// is pressed with the pointer. One that goes away once pressed would take
+/// the keyboard away with it, so a press on these leaves it where it was.
+pub(crate) fn keys_stay(part: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    part.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 /// What a row of a page's menu does.
@@ -272,16 +283,24 @@ impl Browser {
         let tab = self.active_tab();
         let rows = menu_rows(menu, (tab.can_go_back(), tab.can_go_forward()));
         // Kept inside the page: a menu asked for near an edge opens away from it.
-        let (width, row_height) = (232.0, 28.0);
+        let width = 232.0;
+        let (row_height, rule_height) = (
+            f32::from(size::CONTROL),
+            f32::from(size::RULE + space::TIGHT * 2.0),
+        );
+        let around = f32::from((space::TIGHT + EDGE) * 2.0);
         let height: f32 = rows
             .iter()
-            .map(|row| if row.is_some() { row_height } else { 9.0 })
+            .map(|row| match row {
+                Some(_) => row_height,
+                None => rule_height,
+            })
             .sum::<f32>()
-            + 10.0;
+            + around;
         let room = self.page_bounds.size;
         let left = menu.x.min(f32::from(room.width) - width - 4.0).max(4.0);
         let top = menu.y.min(f32::from(room.height) - height - 4.0).max(4.0);
-        let panel = div()
+        let panel = design::panel(look)
             .id("page-menu")
             .debug_selector(|| "page-menu".into())
             .occlude()
@@ -289,42 +308,25 @@ impl Browser {
             .left(px(left))
             .top(px(top))
             .w(px(width))
-            .py(px(5.0))
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(look.edge)
-            .bg(look.sheet)
-            .shadow_lg()
+            .py(space::TIGHT)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.page_menu = None;
                 cx.notify();
             }))
             .children(rows.into_iter().enumerate().map(|(at, row)| {
                 match row {
-                    None => div().my_1().h(px(1.0)).bg(look.line).into_any_element(),
-                    Some((act, name, usable)) => div()
-                        .id(("page-menu-row", at))
-                        .debug_selector(move || format!("page-menu-{act:?}"))
-                        .mx_1()
-                        .px_2p5()
-                        .h(px(row_height))
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .text_sm()
-                        .truncate()
-                        .text_color(if usable { look.text } else { look.off })
-                        .when(usable, |row| {
-                            row.hover(|style| style.bg(look.hover))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.do_menu(act, window, cx);
-                                }))
-                        })
-                        .child(name)
-                        .into_any_element(),
+                    None => design::rule(look).my(space::TIGHT).into_any_element(),
+                    Some((act, name, usable)) => keys_stay(
+                        MenuRow::new(("page-menu-row", at), name, look)
+                            .enabled(usable)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.do_menu(act, window, cx);
+                            }))
+                            .element()
+                            .debug_selector(move || format!("page-menu-{act:?}")),
+                    )
+                    .into_any_element(),
                 }
             }));
         Some(gpui::deferred(panel).with_priority(2))
@@ -341,14 +343,14 @@ impl Browser {
                 .left_0()
                 .bottom_0()
                 .max_w(gpui::relative(0.6))
-                .px_2()
-                .py_0p5()
-                .rounded_tr_md()
-                .border_t_1()
-                .border_r_1()
+                .px(space::BASE)
+                .py(space::HAIR)
+                .rounded_tr(radius::CONTROL)
+                .border_t(EDGE)
+                .border_r(EDGE)
                 .border_color(look.edge)
                 .bg(look.sheet)
-                .text_xs()
+                .text_size(text::SMALL)
                 .text_color(look.dim)
                 .truncate()
                 .child(link),
@@ -368,7 +370,34 @@ impl Browser {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| download.path.clone());
-            let failed = download.state == DownloadState::Failed;
+            // How it stands: a failure is said in a word and its colour, a
+            // file that is all here is ticked, and one on its way has a
+            // line that fills (or, with no telling how big it is, runs).
+            let state = match download.state {
+                DownloadState::Failed => Chip::new("Failed", look)
+                    .tone(Tone::Danger)
+                    .into_any_element(),
+                DownloadState::Complete | DownloadState::Arriving => div()
+                    .flex()
+                    .items_center()
+                    .gap(space::TIGHT)
+                    .text_size(text::SMALL)
+                    // The sizes change in place as the file arrives.
+                    .font_features(text::numerals())
+                    .text_color(look.dim)
+                    .when(download.state == DownloadState::Complete, |state| {
+                        state.child(Glyph::new(Icon::Check, look.good).small())
+                    })
+                    .child(progress(download))
+                    .into_any_element(),
+            };
+            let arriving = (download.state == DownloadState::Arriving).then(|| {
+                let done = download
+                    .total
+                    .filter(|total| *total > 0)
+                    .map(|total| download.received as f32 / total as f32);
+                div().pt(space::HAIR).child(Meter::new(done, look))
+            });
             div()
                 .id(("download", download.id as usize))
                 .debug_selector({
@@ -377,22 +406,27 @@ impl Browser {
                 })
                 .flex()
                 .flex_col()
+                .gap(space::HAIR)
                 .min_w_0()
                 .max_w(px(260.0))
-                .px_2p5()
-                .py_1()
-                .rounded_md()
+                .px(space::ROOMY)
+                .py(space::TIGHT)
+                .rounded(radius::CONTROL)
+                .border(EDGE)
+                .border_color(look.edge)
                 .bg(look.pill)
                 .hover(|style| style.bg(look.hover))
                 // A press shows the file where it was saved.
                 .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
-                .child(div().text_sm().truncate().text_color(look.text).child(name))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(if failed { look.warning } else { look.dim })
-                        .child(progress(download)),
+                        .text_size(text::BODY)
+                        .truncate()
+                        .text_color(look.text)
+                        .child(name),
                 )
+                .child(state)
+                .children(arriving)
         });
         Some(
             div()
@@ -401,31 +435,25 @@ impl Browser {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_2()
-                .px_3()
-                .py_1p5()
+                .gap(space::BASE)
+                .px(space::PANEL)
+                .py(space::SNUG)
                 .bg(look.bar)
-                .border_t_1()
+                .border_t(EDGE)
                 .border_color(look.line)
                 .children(files)
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .id("downloads-close")
-                        .debug_selector(|| "downloads-close".into())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size_5()
-                        .rounded_sm()
-                        .text_color(look.dim)
-                        .hover(|style| style.bg(look.edge).text_color(look.text))
+                .child(keys_stay(
+                    IconButton::new("downloads-close", Icon::Close, look)
+                        .named("downloads-close")
+                        .label("Hide downloads")
+                        .fit(Fit::Field)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.downloads_shown = false;
                             cx.notify();
                         }))
-                        .child("×"),
-                ),
+                        .element(),
+                )),
         )
     }
 }

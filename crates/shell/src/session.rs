@@ -4,6 +4,9 @@
 
 use std::path::Path;
 
+use design::{Button, Glyph, Icon, Theme, Weight, radius, size, space, text};
+use gpui::FontWeight;
+
 use super::*;
 
 /// How many closed tabs can be brought back.
@@ -17,17 +20,25 @@ pub struct DraggedTab {
 }
 
 impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // What is dragged is drawn on its own, away from the bar, and is
+        // not told the bar's colours: it takes the system's light or dark.
+        let look = Theme::of_system(matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        ));
         div()
-            .max_w(px(150.0))
-            .h_7()
-            .px_2()
+            .max_w(design::Tab::WIDEST)
+            .h(size::CONTROL)
+            .px(space::BASE)
             .flex()
             .items_center()
-            .rounded_md()
-            .bg(rgb(0x3a3a3a))
-            .text_sm()
-            .text_color(rgb(0xe6e6e6))
+            .rounded(radius::CONTROL)
+            .border(design::EDGE)
+            .border_color(look.edge)
+            .bg(look.pill)
+            .text_size(text::BODY)
+            .text_color(look.text)
             .opacity(0.9)
             .child(div().truncate().child(self.label.clone()))
     }
@@ -197,6 +208,7 @@ impl Browser {
             }
             (None, None) => return None,
         };
+        let look = self.palette(cx);
         Some(
             div()
                 .id("trouble")
@@ -206,44 +218,56 @@ impl Browser {
                 .size_full()
                 .flex()
                 .justify_center()
-                .bg(rgb(0x1e1e1e))
+                .bg(look.bar)
+                .text_color(look.text)
                 .child(
                     div()
                         .mt(px(120.0))
                         .w(px(460.0))
+                        .max_w_full()
+                        .px(space::APART)
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        .child(div().text_xl().text_color(rgb(0xf0f0f0)).child(heading))
+                        .gap(space::PANEL)
                         .child(
                             div()
-                                .text_sm()
-                                .line_height(px(21.0))
-                                .text_color(rgb(0xb4b4b4))
+                                .flex()
+                                .items_center()
+                                .gap(space::BASE)
+                                .child(Glyph::new(Icon::Warning, look.warning))
+                                .child(
+                                    div()
+                                        .text_size(text::TITLE)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(heading),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::BODY)
+                                .line_height(gpui::relative(text::LINE))
+                                .text_color(look.dim)
                                 .child(detail),
                         )
-                        .children(
-                            code.map(|code| div().text_xs().text_color(rgb(0x7a7a7a)).child(code)),
-                        )
+                        // The engine's own name for what went wrong, to
+                        // look up or pass on: read letter by letter.
+                        .children(code.map(|code| {
+                            div()
+                                .text_size(text::SMALL)
+                                .font_family(text::MONO_FACE)
+                                .text_color(look.dim)
+                                .child(code)
+                        }))
                         .children(again.map(|url| {
-                            div().flex().mt_2().child(
-                                div()
-                                    .id("try-again")
-                                    .debug_selector(|| "try-again".into())
-                                    .px_3()
-                                    .h_8()
-                                    .flex()
-                                    .items_center()
-                                    .rounded_md()
-                                    .bg(rgb(0x3b6fd4))
-                                    .hover(|style| style.bg(rgb(0x4a7fe6)))
-                                    .text_sm()
-                                    .text_color(rgb(0xffffff))
+                            div().flex().mt(space::BASE).child(page_ui::keys_stay(
+                                Button::new("try-again", "Try again", look)
+                                    .named("try-again")
+                                    .weight(Weight::Main)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.navigate(this.active, url.clone(), false, window, cx);
                                     }))
-                                    .child("Try again"),
-                            )
+                                    .element(),
+                            ))
                         })),
                 ),
         )

@@ -3,6 +3,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use design::{Button, EDGE, Field, Glyph, Icon, IconButton, Weight, radius, size, space, text};
+use gpui::FontWeight;
+
 use super::*;
 use prefs::SEARCHERS;
 
@@ -99,30 +102,42 @@ impl Browser {
     fn render_sheet_field(
         &self,
         hint: &'static str,
+        mark: Icon,
+        look: Palette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let focused = self.sheet_focus.is_focused(window);
         let colours = text_edit::Colours {
-            text: rgb(0xf0f0f0).into(),
-            selection: rgb(0x2f5fb3).into(),
-            caret: rgb(0xf0f0f0).into(),
+            text: look.text.into(),
+            selection: look.selection.into(),
+            caret: look.text.into(),
         };
-        div()
-            .id("sheet-field")
+        Field::new("sheet-field", look)
+            .focused(focused)
+            .child(Glyph::new(mark, look.dim).small())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .when(self.sheet_edit.text().is_empty(), |field| {
+                        field.child(div().absolute().left_0().text_color(look.dim).child(hint))
+                    })
+                    .child(text_edit::field(
+                        &self.sheet_edit,
+                        focused,
+                        colours,
+                        &self.sheet_drawn,
+                    )),
+            )
+            .element()
             .debug_selector(|| "sheet-field".into())
-            .relative()
             .flex_1()
             .min_w_0()
-            .h_8()
-            .px_2p5()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(if focused { 0x4a7fe6 } else { 0x3a3a3a }))
-            .bg(rgb(0x262626))
-            .text_sm()
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -137,21 +152,6 @@ impl Browser {
                     cx.notify();
                 }),
             )
-            .when(self.sheet_edit.text().is_empty(), |field| {
-                field.child(
-                    div()
-                        .absolute()
-                        .left(px(10.0))
-                        .text_color(rgb(0x7a7a7a))
-                        .child(hint),
-                )
-            })
-            .child(text_edit::field(
-                &self.sheet_edit,
-                focused,
-                colours,
-                &self.sheet_drawn,
-            ))
     }
 
     pub(crate) fn render_sheet(
@@ -160,31 +160,37 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let sheet = self.sheet?;
-        let (text, dim, faint, line) = (0xf0f0f0, 0xb4b4b4, 0x7a7a7a, 0x333333);
-        let button = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex_none()
-                .px_3()
-                .h_8()
-                .flex()
-                .items_center()
-                .rounded_md()
-                .bg(rgb(0x333333))
-                .hover(|style| style.bg(rgb(0x404040)))
-                .text_sm()
-                .text_color(rgb(text))
-                .child(label)
-        };
+        let look = self.palette(cx);
         let heading = |words: &'static str| {
             div()
-                .mt_4()
-                .mb_1()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(faint))
+                .mt(space::WIDE)
+                .mb(space::TIGHT)
+                .px(space::ROOMY)
+                .text_size(text::SMALL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(look.dim)
                 .child(words)
+        };
+        // What a list says when it has nothing to list: what is missing,
+        // then what the list is for or how to fill it.
+        let nothing = |what: &'static str, why: String| {
+            div()
+                .debug_selector(|| "sheet-nothing".into())
+                .mt(space::APART)
+                .px(space::ROOMY)
+                .flex()
+                .flex_col()
+                .gap(space::TIGHT)
+                .text_size(text::BODY)
+                .line_height(gpui::relative(text::LINE))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(look.text)
+                        .child(what),
+                )
+                .child(div().text_color(look.dim).child(why))
+                .into_any_element()
         };
         // A place to go: its name over its address, and a way to drop it.
         let place = |at: usize, url: String, title: String, drop: &'static str| {
@@ -197,14 +203,14 @@ impl Browser {
             div()
                 .id(("sheet-row", at))
                 .debug_selector(move || format!("sheet-row-{at}"))
-                .group("sheet-row")
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap_3()
-                .px_2p5()
-                .py_1p5()
-                .rounded_md()
-                .hover(|style| style.bg(rgb(0x2a2a2a)))
+                .gap(space::PANEL)
+                .px(space::ROOMY)
+                .py(space::SNUG)
+                .rounded(radius::CONTROL)
+                .hover(|style| style.bg(look.hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.go_from_sheet(go.clone(), window, cx);
                 }))
@@ -214,29 +220,25 @@ impl Browser {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_sm().truncate().text_color(rgb(text)).child(name))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(text::BODY)
                                 .truncate()
-                                .text_color(rgb(faint))
+                                .text_color(look.text)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::SMALL)
+                                .truncate()
+                                .text_color(look.dim)
                                 .child(visited::bare(&url).to_owned()),
                         ),
                 )
                 .child(
-                    div()
-                        .id(("sheet-drop", at))
-                        .debug_selector(move || format!("sheet-drop-{at}"))
-                        .flex_none()
-                        .px_2()
-                        .h_6()
-                        .flex()
-                        .items_center()
-                        .rounded_sm()
-                        .text_xs()
-                        .text_color(rgb(faint))
-                        .hover(|style| style.bg(rgb(0x404040)).text_color(rgb(text)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    Button::new(("sheet-drop", at), drop, look)
+                        .weight(Weight::Quiet)
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             match this.sheet {
                                 Some(Sheet::History) => this.visited.borrow_mut().forget(&gone),
@@ -245,14 +247,18 @@ impl Browser {
                                 }
                                 _ => {}
                             }
+                            // The button goes with its row, and would take
+                            // the keyboard with it.
+                            window.focus(&this.sheet_focus, cx);
                             cx.notify();
                         }))
-                        .child(drop),
+                        .element()
+                        .debug_selector(move || format!("sheet-drop-{at}")),
                 )
         };
 
         let wanted = self.sheet_edit.text().to_owned();
-        let (title, hint, top, body) = match sheet {
+        let (title, hint, mark, top, body) = match sheet {
             Sheet::History => {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -274,26 +280,30 @@ impl Browser {
                     rows.push(place(at, visit.url, visit.title, "Forget").into_any_element());
                 }
                 if rows.is_empty() {
-                    let none = match total {
-                        0 => "Nowhere yet. Pages you visit are listed here.",
-                        _ => "Nothing in your history matches.",
-                    };
-                    rows.push(
-                        div()
-                            .mt_6()
-                            .text_sm()
-                            .text_color(rgb(dim))
-                            .child(none)
-                            .into_any_element(),
-                    );
+                    rows.push(match total {
+                        0 => nothing(
+                            "No history yet",
+                            "The pages you visit are listed here, the latest first, so that you \
+                             can find your way back to them."
+                                .to_owned(),
+                        ),
+                        _ => nothing(
+                            "No matches",
+                            format!(
+                                "No page you have visited has “{}” in its name or address.",
+                                wanted.trim()
+                            ),
+                        ),
+                    });
                 }
-                let clear = button("history-clear", "Clear history".into()).on_click(cx.listener(
-                    |this, _, _, cx| {
+                let clear = Button::new("history-clear", "Clear history", look)
+                    .named("history-clear")
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.visited.borrow_mut().forget_all();
+                        window.focus(&this.sheet_focus, cx);
                         cx.notify();
-                    },
-                ));
-                ("History", "Search history", Some(clear), rows)
+                    }));
+                ("History", "Search history", Icon::Search, Some(clear), rows)
             }
             Sheet::Bookmarks => {
                 let bookmarks = self.prefs.borrow().bookmarks().to_vec();
@@ -309,30 +319,36 @@ impl Browser {
                     })
                     .collect();
                 if rows.is_empty() {
-                    let none = match total {
-                        0 => "No bookmarks yet. ⌘D, or the star in the address, marks a page.",
-                        _ => "No bookmark matches.",
-                    };
-                    rows.push(
-                        div()
-                            .mt_6()
-                            .text_sm()
-                            .text_color(rgb(dim))
-                            .child(none)
-                            .into_any_element(),
-                    );
+                    rows.push(match total {
+                        0 => nothing(
+                            "No bookmarks yet",
+                            "The pages you mark are kept here. To mark the page you are on, \
+                             press the star in the address, or ⌘D."
+                                .to_owned(),
+                        ),
+                        _ => nothing(
+                            "No matches",
+                            format!(
+                                "No bookmark has “{}” in its name or address.",
+                                wanted.trim()
+                            ),
+                        ),
+                    });
                 }
-                ("Bookmarks", "Search bookmarks", None, rows)
+                ("Bookmarks", "Search bookmarks", Icon::Search, None, rows)
             }
             Sheet::Settings => {
                 let prefs = self.prefs.borrow();
                 let mut rows: Vec<gpui::AnyElement> = Vec::new();
                 rows.push(
                     div()
-                        .text_xs()
-                        .text_color(rgb(faint))
+                        .px(space::ROOMY)
+                        .text_size(text::SMALL)
+                        .line_height(gpui::relative(text::LINE))
+                        .text_color(look.dim)
                         .child(
-                            "The home page, above: where ⌂ goes, and what a new window opens on.",
+                            "The home page, above: where the Home button goes, and what a new \
+                             window opens on. Return saves it.",
                         )
                         .into_any_element(),
                 );
@@ -344,30 +360,33 @@ impl Browser {
                             .id(("searcher", which))
                             .debug_selector(move || format!("searcher-{which}"))
                             .flex()
+                            .flex_none()
                             .items_center()
-                            .gap_3()
-                            .px_2p5()
-                            .h_9()
-                            .rounded_md()
-                            .hover(|style| style.bg(rgb(0x2a2a2a)))
+                            .gap(space::BASE)
+                            .px(space::ROOMY)
+                            .h(size::CONTROL)
+                            .rounded(radius::CONTROL)
+                            .hover(|style| style.bg(look.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.prefs.borrow_mut().set_searcher(which);
                                 cx.notify();
                             }))
+                            // The one chosen is ticked; the others keep the
+                            // tick's room, so the names line up.
+                            .child(div().flex_none().size(size::ICON).when(chosen, |mark| {
+                                mark.child(Glyph::new(Icon::Check, look.accent))
+                            }))
                             .child(
                                 div()
-                                    .flex_none()
-                                    .size_3()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(if chosen { 0x4a7fe6 } else { 0x5a5a5a }))
-                                    .when(chosen, |mark| mark.bg(rgb(0x4a7fe6))),
+                                    .text_size(text::BODY)
+                                    .when(chosen, |name| name.font_weight(FontWeight::MEDIUM))
+                                    .text_color(look.text)
+                                    .child(*name),
                             )
-                            .child(div().text_sm().text_color(rgb(text)).child(*name))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(rgb(faint))
+                                    .text_size(text::SMALL)
+                                    .text_color(look.dim)
                                     .child(site_of(address).to_owned()),
                             )
                             .into_any_element(),
@@ -382,49 +401,51 @@ impl Browser {
                     rows.push(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
-                            .gap_3()
-                            .px_2p5()
-                            .h_9()
+                            .gap(space::PANEL)
+                            .px(space::ROOMY)
+                            .py(space::HAIR)
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_sm()
-                                    .text_color(rgb(text))
+                                    .text_size(text::BODY)
+                                    .text_color(look.text)
                                     .child(site),
                             )
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(rgb(dim))
+                                    .text_size(text::BODY)
+                                    .font_features(text::numerals())
+                                    .text_color(look.dim)
                                     .child(format!("{}%", (size * 100.0).round())),
                             )
                             .child(
-                                div()
-                                    .id(("zoom-reset", at))
-                                    .debug_selector(move || format!("zoom-reset-{at}"))
-                                    .px_2()
-                                    .h_6()
-                                    .flex()
-                                    .items_center()
-                                    .rounded_sm()
-                                    .text_xs()
-                                    .text_color(rgb(faint))
-                                    .hover(|style| style.bg(rgb(0x404040)).text_color(rgb(text)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                Button::new(("zoom-reset", at), "Reset", look)
+                                    .weight(Weight::Quiet)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.prefs.borrow_mut().set_zoom(&reset, 1.0);
+                                        // As with a row of a list: the
+                                        // button goes with its row.
+                                        window.focus(&this.sheet_focus, cx);
                                         cx.notify();
                                     }))
-                                    .child("Reset"),
+                                    .element()
+                                    .debug_selector(move || format!("zoom-reset-{at}")),
                             )
                             .into_any_element(),
                     );
                 }
-                let keep = button("home-keep", "Save".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.keep_home(cx)));
-                ("Settings", "Home page", Some(keep), rows)
+                let keep = Button::new("home-keep", "Save", look)
+                    .named("home-keep")
+                    .weight(Weight::Main)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.keep_home(cx);
+                        window.focus(&this.sheet_focus, cx);
+                    }));
+                ("Settings", "Home page", Icon::Home, Some(keep), rows)
             }
         };
 
@@ -439,7 +460,8 @@ impl Browser {
                 .min_w_0()
                 .flex()
                 .justify_center()
-                .bg(rgb(0x1e1e1e))
+                .bg(look.bar)
+                .text_color(look.text)
                 .child(
                     div()
                         .w(px(680.0))
@@ -447,43 +469,42 @@ impl Browser {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .px_6()
-                        .pt_8()
+                        .px(space::APART)
+                        .pt(space::APART)
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .justify_between()
-                                .mb_4()
-                                .child(div().text_xl().text_color(rgb(text)).child(title))
+                                .mb(space::WIDE)
                                 .child(
                                     div()
-                                        .id("sheet-close")
-                                        .debug_selector(|| "sheet-close".into())
-                                        .size_7()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_md()
-                                        .text_color(rgb(dim))
-                                        .hover(|style| {
-                                            style.bg(rgb(0x333333)).text_color(rgb(text))
-                                        })
+                                        .px(space::ROOMY)
+                                        .text_size(text::TITLE)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .child(
+                                    IconButton::new("sheet-close", Icon::Close, look)
+                                        .named("sheet-close")
+                                        .label("Close")
+                                        .keys("Esc")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_sheet(window, cx);
-                                        }))
-                                        .child("×"),
+                                        })),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
                                 .items_center()
-                                .gap_2()
-                                .pb_3()
-                                .border_b_1()
-                                .border_color(rgb(line))
-                                .child(self.render_sheet_field(hint, window, cx))
+                                .gap(space::BASE)
+                                .pb(space::PANEL)
+                                .border_b(EDGE)
+                                .border_color(look.line)
+                                .child(self.render_sheet_field(hint, mark, look, window, cx))
                                 .children(top),
                         )
                         .child(
@@ -494,8 +515,8 @@ impl Browser {
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .pt_2()
-                                .pb_8()
+                                .pt(space::BASE)
+                                .pb(space::APART)
                                 .children(body),
                         ),
                 ),
