@@ -567,3 +567,145 @@ fn an_app_rendered_ahead_of_time_builds_the_same_page_from_what_it_was_told() {
     assert!(built == page);
     assert!(made.try_recv().is_err());
 }
+
+#[test]
+fn an_app_being_debugged_is_held_where_it_crashed_and_can_be_looked_into() {
+    use platform_host::DebugCommand;
+
+    let bytes = build("examples/console-rs", "console_rs.wasm");
+    let (sender, updates) = channel();
+    let url = "http://localhost/console-rs.wasm?panic".to_owned();
+    let app = platform_host::start_debugging(bytes, url, move |update| {
+        let _ = sender.send(update);
+    });
+    let next = || {
+        updates
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the app should say something")
+    };
+    // It says what it says, and then it is held, not stopped.
+    let pause = loop {
+        match next() {
+            AppUpdate::Said(..) => {}
+            AppUpdate::Paused(pause) => break pause,
+            other => panic!("expected the app to be paused, got {other:?}"),
+        }
+    };
+    assert!(pause.reason.starts_with("It crashed"), "{}", pause.reason);
+    // The calls it was in, innermost first, by name and by line, each with
+    // its variables as WebAssembly has them.
+    let functions: Vec<&str> = pause
+        .frames
+        .iter()
+        .map(|frame| frame.function.as_str())
+        .collect();
+    let share = pause
+        .frames
+        .iter()
+        .find(|frame| frame.function == "console_rs::share")
+        .unwrap_or_else(|| panic!("the app's function is not among {functions:#?}"));
+    assert!(
+        share
+            .place
+            .as_deref()
+            .is_some_and(|place| place.contains("src/lib.rs:"))
+    );
+    // Its two parameters and whatever else the compiler gave it. An
+    // optimised function uses its variables for whatever it likes, so
+    // what they hold is not checked.
+    assert!(share.locals.len() >= 2, "{:?}", share.locals);
+    assert!(share.locals.iter().all(|local| local.starts_with("i32 ")));
+    assert_eq!(functions.last(), Some(&"init"));
+    // Its globals, and the memory at the top of its own stack.
+    assert!(!pause.globals.is_empty());
+    assert!(pause.memory_size >= 65536);
+    let stack = pause.memory.as_ref().expect("the top of its stack");
+    assert_eq!(stack.bytes.len(), 256);
+
+    // Any other part of its memory can be asked for while it is held.
+    app.send_debug(DebugCommand::Memory { address: 1024 });
+    match next() {
+        AppUpdate::Memory(part) => {
+            assert_eq!(part.address, 1024);
+            assert_eq!(part.bytes.len(), 256);
+        }
+        other => panic!("expected memory, got {other:?}"),
+    }
+    app.send_debug(DebugCommand::Memory { address: u64::MAX });
+    match next() {
+        AppUpdate::Memory(part) => assert!(part.bytes.is_empty()),
+        other => panic!("expected no memory, got {other:?}"),
+    }
+    // Nothing more comes until it is let go; then it stops as it would have.
+    assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+    app.send_debug(DebugCommand::Continue);
+    assert_eq!(next(), AppUpdate::Resumed);
+    loop {
+        match next() {
+            AppUpdate::Said(..) => {}
+            AppUpdate::Stopped(reason) => break assert!(reason.starts_with("The app stopped")),
+            other => panic!("expected the app to stop, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
+    use platform_host::DebugCommand;
+
+    let bytes = build("examples/console-rs", "console_rs.wasm");
+    let (sender, updates) = channel();
+    let url = "http://localhost/console-rs.wasm".to_owned();
+    let app = platform_host::start_debugging(bytes, url, move |update| {
+        let _ = sender.send(update);
+    });
+    let next = || {
+        updates
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the app should say something")
+    };
+    let mut tree = Tree::new();
+    loop {
+        match next() {
+            AppUpdate::Said(..) => {}
+            AppUpdate::Commit(batch) => break tree.apply(batch).expect("a valid batch"),
+            other => panic!("expected a commit, got {other:?}"),
+        }
+    }
+    // The button that never returns is a listening node around its words.
+    let mut stack = vec![ROOT];
+    let mut button = None;
+    while let Some(id) = stack.pop() {
+        let node = tree.node(id).unwrap();
+        for child in &node.children {
+            if tree.node(*child).unwrap().text == "Never return" {
+                button = Some(id);
+            }
+            stack.push(*child);
+        }
+    }
+    app.send_event(button.expect("the button"), Event::Click);
+    let pause = loop {
+        match next() {
+            AppUpdate::Said(..) => {}
+            AppUpdate::Paused(pause) => break pause,
+            other => panic!("expected the app to be paused, got {other:?}"),
+        }
+    };
+    assert!(
+        pause.reason.starts_with("It stopped responding"),
+        "{}",
+        pause.reason
+    );
+    assert!(!pause.frames.is_empty());
+    assert_eq!(pause.frames.last().unwrap().function, "on-event");
+    app.send_debug(DebugCommand::Continue);
+    assert_eq!(next(), AppUpdate::Resumed);
+    loop {
+        match next() {
+            AppUpdate::Said(..) => {}
+            AppUpdate::Stopped(reason) => break assert!(reason.contains("stopped responding")),
+            other => panic!("expected the app to stop, got {other:?}"),
+        }
+    }
+}

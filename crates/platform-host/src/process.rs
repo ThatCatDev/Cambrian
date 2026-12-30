@@ -512,6 +512,9 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     Program::App => {
                         apps.insert(instance, start(payload, url, host));
                     }
+                    Program::AppDebugged => {
+                        apps.insert(instance, crate::start_debugging(payload, url, host));
+                    }
                     // Read here, where a flaw in the reading could reach
                     // nothing, and shown piece by piece as it arrives.
                     Program::Document(format) => {
@@ -640,6 +643,11 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                         document.host.update(AppUpdate::Notice(note));
                     }
                     about = Some((instance, document));
+                }
+            }
+            ToApp::Debug { instance, command } => {
+                if let Some(app) = apps.get(&instance) {
+                    app.send_debug(command);
                 }
             }
             ToApp::Close { instance } => {

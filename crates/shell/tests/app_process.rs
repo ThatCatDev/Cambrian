@@ -415,6 +415,114 @@ fn what_an_app_prints_and_logs_reaches_the_browser_in_order() {
 }
 
 #[test]
+fn an_app_started_to_be_debugged_is_held_when_it_crashes_and_others_carry_on() {
+    use platform_host::DebugCommand;
+    use platform_host::ipc::Program;
+
+    let mut process = AppProcess::spawn();
+    let debugged = ToApp::Start {
+        instance: 1,
+        url: "http://localhost/console-rs.wasm".into(),
+        program: Program::AppDebugged,
+    };
+    process.send(debugged, &talker());
+    let (_, batch) = said_until_commit(&mut process, 1);
+    let mut tree = Tree::new();
+    tree.apply(batch).unwrap();
+    let node = node_labelled(&tree, "Panic");
+    let event = Event::Click;
+    process.send(
+        ToApp::Event {
+            instance: 1,
+            node,
+            event,
+        },
+        &[],
+    );
+    let pause = loop {
+        match process.next_spoken() {
+            (1, AppUpdate::Said(..)) => {}
+            (1, AppUpdate::Paused(pause)) => break pause,
+            other => panic!("expected the app to be paused, got {other:?}"),
+        }
+    };
+    assert!(pause.reason.starts_with("It crashed"), "{}", pause.reason);
+    assert!(
+        pause
+            .frames
+            .iter()
+            .any(|frame| frame.function == "console_rs::share")
+    );
+
+    // While it is held, another app in the same process starts and runs.
+    process.start(2, &talker(), "http://localhost/console-rs.wasm");
+    said_until_commit(&mut process, 2);
+
+    // It answers what it is asked, and is let go.
+    let command = DebugCommand::Memory { address: 0x10_0000 };
+    process.send(
+        ToApp::Debug {
+            instance: 1,
+            command,
+        },
+        &[],
+    );
+    match process.next_spoken() {
+        (1, AppUpdate::Memory(part)) => {
+            assert_eq!(part.address, 0x10_0000);
+            assert_eq!(part.bytes.len(), platform_host::MEMORY_SHOWN);
+        }
+        other => panic!("expected memory, got {other:?}"),
+    }
+    let command = DebugCommand::Continue;
+    process.send(
+        ToApp::Debug {
+            instance: 1,
+            command,
+        },
+        &[],
+    );
+    assert_eq!(process.next_spoken(), (1, AppUpdate::Resumed));
+    loop {
+        match process.next_spoken() {
+            (1, AppUpdate::Said(..)) => {}
+            (1, AppUpdate::Stopped(_)) => break,
+            other => panic!("expected the app to stop, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_page_closed_while_its_app_is_held_lets_go_of_it() {
+    use platform_host::ipc::Program;
+
+    let mut process = AppProcess::spawn();
+    let debugged = ToApp::Start {
+        instance: 1,
+        url: "http://localhost/console-rs.wasm?panic".into(),
+        program: Program::AppDebugged,
+    };
+    process.send(debugged, &talker());
+    loop {
+        match process.next_spoken() {
+            (1, AppUpdate::Said(..)) => {}
+            (1, AppUpdate::Paused(_)) => break,
+            other => panic!("expected the app to be paused, got {other:?}"),
+        }
+    }
+    process.send(ToApp::Close { instance: 1 }, &[]);
+    // The process is not stuck behind it: the next app starts.
+    process.start(2, &talker(), "http://localhost/console-rs.wasm");
+    loop {
+        match process.next_spoken() {
+            (1, _) | (2, AppUpdate::Said(..)) => {}
+            (2, AppUpdate::Commit(_)) => break,
+            other => panic!("expected the second app's page, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn an_app_that_crashes_says_why_and_where() {
     let mut process = AppProcess::spawn();
     process.start(1, &talker(), "http://localhost/console-rs.wasm");

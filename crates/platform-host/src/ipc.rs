@@ -18,6 +18,9 @@ pub type InstanceId = u64;
 pub enum Program {
     /// A WebAssembly component, to run. All of it comes with the start.
     App,
+    /// The same, to be debugged: compiled so that it can be held where it
+    /// goes wrong and looked into ([`crate::start_debugging`]).
+    AppDebugged,
     /// A document ([`crate::document`]), to read. Nothing in it runs. It
     /// comes in pieces, as it is downloaded: the first with the start, the
     /// rest as [`ToApp::More`], until [`ToApp::End`].
@@ -57,6 +60,11 @@ pub enum ToApp {
     /// The answer to a request an app made. The payload is an encoded
     /// `Result<Response, String>`.
     Response { instance: InstanceId, id: u32 },
+    /// Something for an app that is being debugged and is paused.
+    Debug {
+        instance: InstanceId,
+        command: crate::DebugCommand,
+    },
     /// The app's page is gone; stop the app.
     Close { instance: InstanceId },
     /// Compiled code for the app named `key`, kept from an earlier visit,

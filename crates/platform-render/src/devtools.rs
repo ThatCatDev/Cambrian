@@ -313,6 +313,7 @@ pub(crate) enum Pane {
     Tree,
     Console,
     Network,
+    Debugger,
 }
 
 /// One row of the tree pane.
@@ -342,6 +343,8 @@ pub struct DevTools {
     pub(crate) requests: NetworkView,
     /// How the console is being looked at.
     pub(crate) console: ConsoleView,
+    /// How a paused app is being looked at.
+    pub(crate) debugger: crate::debugger_pane::DebuggerView,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -361,6 +364,7 @@ impl DevTools {
             collapsed: HashSet::new(),
             requests: NetworkView::new(cx),
             console: ConsoleView::new(cx),
+            debugger: crate::debugger_pane::DebuggerView::new(cx),
         }
     }
 
@@ -413,6 +417,7 @@ impl DevTools {
         self.pane = match name {
             "tree" => Pane::Tree,
             "console" | "log" => Pane::Console,
+            "debugger" => Pane::Debugger,
             // The console, on what passes between a page and its server.
             "stream" => {
                 self.console.show = crate::console_pane::Show::Stream;
@@ -466,6 +471,7 @@ impl DevTools {
             .child(tab("Tree", Pane::Tree))
             .child(tab("Console", Pane::Console))
             .child(tab("Network", Pane::Network))
+            .child(tab("Debugger", Pane::Debugger))
     }
 
     /// The tools' frame around a pane's header and body.
@@ -763,6 +769,7 @@ impl Render for DevTools {
             // Drawn above, before the app was read.
             Pane::Network => div(),
             Pane::Console => self.render_console(window, cx),
+            Pane::Debugger => self.render_debugger(window, cx),
         };
 
         Self::frame(header, stopped, body.into_any_element())

@@ -185,6 +185,15 @@ impl AppProcesses {
 }
 
 impl RunningApp {
+    /// Tells the app, if it is being debugged and is paused, what to do.
+    pub fn send_debug(&self, command: platform_host::DebugCommand) {
+        let instance = self.instance;
+        let _ = self
+            .process
+            .link
+            .send(&ToApp::Debug { instance, command }, &[]);
+    }
+
     pub fn send_event(&self, node: NodeId, event: Event) {
         let instance = self.instance;
         let _ = self.process.link.send(

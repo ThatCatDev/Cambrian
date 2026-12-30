@@ -5,6 +5,7 @@
 //! accessibility are handled here without calling the app.
 
 mod console_pane;
+mod debugger_pane;
 mod devtools;
 mod find;
 pub mod network;
@@ -72,6 +73,12 @@ impl gpui::EventEmitter<LinkFollowed> for AppView {}
 /// A page that goes on arriving has lost touch with its server. It stays
 /// as it is, and is worth asking for again.
 pub struct ConnectionLost;
+
+/// The developer tools ask for the app to be started again: to be
+/// debugged, or as usual.
+pub struct DebugWanted(pub bool);
+
+impl gpui::EventEmitter<DebugWanted> for AppView {}
 
 impl gpui::EventEmitter<ConnectionLost> for AppView {}
 
@@ -152,6 +159,16 @@ pub struct AppView {
     said: u64,
     /// The nodes a document gave to apps, and which app each went to.
     owners: HashMap<NodeId, String>,
+    /// Whether this is an app that could be debugged, and if so whether
+    /// it was started to be.
+    debugging: Option<bool>,
+    /// Tells the app, while it is paused, what to do.
+    send_debug: Box<dyn Fn(platform_host::DebugCommand)>,
+    /// Where the app is held, if it is, and how many times it has been.
+    pause: Option<platform_host::Pause>,
+    pauses: u64,
+    /// The part of a paused app's memory that was asked for last.
+    memory: Option<platform_host::MemoryPart>,
     /// When the page was opened, which the journal's times count from.
     opened: std::time::Instant,
     /// How many commits the app has made.
@@ -225,6 +242,11 @@ impl AppView {
             journal: VecDeque::new(),
             said: 0,
             owners: HashMap::new(),
+            debugging: None,
+            send_debug: Box::new(|_| {}),
+            pause: None,
+            pauses: 0,
+            memory: None,
             opened: std::time::Instant::now(),
             commits: 0,
             inspected: None,
@@ -244,6 +266,13 @@ impl AppView {
     pub fn remark(&mut self, text: &str, cx: &mut Context<Self>) {
         self.note(devtools::Entry::notice(text));
         cx.notify();
+    }
+
+    /// Says that this is an app, whether it was started to be debugged,
+    /// and how it is told what to do while it is paused.
+    pub fn set_debugger(&mut self, debugged: bool, send: Box<dyn Fn(platform_host::DebugCommand)>) {
+        self.debugging = Some(debugged);
+        self.send_debug = send;
     }
 
     /// Empties the developer tools' console.
@@ -407,6 +436,21 @@ impl AppView {
             }
             AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
             AppUpdate::Said(voice, text) => self.note(devtools::Entry::said(voice, &text)),
+            AppUpdate::Paused(pause) => {
+                self.note(devtools::Entry::notice(&format!(
+                    "The app is held where it is, in the Debugger. {}",
+                    pause.reason
+                )));
+                self.memory = pause.memory.clone();
+                self.pause = Some(*pause);
+                self.pauses += 1;
+            }
+            AppUpdate::Memory(part) => self.memory = Some(part),
+            AppUpdate::Resumed => {
+                self.pause = None;
+                self.memory = None;
+                self.note(devtools::Entry::notice("The app was let go."));
+            }
             AppUpdate::Owner { node, app } => {
                 self.note(devtools::Entry::notice(&format!(
                     "node {node} and what is inside it are now made by `{app}`"

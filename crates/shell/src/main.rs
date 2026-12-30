@@ -38,8 +38,8 @@ use platform_host::ipc::Program;
 use platform_render::network::NetworkLog;
 use platform_render::text_edit::{self, TextEdit};
 use platform_render::{
-    AppView, ConnectionLost, DevTools, FindStatus, LinkFollowed, LinkHovered, LinkOpenedAside,
-    MenuAsked, PageColourChanged,
+    AppView, ConnectionLost, DebugWanted, DevTools, FindStatus, LinkFollowed, LinkHovered,
+    LinkOpenedAside, MenuAsked, PageColourChanged,
 };
 
 const HOME_URL: &str = "https://www.wikipedia.org/";
@@ -113,11 +113,24 @@ fn start_apps_in_processes() -> AppStarter {
     ));
     Box::new(move |source, url, program, network, cx| {
         match processes.borrow_mut().start(source, &url, program, network) {
-            Ok((app, updates)) => AppView::new(
-                updates,
-                Box::new(move |node, event| app.send_event(node, event)),
-                cx,
-            ),
+            Ok((app, updates)) => {
+                let app = Rc::new(app);
+                let events = app.clone();
+                let mut view = AppView::new(
+                    updates,
+                    Box::new(move |node, event| events.send_event(node, event)),
+                    cx,
+                );
+                // Only an app has anything to debug: a document runs nothing.
+                match program {
+                    Program::Document(_) => {}
+                    Program::App | Program::AppDebugged => view.set_debugger(
+                        program == Program::AppDebugged,
+                        Box::new(move |command| app.send_debug(command)),
+                    ),
+                }
+                view
+            }
             Err(error) => {
                 let (sender, updates) = futures::channel::mpsc::unbounded();
                 let reason = format!("Could not start the app's process: {error}");
@@ -233,6 +246,10 @@ struct Browser {
     /// When each tab last lost touch with its page's server, and how many
     /// times running, to space out asking again.
     lost: std::collections::HashMap<TabId, (std::time::Instant, u32)>,
+    /// The tabs whose apps are started to be debugged.
+    debugged: std::collections::HashSet<TabId>,
+    /// Whether every app is, as `--debug` asks.
+    debug_apps: bool,
 }
 
 impl Browser {
@@ -275,6 +292,8 @@ impl Browser {
             session_file: None,
             session_saved: String::new(),
             lost: Default::default(),
+            debugged: Default::default(),
+            debug_apps: false,
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -764,6 +783,27 @@ impl Browser {
         }
     }
 
+    /// The developer tools asked for a tab's app to be started again to be
+    /// debugged, or to be started again as usual.
+    fn debug_wanted(
+        &mut self,
+        view: &gpui::Entity<AppView>,
+        wanted: &DebugWanted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.app() == Some(view)) else {
+            return;
+        };
+        let id = self.tabs[index].id;
+        match wanted.0 {
+            true => self.debugged.insert(id),
+            false => self.debugged.remove(&id),
+        };
+        let url = self.tabs[index].display_url().to_owned();
+        self.navigate(index, url, false, window, cx);
+    }
+
     /// Asks again, after a wait that grows while it keeps failing, for the
     /// page `view` shows, unless the tab has gone on to something else by
     /// then. Until an answer comes the page stays as it was.
@@ -879,7 +919,14 @@ impl Browser {
                             this.tabs[index].load_page(url.clone());
                             (None, Program::App)
                         }
-                        Content::App(bytes) => (Some(Source::Whole(bytes)), Program::App),
+                        Content::App(bytes) => {
+                            let debug = this.debug_apps || this.debugged.contains(&id);
+                            let program = match debug {
+                                true => Program::AppDebugged,
+                                false => Program::App,
+                            };
+                            (Some(Source::Whole(bytes)), program)
+                        }
                         Content::Document(format, body) => {
                             (Some(Source::Arriving(body)), Program::Document(format))
                         }
@@ -895,6 +942,7 @@ impl Browser {
                     cx.subscribe_in(&view, window, Self::show_app_menu).detach();
                     cx.subscribe_in(&view, window, Self::connection_lost)
                         .detach();
+                    cx.subscribe_in(&view, window, Self::debug_wanted).detach();
                     // Where the link under the pointer goes is shown.
                     cx.subscribe(&view, |_, _, _: &LinkHovered, cx| cx.notify())
                         .detach();
@@ -2903,6 +2951,9 @@ fn open_window(first: bool, cx: &mut App) {
                 if let Some(dock) = dock {
                     browser.set_dock(dock, cx);
                 }
+                // `--debug` starts every app to be debugged, as the tools'
+                // Debugger pane does for one tab.
+                browser.debug_apps = flags.iter().any(|flag| flag == "--debug");
                 browser.menu_open = flags.iter().any(|flag| flag == "--menu");
                 browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
                 // `--sheet=history` (or `bookmarks`, `settings`) starts on

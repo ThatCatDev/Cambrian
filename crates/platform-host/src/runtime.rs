@@ -18,6 +18,10 @@ pub(crate) mod bindings {
         path: "../../wit",
         additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
         imports: { default: trappable },
+        // Called as futures, which is what lets an app be paused where it
+        // is for the developer tools. Nothing here ever waits, so each
+        // call is run to its end on the app's own thread (`finish`).
+        exports: { default: async },
     });
 }
 
@@ -32,7 +36,7 @@ const MAX_MEMORY: usize = 256 << 20;
 const FUEL_PER_CALL: u64 = 2_000_000_000;
 /// How long one call into the app may take, counted in ticks. Fuel bounds the
 /// app's own work; this also bounds time spent in the calls it makes out.
-const TICK: Duration = Duration::from_millis(100);
+pub(crate) const TICK: Duration = Duration::from_millis(100);
 const TICKS_PER_CALL: u64 = 50;
 /// The most requests an app may have waiting for answers.
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
@@ -72,6 +76,59 @@ pub enum AppUpdate {
     /// Everything inside `node` is now made by the app at `app`, which a
     /// document gave that part of its page to. For the developer tools.
     Owner { node: NodeId, app: String },
+    /// An app that is being debugged has been stopped where it is, and
+    /// waits to be told to go on ([`AppHandle::send_debug`]).
+    Paused(Box<Pause>),
+    /// Part of a paused app's memory, as asked for.
+    Memory(MemoryPart),
+    /// A paused app goes on.
+    Resumed,
+}
+
+/// Where an app that is being debugged was stopped, and what could be seen
+/// of it there.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pause {
+    /// Why it was stopped.
+    pub reason: String,
+    /// The calls it was in the middle of, innermost first.
+    pub frames: Vec<Frame>,
+    /// The globals of the module the innermost call is in, in order.
+    pub globals: Vec<String>,
+    /// How many bytes that module's memory has.
+    pub memory_size: u64,
+    /// The memory at the top of the app's own stack, if that could be
+    /// found.
+    pub memory: Option<MemoryPart>,
+}
+
+/// One call an app was in the middle of.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Frame {
+    pub function: String,
+    /// The file and line, if the app says.
+    pub place: Option<String>,
+    /// The function's parameters and local variables, in order, as
+    /// WebAssembly has them: numbers, not the language's values.
+    pub locals: Vec<String>,
+    /// The values it was working with, the newest last.
+    pub stack: Vec<String>,
+}
+
+/// Some of an app's memory.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryPart {
+    pub address: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// What a paused app can be told.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum DebugCommand {
+    /// Go on from where it was stopped.
+    Continue,
+    /// Show the memory from `address` on ([`AppUpdate::Memory`]).
+    Memory { address: u64 },
 }
 
 /// How an app said something.
@@ -149,9 +206,16 @@ enum Input {
 /// A running app. Dropping this ends it.
 pub struct AppHandle {
     inputs: Sender<Input>,
+    debug: Sender<DebugCommand>,
 }
 
 impl AppHandle {
+    /// Tells an app that is paused what to do. Has no effect on one that
+    /// is not being debugged or is not paused.
+    pub fn send_debug(&self, command: DebugCommand) {
+        let _ = self.debug.send(command);
+    }
+
     /// Queues an event for the app. Has no effect once the app has stopped.
     pub fn send_event(&self, node: NodeId, event: Event) {
         let _ = self.inputs.send(Input::Event(node, event));
@@ -182,23 +246,42 @@ pub fn start_replaying(
     host: impl AppHost,
     recording: Option<Recording>,
 ) -> AppHandle {
+    start_with(bytes, url, host, recording, false)
+}
+
+/// Starts an app as [`start`] does, to be debugged: it is compiled so that
+/// it can be stopped and looked into, which makes it slower, and when it
+/// goes wrong it is paused where it is ([`AppUpdate::Paused`]) instead of
+/// being stopped at once.
+pub fn start_debugging(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
+    start_with(bytes, url, host, None, true)
+}
+
+fn start_with(
+    bytes: Vec<u8>,
+    url: String,
+    host: impl AppHost,
+    recording: Option<Recording>,
+    debug: bool,
+) -> AppHandle {
     let (inputs, queue) = channel();
+    let (commands, told) = channel();
     let run = move || {
         let host: Host = Box::new(host);
         let answers = recording.map_or_else(Inputs::live, Inputs::replaying);
-        let mut app = match RunningApp::load(&bytes, host, answers) {
+        let debugger = debug.then(|| crate::debug::Debugger::new(told));
+        let mut app = match RunningApp::load(&bytes, host, answers, debugger) {
             Ok(app) => app,
             Err((host, error)) => return host.update(AppUpdate::Stopped(error)),
         };
         drop(bytes);
-        let mut result = app.call(|app, store| app.call_init(store, &url));
+        let mut result = app.call(Call::Init(&url));
         // Starting includes hearing the answers that were recorded. Each is
         // given once, so this ends.
         while result.is_ok()
             && let Some((id, response)) = app.store.data_mut().replayed.pop_front()
         {
-            let response = response.as_ref().map_err(String::as_str);
-            result = app.call(|app, store| app.call_on_response(store, id, response));
+            result = app.call(Call::Response(id, &response));
         }
         let replayed = app.store.data_mut().answers.go_live();
         if result.is_ok() {
@@ -215,16 +298,14 @@ pub fn start_replaying(
             && let Ok(input) = queue.recv()
         {
             result = match input {
-                Input::Event(node, event) => {
-                    app.call(|app, store| app.call_on_event(store, node, &event))
-                }
+                Input::Event(node, event) => app.call(Call::Event(node, &event)),
                 Input::Kept(events) => {
                     let mut result = Ok(());
                     for (node, event) in events {
                         // Asked each time: an earlier one may have changed
                         // what the app is listening for.
                         if result.is_ok() && app.store.data().host.accepts_kept(node, &event) {
-                            result = app.call(|app, store| app.call_on_event(store, node, &event));
+                            result = app.call(Call::Event(node, &event));
                         }
                     }
                     app.store.data().host.kept_events_done();
@@ -233,8 +314,7 @@ pub fn start_replaying(
                 Input::Response(id, response) => {
                     let state = app.store.data_mut();
                     state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
-                    let response = response.as_ref().map_err(String::as_str);
-                    app.call(|app, store| app.call_on_response(store, id, response))
+                    app.call(Call::Response(id, &response))
                 }
             };
         }
@@ -246,7 +326,10 @@ pub fn start_replaying(
     // Without a thread the handle's inputs go nowhere, which is how a stopped
     // app behaves anyway.
     drop(spawned);
-    AppHandle { inputs }
+    AppHandle {
+        inputs,
+        debug: commands,
+    }
 }
 
 /// What an app built when it was started ahead of time, and what it was
@@ -289,8 +372,8 @@ pub fn render(
     let collected = Arc::new(Mutex::new(Seen::default()));
     let host: Host = Box::new(Collect(collected.clone()));
     let recording = Inputs::Recording(Recording::default());
-    let mut app = RunningApp::load(bytes, host, recording).map_err(|(_, error)| error)?;
-    app.call(|app, store| app.call_init(store, url))?;
+    let mut app = RunningApp::load(bytes, host, recording, None).map_err(|(_, error)| error)?;
+    app.call(Call::Init(url))?;
     let mut answers = Vec::new();
     loop {
         let next = seen(&collected).asked.pop_front();
@@ -302,8 +385,7 @@ pub fn render(
         answers.push((request, response.clone()));
         let state = app.store.data_mut();
         state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
-        let response = response.as_ref().map_err(String::as_str);
-        app.call(|app, store| app.call_on_response(store, id, response))?;
+        app.call(Call::Response(id, &response))?;
     }
     let told = std::mem::replace(&mut app.store.data_mut().answers, Inputs::live());
     let mut recording = match told {
@@ -315,12 +397,33 @@ pub fn render(
     Ok(Rendered { batches, recording })
 }
 
-type Host = Box<dyn AppHost>;
+pub(crate) type Host = Box<dyn AppHost>;
 
-struct State {
+/// One call into an app.
+enum Call<'a> {
+    Init(&'a str),
+    Event(NodeId, &'a Event),
+    Response(u32, &'a Result<Response, String>),
+}
+
+/// Runs a future that never waits for anything to its end. The calls into
+/// an app are such futures: what an app asks of the browser is answered
+/// at once or later through another call.
+fn finish<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::yield_now();
+    }
+}
+
+pub(crate) struct State {
     /// Changes made since the last commit.
     pending: Vec<Mutation>,
-    host: Host,
+    pub(crate) host: Host,
     /// Requests the app has made and not yet had answered.
     requests_in_flight: usize,
     limits: StoreLimits,
@@ -444,7 +547,12 @@ fn compilers() -> &'static crate::code::Compilers {
 }
 
 impl RunningApp {
-    fn load(bytes: &[u8], host: Host, answers: Inputs) -> Result<Self, (Host, String)> {
+    fn load(
+        bytes: &[u8],
+        host: Host,
+        answers: Inputs,
+        debugger: Option<crate::debug::Debugger>,
+    ) -> Result<Self, (Host, String)> {
         if bytes.len() > MAX_COMPONENT_SIZE {
             return Err((host, "The app is too large.".into()));
         }
@@ -465,14 +573,25 @@ impl RunningApp {
             replayed: VecDeque::new(),
             output: Output::default(),
         };
-        // Which compiler made the app decides which engine it runs on.
-        let compiled = crate::code::component(compilers(), bytes);
+        // Which compiler made the app decides which engine it runs on. An
+        // app to be debugged is compiled for that every time: its code is
+        // slower, and is not what is kept for the next visit.
+        let compiled = match debugger {
+            Some(_) => {
+                let engine = crate::debug::engine();
+                Component::from_binary(engine, bytes).map(|component| (engine, component))
+            }
+            None => crate::code::component(compilers(), bytes),
+        };
         let engine = match &compiled {
             Ok((engine, _)) => engine,
             Err(_) => &compilers().best,
         };
         let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.limits);
+        if let (Some(debugger), Ok(_)) = (debugger, &compiled) {
+            store.set_debug_handler(debugger);
+        }
 
         let prepared = (|| -> wasmtime::Result<_> {
             let (_, component) = compiled?;
@@ -495,7 +614,9 @@ impl RunningApp {
         // Instantiating runs the component's start-up code.
         let _ = store.set_fuel(FUEL_PER_CALL);
         store.set_epoch_deadline(TICKS_PER_CALL);
-        let app = bindings::App::instantiate(&mut store, &component, &linker);
+        let app = finish(bindings::App::instantiate_async(
+            &mut store, &component, &linker,
+        ));
         store.data_mut().finish_lines();
         match app {
             Ok(app) => Ok(Self { store, app }),
@@ -507,13 +628,20 @@ impl RunningApp {
     }
 
     /// Calls into the app with a fresh allowance of fuel.
-    fn call(
-        &mut self,
-        call: impl FnOnce(&bindings::App, &mut Store<State>) -> wasmtime::Result<()>,
-    ) -> Result<(), String> {
+    fn call(&mut self, call: Call<'_>) -> Result<(), String> {
         let _ = self.store.set_fuel(FUEL_PER_CALL);
         self.store.set_epoch_deadline(TICKS_PER_CALL);
-        let result = call(&self.app, &mut self.store);
+        let (app, store) = (&self.app, &mut self.store);
+        let result = finish(async {
+            match call {
+                Call::Init(url) => app.call_init(store, url).await,
+                Call::Event(node, event) => app.call_on_event(store, node, event).await,
+                Call::Response(id, response) => {
+                    let response = response.as_ref().map_err(String::as_str);
+                    app.call_on_response(store, id, response).await
+                }
+            }
+        });
         let state = self.store.data_mut();
         state.finish_lines();
         result.map_err(|error| describe(&error, state))
@@ -649,7 +777,8 @@ fn add_output(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
     let release = |mut store: Store<'_>, arguments: &[Val]| -> wasmtime::Result<()> {
         for argument in arguments {
             if let Val::Resource(stream) = argument {
-                stream.resource_drop(&mut store)?;
+                // Taking it as what it is lets go of it.
+                Resource::<Stream>::try_from_resource_any(*stream, &mut store)?;
             }
         }
         Ok(())
@@ -779,8 +908,19 @@ fn describe(error: &wasmtime::Error, state: &mut State) -> String {
 /// One frame of a stack: its function, and the file and line if the app
 /// says which.
 fn frame_line(depth: usize, frame: &wasmtime::FrameInfo) -> String {
+    let (function, place) = frame_names(frame);
+    match (place, frame.module_offset()) {
+        (Some(place), _) => format!("{depth}: {function}  ({place})"),
+        (None, Some(offset)) => format!("{depth}: {function}  (at {offset:#x})"),
+        (None, None) => format!("{depth}: {function}"),
+    }
+}
+
+/// A frame's function as its language wrote it, and its file and line if
+/// the app says which.
+pub(crate) fn frame_names(frame: &wasmtime::FrameInfo) -> (String, Option<String>) {
     let function = match frame.func_name() {
-        // As the language wrote it, without the hash Rust adds.
+        // Without the hash Rust adds.
         Some(name) => format!("{:#}", rustc_demangle::demangle(name)),
         None => format!("function {}", frame.func_index()),
     };
@@ -791,21 +931,25 @@ fn frame_line(depth: usize, frame: &wasmtime::FrameInfo) -> String {
             None => file,
         })
     });
-    match (place, frame.module_offset()) {
-        (Some(place), _) => format!("{depth}: {function}  ({place})"),
-        (None, Some(offset)) => format!("{depth}: {function}  (at {offset:#x})"),
-        (None, None) => format!("{depth}: {function}"),
-    }
+    (function, place)
 }
 
 /// A source file's path, with the long prefix of a file from Rust's own
-/// library (`/rustc/<the compiler's commit>/library/`) cut to `rust/`.
+/// library (`/rustc/<the compiler's commit>/library/`) cut to `rust/`, and
+/// that of one from the C library under it to `libc/`.
 fn language_path(file: &str) -> String {
-    let inside = file
+    let rust = file
         .strip_prefix("/rustc/")
         .and_then(|rest| rest.split_once("/library/"));
-    match inside {
-        Some((_, inside)) => format!("rust/{inside}"),
+    if let Some((_, inside)) = rust {
+        return format!("rust/{inside}");
+    }
+    let libc = file
+        .starts_with("wasisdk://")
+        .then(|| file.rsplit_once("/src/wasi-libc/"))
+        .flatten();
+    match libc {
+        Some((_, inside)) => format!("libc/{inside}"),
         None => file.to_owned(),
     }
 }
@@ -953,6 +1097,12 @@ mod tests {
         assert_eq!(
             language_path("/home/me/app/src/lib.rs"),
             "/home/me/app/src/lib.rs"
+        );
+        assert_eq!(
+            language_path(
+                "wasisdk://v34.0/build/sysroot/x-build/wasisdk://v34.0/src/wasi-libc/libc-bottom-half/sources/abort.c"
+            ),
+            "libc/libc-bottom-half/sources/abort.c"
         );
     }
 

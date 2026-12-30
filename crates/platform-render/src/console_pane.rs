@@ -76,7 +76,10 @@ pub(crate) fn matches(entry: &Entry, show: Show, filter: &str) -> bool {
 /// Whether a frame of a stack is in the app's own code: it names a file,
 /// and not one of the language's library.
 fn in_the_app(frame: &str) -> bool {
-    frame.ends_with(')') && !frame.contains("(rust/") && !frame.contains("(at 0x")
+    frame.ends_with(')')
+        && !frame.contains("(rust/")
+        && !frame.contains("(libc/")
+        && !frame.contains("(at 0x")
 }
 
 /// The time into the page's life, to the millisecond: `12.034`.
@@ -408,6 +411,9 @@ mod tests {
         ));
         assert!(!in_the_app("3: function 12  (at 0x1f2a)"));
         assert!(!in_the_app("3: function 12"));
+        assert!(!in_the_app(
+            "0: abort  (libc/libc-bottom-half/sources/abort.c:5)"
+        ));
     }
 
     #[test]

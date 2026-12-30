@@ -675,7 +675,10 @@ impl<H: AppHost> AppHost for IslandHost<H> {
             AppUpdate::Takeover(_)
             | AppUpdate::Notice(_)
             | AppUpdate::Lost
-            | AppUpdate::Owner { .. } => return,
+            | AppUpdate::Owner { .. }
+            | AppUpdate::Paused(_)
+            | AppUpdate::Memory(_)
+            | AppUpdate::Resumed => return,
         };
         if matches!(state.phase, Phase::Stopped) {
             return;

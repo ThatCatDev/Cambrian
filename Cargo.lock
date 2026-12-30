@@ -6057,6 +6057,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "296bb4d7374beecfc4894d5be5ff247ffe2f2c596eacff6c5845a69f10b3bd02"
 dependencies = [
  "addr2line 0.26.1",
+ "async-trait",
  "bitflags",
  "bumpalo",
  "cc",
