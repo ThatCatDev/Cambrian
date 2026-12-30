@@ -788,18 +788,19 @@ fn icon_buttons(look: Theme, frame: Theme) -> Vec<AnyElement> {
         specimen(
             frame,
             "Where the keyboard is",
-            "Tab moves along the bar and Return presses. The ring is the accent, two points off the control, and shows only for the keyboard. Press Tab here to see it.",
+            "Tab moves along the bar and Return presses. The ring is the accent, two points thick along the control's own edge, and shows only for the keyboard. Press Tab here to see it.",
             on_bar(look, frame)
                 .items_center()
                 .gap(space::WIDE)
                 .children([
                     div()
                         .size(size::CONTROL)
-                        .rounded(radius::CONTROL)
+                        .rounded(radius::ROUND)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .shadow(look.ring())
+                        .border(size::RING)
+                        .border_color(look.accent)
                         .child(Glyph::new(Icon::Home, look.text)),
                     div().child(IconButton::new("focus-a", Icon::Back, look).label("Back")),
                     div().child(IconButton::new("focus-b", Icon::Forward, look).label("Forward")),
@@ -877,14 +878,9 @@ fn buttons(look: Theme, frame: Theme) -> Vec<AnyElement> {
     ]
 }
 
-/// An address as the field shows it: the site, then the rest more quietly.
+/// An address as the field shows it.
 fn address(look: Theme, site: &'static str, rest: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .child(div().flex_none().child(site))
-        .child(div().truncate().text_color(look.dim).child(rest))
+    design::address_text(site, rest, look).flex_1()
 }
 
 /// The address at rest on the bar: the page's picture and title, then its
@@ -897,14 +893,7 @@ fn resting(look: Theme, title: &'static str, site: &'static str) -> Div {
         .items_center()
         .gap(space::BASE)
         .child(Glyph::new(Icon::Globe, look.dim))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
-        )
-        .child(div().flex_none().text_color(look.dim).child(site))
+        .child(design::page_name(title, site, look))
 }
 
 fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
@@ -971,10 +960,11 @@ fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
         ),
         specimen(
             frame,
-            "The address, at rest",
+            "The address, saying how the page came",
             "A lock for a page that came over an encrypted connection. Nothing more needs saying.",
             on_bar(look, frame).child(wide(
                 Field::new("secure", look)
+                    .round()
                     .child(TrustMark::new(Trust::Secure, look))
                     .child(address(look, "example.org", "/guide/getting-started"))
                     .child(ends("secure-ends")),
@@ -986,6 +976,7 @@ fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
             "Said in words as well as with the open lock: it is the one that matters.",
             on_bar(look, frame).child(wide(
                 Field::new("clear", look)
+                    .round()
                     .child(TrustMark::new(Trust::NotSecure, look))
                     .child(address(look, "old.example.net", "/login"))
                     .child(ends("clear-ends")),
@@ -997,6 +988,7 @@ fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
             "A page from this machine, or one of the browser's own: nothing to warn of.",
             on_bar(look, frame).child(wide(
                 Field::new("local", look)
+                    .round()
                     .child(TrustMark::new(Trust::Local, look))
                     .child(address(look, "localhost:8765", "/counter.page"))
                     .child(ends("local-ends")),
@@ -1073,17 +1065,12 @@ fn tabs(look: Theme, frame: Theme) -> Vec<AnyElement> {
                         .close(close("share-1-x", look)),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .flex_basis(Field::ADDRESS_NARROWEST)
-                        .min_w(Field::ADDRESS_NARROWEST)
-                        .max_w(Field::ADDRESS_WIDEST)
-                        .child(
-                            Field::new("share-address", look)
-                                .round()
-                                .child(TrustMark::new(Trust::Secure, look))
-                                .child(resting(look, "Getting started", "example.org")),
-                        ),
+                    design::address_place().child(
+                        Field::new("share-address", look)
+                            .round()
+                            .child(TrustMark::new(Trust::Secure, look))
+                            .child(resting(look, "Getting started", "example.org")),
+                    ),
                 )
                 .child(
                     Tab::new("share-2", "Counter", look)
@@ -1439,25 +1426,15 @@ fn whole_bar(
                 .child(IconButton::new((name, 2usize), Icon::Home, look))
                 .child(div().flex_none().w(space::TIGHT))
                 .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(space::TIGHT)
+                    design::tab_row()
                         .child(tab(3, "Wikipedia", TabMark::Blank))
                         .child(
-                            div()
-                                .flex_1()
-                                .flex_basis(Field::ADDRESS_NARROWEST)
-                                .min_w(Field::ADDRESS_NARROWEST)
-                                .max_w(Field::ADDRESS_WIDEST)
-                                .child(
-                                    Field::new((name, 5usize), look)
-                                        .round()
-                                        .child(TrustMark::new(trust, look))
-                                        .child(resting(look, title, site)),
-                                ),
+                            design::address_place().child(
+                                Field::new((name, 5usize), look)
+                                    .round()
+                                    .child(TrustMark::new(trust, look))
+                                    .child(resting(look, title, site)),
+                            ),
                         )
                         .child(tab(9, "Counter", TabMark::Loading))
                         .child(tab(10, "Inbox", TabMark::Blank))
@@ -1536,7 +1513,7 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 theme::rgba(theme::NIGHT),
                 Trust::Local,
                 "localhost:8765",
-                "/counter.page",
+                "Counter",
                 "no page",
             )),
         ),

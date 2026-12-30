@@ -1814,13 +1814,8 @@ impl Browser {
             // its picture before the strip has to scroll, and the one being
             // looked at keeps the room an address needs.
             .child(
-                div()
+                design::tab_row()
                     .id("strip")
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(design::space::TIGHT)
                     .overflow_x_scroll()
                     .children(tabs)
                     .child(button("new-tab", Icon::Plus, true).on_click(
@@ -2166,31 +2161,10 @@ impl Browser {
                         .size(design::size::ICON)
                         .into_any_element()
                 }))
+                // Both are the gallery's, from its "Fields" story.
                 .child(match titled {
-                    true => div()
-                        .flex()
-                        .min_w_0()
-                        .gap(design::space::BASE)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .child(div().flex_none().text_color(look.dim).child(site)),
-                    false => div()
-                        .flex()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(site),
-                        )
-                        .child(div().truncate().text_color(look.dim).child(rest)),
+                    true => design::page_name(title, site, look),
+                    false => design::address_text(site, rest, look),
                 })
             })
             .when(!editing, |bar| bar.child(div().flex_1()))
@@ -2294,15 +2268,9 @@ impl Browser {
             });
 
         // The field, and what drops down from it.
-        div()
+        // Its place in the row of tabs is the gallery's.
+        design::address_place()
             .relative()
-            // A share of the row like any tab, and more: it starts from the
-            // room an address needs and never has less, up to a width past
-            // which an address is no easier to read.
-            .flex_1()
-            .flex_basis(Field::ADDRESS_NARROWEST)
-            .min_w(Field::ADDRESS_NARROWEST)
-            .max_w(Field::ADDRESS_WIDEST)
             .child(field)
             .children(info)
             .children(self.render_suggestions(look, cx))

@@ -173,7 +173,7 @@ The tabs share the row evenly, in the order they were opened, so a tab is where 
 
 Two levels. The bar and what is on it are flat: a one-point `line` under the bar is all that separates it from the page. Panels that drop from the bar (the menu, what is known of a site, suggestions) float over the page on `sheet`, with a one-point `edge` and the one shadow there is, `Theme::shadow()`. Nothing else has a shadow.
 
-The focus ring, `Theme::ring()`, is two points of the accent around whatever the keyboard is on. It shows for the keyboard only, not for a press.
+The focus ring is two points of the accent along the edge of whatever the keyboard is on, following its corners. It shows for the keyboard only, not for a press.
 
 ## Motion
 
@@ -181,7 +181,7 @@ Three durations, one ease-out (`design::motion`): 160 ms for a panel, 260 ms for
 
 ## Shapes
 
-Corners get rounder as things get bigger, on the same grid: 4 for marks and the smallest buttons, 8 for controls, 12 for panels. Controls are never full pills, with one exception: the tab row. Tabs and the address are fully rounded. A tab that is not being looked at has no fill and blends into the bar until the pointer comes; the one being looked at is the address, filled and edged. The only circles are the loading dot in a tab and the ends of a meter.
+Corners get rounder as things get bigger, on the same grid: 4 for marks and the smallest buttons, 8 for controls, 12 for panels. Controls are never full pills, with one exception: the bar's row. Icon buttons on the bar, in the address and in a tab are circles (`radius::ROUND`), to sit with the pills beside them; buttons in panels and pages keep the control radius. Tabs and the address are fully rounded. A tab that is not being looked at has no fill and blends into the bar until the pointer comes; the one being looked at is the address, filled and edged. The only circles are the loading dot in a tab and the ends of a meter.
 
 Icons are drawn on a sixteen-point square with a 1.5-point line, round caps and joins, and are coloured like the text beside them. They are shown at 16 on the bar and at 12 inside a field or a tab. The files are in `crates/design/icons`.
 

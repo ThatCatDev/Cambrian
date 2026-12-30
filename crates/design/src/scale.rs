@@ -33,6 +33,9 @@ pub mod radius {
     pub const CONTROL: Pixels = px(8.0);
     /// Panels that float over the page.
     pub const PANEL: Pixels = px(12.0);
+    /// Fully round: what is on the bar's row, where the tabs and the
+    /// address are pills. A circle on a square button.
+    pub const ROUND: Pixels = px(9999.0);
 }
 
 /// Heights and widths with a meaning.

@@ -83,7 +83,7 @@ fn reachable(
     part.when(enabled, |part| {
         part.focusable()
             .tab_stop(true)
-            .focus_visible(|style| style.shadow(theme.ring()))
+            .focus_visible(|style| style.border(size::RING).border_color(theme.accent))
             // A press with the pointer leaves the keyboard where it was:
             // a part that goes away once pressed (a menu's row, a prompt's
             // answer) would otherwise take the keyboard away with it.
@@ -243,10 +243,10 @@ impl IconButton {
         let theme = self.theme;
         let on_bar = matches!(self.fit, Fit::Bar);
         let (side, corner, glyph) = match self.fit {
-            Fit::Bar => (size::CONTROL, radius::CONTROL, size::ICON),
+            Fit::Bar => (size::CONTROL, radius::ROUND, size::ICON),
             Fit::Step => (size::STEP, radius::CONTROL, size::ICON_SMALL),
-            Fit::Field => (size::CONTROL_SMALL, radius::MARK, size::ICON_SMALL),
-            Fit::Tab => (size::CONTROL_TINY, radius::MARK, size::ICON_SMALL),
+            Fit::Field => (size::CONTROL_SMALL, radius::ROUND, size::ICON_SMALL),
+            Fit::Tab => (size::CONTROL_TINY, radius::ROUND, size::ICON_SMALL),
         };
         // On the bar an icon is as strong as text; inside something else
         // it waits quietly until the pointer comes.
@@ -460,7 +460,7 @@ impl Button {
                 button
                     .focusable()
                     .tab_stop(true)
-                    .focus_visible(|style| style.shadow(theme.ring()))
+                    .focus_visible(|style| style.border(size::RING).border_color(theme.accent))
                     // As for every part: a press leaves the keyboard be.
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                         window.prevent_default();
@@ -751,7 +751,7 @@ impl Tab {
             .when_some(self.on_click, |tab, on_click| tab.on_click(on_click))
             .focusable()
             .tab_stop(true)
-            .focus_visible(|style| style.shadow(theme.ring()))
+            .focus_visible(|style| style.border(size::RING).border_color(theme.accent))
             .role(gpui::Role::Tab)
     }
 }
@@ -1088,4 +1088,66 @@ impl RenderOnce for Meter {
                     .bg(colour),
             )
     }
+}
+
+/// What the address says at rest: the page's title, then its site more
+/// quietly. The site is never the part that is cut short.
+pub fn page_name(
+    title: impl Into<SharedString>,
+    site: impl Into<SharedString>,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .gap(space::BASE)
+        .overflow_hidden()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(title.into()),
+        )
+        .child(div().flex_none().text_color(theme.dim).child(site.into()))
+}
+
+/// The address written out: the site, which is what matters, then the
+/// rest of it more quietly and cut short if there is no room.
+pub fn address_text(
+    site: impl Into<SharedString>,
+    rest: impl Into<SharedString>,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(site.into()),
+        )
+        .child(div().truncate().text_color(theme.dim).child(rest.into()))
+}
+
+/// The row the tabs share on the bar, in the order they were opened.
+pub fn tab_row() -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(space::TIGHT)
+}
+
+/// The address's place in the row of tabs: a share like any tab's, but
+/// never less than an address needs.
+pub fn address_place() -> Div {
+    div()
+        .flex_1()
+        .flex_basis(Field::ADDRESS_NARROWEST)
+        .min_w(Field::ADDRESS_NARROWEST)
+        .max_w(Field::ADDRESS_WIDEST)
 }
