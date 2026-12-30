@@ -38,6 +38,8 @@ pub struct Look {
     /// In pixels; a size said any other way is not eased.
     pub width: Option<f32>,
     pub height: Option<f32>,
+    /// Degrees clockwise.
+    pub rotate: Option<f32>,
 }
 
 /// Whether a property is one of those a [`Look`] holds.
@@ -52,6 +54,7 @@ pub fn eased(prop: &StyleProp) -> bool {
             | StyleProp::BorderWidth(_)
             | StyleProp::OffsetX(_)
             | StyleProp::OffsetY(_)
+            | StyleProp::Rotate(_)
             | StyleProp::Width(Length::Px(_))
             | StyleProp::Height(Length::Px(_))
     )
@@ -88,6 +91,7 @@ impl Look {
                 StyleProp::OffsetY(by) => look.offset_y = finite(by),
                 StyleProp::Width(width) => look.width = pixels(width),
                 StyleProp::Height(height) => look.height = pixels(height),
+                StyleProp::Rotate(degrees) => look.rotate = finite(degrees),
                 _ => {}
             }
         }
@@ -134,6 +138,7 @@ impl Look {
             border_width: number(self.border_width, to.border_width, 0.0),
             offset_x: number(self.offset_x, to.offset_x, 0.0),
             offset_y: number(self.offset_y, to.offset_y, 0.0),
+            rotate: number(self.rotate, to.rotate, 0.0),
             // A size that is not in pixels at both ends cannot be gone
             // between without laying the page out to find it.
             width: match (self.width, to.width) {
@@ -169,6 +174,7 @@ impl Look {
         over(&mut self.offset_y, frame.offset_y);
         over(&mut self.width, frame.width);
         over(&mut self.height, frame.height);
+        over(&mut self.rotate, frame.rotate);
         self
     }
 }
@@ -258,7 +264,11 @@ impl Motion {
         node.style.iter().any(|prop| {
             matches!(
                 prop,
-                StyleProp::Transition(_) | StyleProp::Appear(_) | StyleProp::Animation(_)
+                StyleProp::Transition(_)
+                    | StyleProp::Appear(_)
+                    | StyleProp::Animation(_)
+                    // A turned node is drawn by hand, from its look.
+                    | StyleProp::Rotate(_)
             )
         })
     }
@@ -468,6 +478,7 @@ mod tests {
             offset_y: None,
             width: None,
             height: None,
+            rotate: None,
         }
     }
 

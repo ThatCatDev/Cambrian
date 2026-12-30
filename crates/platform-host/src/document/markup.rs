@@ -1212,6 +1212,7 @@ pub fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
         "appear" => StyleProp::Appear(value.parse().ok()?),
         "offset-x" => StyleProp::OffsetX(number(value)?),
         "offset-y" => StyleProp::OffsetY(number(value)?),
+        "rotate" => StyleProp::Rotate(number(value)?),
         "animation" => StyleProp::Animation(animation(value)?),
         "text-align" => StyleProp::TextAlign(match value {
             "start" => TextAlign::Start,
@@ -1300,6 +1301,7 @@ pub fn style_text(prop: &StyleProp) -> (&'static str, String) {
         StyleProp::Appear(lasts) => ("appear", lasts.to_string()),
         StyleProp::OffsetX(by) => ("offset-x", by.to_string()),
         StyleProp::OffsetY(by) => ("offset-y", by.to_string()),
+        StyleProp::Rotate(degrees) => ("rotate", degrees.to_string()),
         StyleProp::Animation(animation) => ("animation", animation_text(animation)),
         StyleProp::Cursor(cursor) => (
             "cursor",
@@ -1372,6 +1374,7 @@ fn animation(value: &str) -> Option<Animation> {
             offset_y: None,
             width: None,
             height: None,
+            rotate: None,
         };
         for said in words {
             let (name, value) = said.split_once('=')?;
@@ -1386,6 +1389,7 @@ fn animation(value: &str) -> Option<Animation> {
                 "offset-y" => frame.offset_y = Some(number(value)?),
                 "width" => frame.width = Some(number(value)?),
                 "height" => frame.height = Some(number(value)?),
+                "rotate" => frame.rotate = Some(number(value)?),
                 _ => return None,
             }
         }
@@ -1434,6 +1438,7 @@ fn animation_text(animation: &Animation) -> String {
         say("offset-y", frame.offset_y.map(|value| value.to_string()));
         say("width", frame.width.map(|value| value.to_string()));
         say("height", frame.height.map(|value| value.to_string()));
+        say("rotate", frame.rotate.map(|value| value.to_string()));
     }
     text
 }
@@ -1535,6 +1540,8 @@ mod tests {
                 "1200 forever alternate; 0% opacity=1; 50% background=#ff000080 offset-y=-4; 100% opacity=0.25",
             ),
             ("animation", "300 x3; 100% corner-radius=12"),
+            ("rotate", "45"),
+            ("animation", "900 forever; 100% rotate=360"),
         ] {
             let prop = style_prop(name, value).unwrap();
             assert_eq!(style_text(&prop), (name, value.to_owned()));

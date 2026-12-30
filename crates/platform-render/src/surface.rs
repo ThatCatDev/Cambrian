@@ -15,36 +15,170 @@ const MAX_COORDINATE: f32 = 100_000.0;
 /// The most characters of one line that are drawn.
 const MAX_LINE_CHARACTERS: usize = 4096;
 
-/// Draws `commands` inside `bounds`, in order, clipped to it. Everything is
-/// `zoom` times the size the app gave.
+/// Where a drawing is in the window, and how it is turned there.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub bounds: Bounds<Pixels>,
+    pub zoom: f32,
+    /// Sine and cosine of the turn about the middle of `bounds`.
+    turn: (f32, f32),
+}
+
+impl Frame {
+    /// `degrees` clockwise; anything unusable is no turn.
+    pub(crate) fn new(bounds: Bounds<Pixels>, zoom: f32, degrees: f32) -> Self {
+        let degrees = if degrees.is_finite() {
+            degrees % 360.0
+        } else {
+            0.0
+        };
+        Self {
+            bounds,
+            zoom,
+            turn: degrees.to_radians().sin_cos(),
+        }
+    }
+
+    fn turned(&self) -> bool {
+        self.turn != (0.0, 1.0)
+    }
+
+    /// Where a point of the window is once turned.
+    fn turn(&self, at: gpui::Point<Pixels>) -> gpui::Point<Pixels> {
+        if !self.turned() {
+            return at;
+        }
+        let (sin, cos) = self.turn;
+        let middle = self.bounds.center();
+        let (x, y) = (f32::from(at.x - middle.x), f32::from(at.y - middle.y));
+        middle + point(px(x * cos - y * sin), px(x * sin + y * cos))
+    }
+}
+
+/// Draws `commands` in order, each `zoom` times the size the app gave and
+/// turned as `frame` says; clipped to the frame's bounds if `clipped`.
+/// Text is drawn upright whatever the turn.
 pub(crate) fn paint(
     commands: &[DrawCommand],
-    bounds: Bounds<Pixels>,
-    zoom: f32,
+    frame: Frame,
+    clipped: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+    let Frame { bounds, zoom, .. } = frame;
+    let mut draw = |window: &mut Window| {
         for command in commands {
             match command {
+                DrawCommand::Rectangle(rectangle) if frame.turned() => {
+                    paint_turned_rectangle(rectangle, frame, window);
+                }
                 DrawCommand::Rectangle(rectangle) => {
                     paint_rectangle(rectangle, bounds, zoom, window);
                 }
                 DrawCommand::FillPath(path) => {
                     let builder = PathBuilder::fill();
-                    paint_path(builder, &path.segments, path.color, bounds, zoom, window);
+                    paint_path(builder, &path.segments, path.color, frame, window);
                 }
                 DrawCommand::StrokePath(path) => {
                     let Some(width) = finite(path.width) else {
                         continue;
                     };
                     let builder = PathBuilder::stroke(px(width.clamp(0.0, 1000.0) * zoom));
-                    paint_path(builder, &path.segments, path.color, bounds, zoom, window);
+                    paint_path(builder, &path.segments, path.color, frame, window);
                 }
                 DrawCommand::Text(line) => paint_text(line, bounds, zoom, window, cx),
             }
         }
-    });
+    };
+    match clipped {
+        true => window.with_content_mask(Some(ContentMask { bounds }), draw),
+        false => draw(window),
+    }
+}
+
+/// A rectangle that is turned cannot be drawn as one: it is drawn as its
+/// outline, filled, and its border as that outline stroked.
+fn paint_turned_rectangle(rectangle: &Rectangle, frame: Frame, window: &mut Window) {
+    let (Some(x), Some(y), Some(width), Some(height)) = (
+        finite(rectangle.origin.x),
+        finite(rectangle.origin.y),
+        finite(rectangle.size.width),
+        finite(rectangle.size.height),
+    ) else {
+        return;
+    };
+    let (width, height) = (
+        width.clamp(0.0, MAX_COORDINATE),
+        height.clamp(0.0, MAX_COORDINATE),
+    );
+    let radius = finite(rectangle.corner_radius).unwrap_or(0.0);
+    if let Some(fill) = rectangle.fill {
+        let outline = rounded(x, y, width, height, radius);
+        paint_path(PathBuilder::fill(), &outline, fill, frame, window);
+    }
+    if let Some((border, color)) = rectangle.border
+        && border.is_finite()
+        && border > 0.0
+    {
+        // A border is inside its box: the line runs half its width in.
+        let border = border.min(width.min(height) / 2.0);
+        let inset = border / 2.0;
+        let outline = rounded(
+            x + inset,
+            y + inset,
+            width - border,
+            height - border,
+            radius - inset,
+        );
+        let builder = PathBuilder::stroke(px(border * frame.zoom));
+        paint_path(builder, &outline, color, frame, window);
+    }
+}
+
+/// The outline of a rectangle with round corners.
+fn rounded(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Vec<PathSegment> {
+    let radius = radius.clamp(0.0, width.min(height) / 2.0);
+    let (right, bottom) = (x + width, y + height);
+    let at = |x, y| Point { x, y };
+    if radius == 0.0 {
+        return vec![
+            PathSegment::MoveTo(at(x, y)),
+            PathSegment::LineTo(at(right, y)),
+            PathSegment::LineTo(at(right, bottom)),
+            PathSegment::LineTo(at(x, bottom)),
+            PathSegment::Close,
+        ];
+    }
+    // How far a curve's handles reach for it to pass for a quarter circle.
+    let reach = radius * 0.552_284_8;
+    vec![
+        PathSegment::MoveTo(at(x + radius, y)),
+        PathSegment::LineTo(at(right - radius, y)),
+        PathSegment::CubicTo((
+            at(right - radius + reach, y),
+            at(right, y + radius - reach),
+            at(right, y + radius),
+        )),
+        PathSegment::LineTo(at(right, bottom - radius)),
+        PathSegment::CubicTo((
+            at(right, bottom - radius + reach),
+            at(right - radius + reach, bottom),
+            at(right - radius, bottom),
+        )),
+        PathSegment::LineTo(at(x + radius, bottom)),
+        PathSegment::CubicTo((
+            at(x + radius - reach, bottom),
+            at(x, bottom - radius + reach),
+            at(x, bottom - radius),
+        )),
+        PathSegment::LineTo(at(x, y + radius)),
+        PathSegment::CubicTo((
+            at(x, y + radius - reach),
+            at(x + radius - reach, y),
+            at(x + radius, y),
+        )),
+        PathSegment::Close,
+    ]
 }
 
 fn finite(value: f32) -> Option<f32> {
@@ -94,11 +228,10 @@ fn paint_path(
     mut builder: PathBuilder,
     segments: &[PathSegment],
     color: platform_host::Color,
-    bounds: Bounds<Pixels>,
-    zoom: f32,
+    frame: Frame,
     window: &mut Window,
 ) {
-    let place = |at| place(at, bounds, zoom);
+    let place = |at| place(at, frame.bounds, frame.zoom).map(|at| frame.turn(at));
     let mut drew = false;
     for segment in segments {
         // A segment with an unusable point is left out; the rest still draws.
@@ -173,4 +306,43 @@ fn paint_text(
         .shape_line(SharedString::from(text), text_size, &[run], None);
     // Glyphs that fail to draw are left out.
     let _ = shaped.paint(origin, text_size * 1.25, TextAlign::Left, None, window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_is_clockwise_about_the_middle() {
+        let bounds = Bounds::new(point(px(100.0), px(100.0)), size(px(40.0), px(20.0)));
+        let near = |a: gpui::Point<Pixels>, x: f32, y: f32| {
+            (f32::from(a.x) - x).abs() < 0.001 && (f32::from(a.y) - y).abs() < 0.001
+        };
+        // The middle of the right edge goes to below the middle.
+        let quarter = Frame::new(bounds, 1.0, 90.0);
+        assert!(near(
+            quarter.turn(point(px(140.0), px(110.0))),
+            120.0,
+            130.0
+        ));
+        // The middle stays; no turn, and a turn that is no number, move nothing.
+        assert!(near(quarter.turn(bounds.center()), 120.0, 110.0));
+        for degrees in [0.0, 360.0, f32::NAN] {
+            assert!(!Frame::new(bounds, 1.0, degrees).turned());
+        }
+    }
+
+    #[test]
+    fn a_round_cornered_outline_keeps_inside_its_rectangle() {
+        for segment in rounded(10.0, 10.0, 40.0, 20.0, 99.0) {
+            let points = match segment {
+                PathSegment::MoveTo(to) | PathSegment::LineTo(to) => vec![to],
+                PathSegment::CubicTo((first, second, to)) => vec![first, second, to],
+                _ => vec![],
+            };
+            for at in points {
+                assert!((10.0..=50.0).contains(&at.x) && (10.0..=30.0).contains(&at.y));
+            }
+        }
+    }
 }

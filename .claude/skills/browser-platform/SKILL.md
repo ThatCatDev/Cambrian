@@ -164,10 +164,13 @@ browser draws the frames; no code runs while something moves.
   last the node is as its own style has it.
 - `offset-x`, `offset-y` draw a node away from where it is laid out; they
   are how something is moved.
+- `rotate=DEG` turns shapes only, about their middle: a box with nothing
+  in it, or what a surface draws other than text.
 
 What can be eased or put in a frame: `background`, `border-color`,
 `text-color`, `opacity`, `corner-radius`, `border-width`, `offset-x`,
-`offset-y`, and `width`/`height` in pixels. No turning or scaling. None of
+`offset-y`, `rotate`, and `width`/`height` in pixels. No scaling, and no
+turning of anything with text or children. None of
 it moves under "Reduce motion". A pressed look and a removed node are
 immediate.
 
@@ -178,7 +181,7 @@ box width=12 height=12 corner-radius=6 background=#17692e
 
 Rust: `.transition(140)`, `.appear(260)`, `.offset_y(-6.0)`,
 `.animate(animation(1100).forever().alternate().frame(100.0, |at| at.opacity(0.25)))`.
-Go markup: `Transition`, `Appear`, `OffsetX`, `OffsetY`,
+Go markup: `Transition`, `Appear`, `OffsetX`, `OffsetY`, `Rotate`,
 `Animation(1100, Forever, Alternate).At(100, Opacity(0.25)).Attr()`.
 
 `examples/docs/animations.page` shows every kind. The code is

@@ -259,6 +259,7 @@ impl Animate {
             offset_y: None,
             width: None,
             height: None,
+            rotate: None,
         }));
         self.0.frames.push(frame.0);
         self
@@ -309,6 +310,10 @@ impl Frame {
     }
     pub fn h(mut self, pixels: f32) -> Self {
         self.0.height = Some(pixels);
+        self
+    }
+    pub fn rotate(mut self, degrees: f32) -> Self {
+        self.0.rotate = Some(degrees);
         self
     }
 }
@@ -496,6 +501,12 @@ pub trait Styled: Sized {
     /// Draws the node this many pixels below where it is laid out.
     fn offset_y(self, pixels: f32) -> Self {
         self.style(StyleProp::OffsetY(pixels))
+    }
+
+    /// Turns what the node draws this many degrees clockwise about its
+    /// middle: a surface's shapes, or a box with nothing in it.
+    fn rotate(self, degrees: f32) -> Self {
+        self.style(StyleProp::Rotate(degrees))
     }
 
     /// Has the node's look change over time by itself: see [`animation`].

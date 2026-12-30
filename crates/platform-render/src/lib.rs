@@ -1157,6 +1157,10 @@ impl AppView {
             element = element.flex_shrink_0();
         }
         element = styled(element, &node.style, zoom);
+        // How far what the node draws is turned, and, for a box that is
+        // turned, what it is to be drawn as.
+        let mut turn = 0.0;
+        let mut turned_box = None;
         if motion::Motion::concerns(node) {
             // A node that eases is drawn where it has got to. What it is
             // to look like under the pointer is where it heads for, so
@@ -1172,7 +1176,16 @@ impl AppView {
                 .filter(|prop| !motion::eased(prop))
                 .cloned()
                 .collect();
-            element = eased(element, look, zoom)
+            turn = look.rotate.unwrap_or(0.0);
+            element = eased(element, look, zoom);
+            if turn % 360.0 != 0.0 && kind == NodeKind::Box && node.children.is_empty() {
+                // Its ground and border are drawn turned, in its place.
+                element = element
+                    .bg(gpui::transparent_black())
+                    .border_color(gpui::transparent_black());
+                turned_box = Some(look);
+            }
+            element = element
                 .hover(|style| styled(style, &rest, zoom))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     this.motion.pointed(id, *over);
@@ -1263,7 +1276,23 @@ impl AppView {
                 let handle = self.scroll.entry(id).or_default().clone();
                 element.overflow_y_scroll().track_scroll(&handle)
             }
-            NodeKind::Box => element,
+            NodeKind::Box => match turned_box {
+                Some(look) => element.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, cx| {
+                            let frame = surface::Frame::new(bounds, zoom, turn);
+                            let shape = turned_shape(look, bounds, zoom);
+                            surface::paint(&[shape], frame, false, window, cx);
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                ),
+                None => element,
+            },
             NodeKind::Scroll => {
                 let handle = self.scroll.entry(id).or_default().clone();
                 element.overflow_y_scroll().track_scroll(&handle)
@@ -1366,7 +1395,8 @@ impl AppView {
                                     view.update(cx, |this, _| this.surface_laid_out(id, bounds));
                             },
                             move |bounds, (), window, cx| {
-                                surface::paint(&drawing[..drawn], bounds, zoom, window, cx);
+                                let frame = surface::Frame::new(bounds, zoom, turn);
+                                surface::paint(&drawing[..drawn], frame, true, window, cx);
                             },
                         )
                         .absolute()
@@ -1674,6 +1704,37 @@ fn pixels(value: f32) -> gpui::Pixels {
     })
 }
 
+/// A box with that look and those bounds, as something to draw.
+fn turned_shape(
+    look: motion::Look,
+    bounds: gpui::Bounds<Pixels>,
+    zoom: f32,
+) -> platform_host::DrawCommand {
+    let colour = |[r, g, b, a]: [f32; 4]| {
+        let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+        platform_host::Color {
+            r: byte(r),
+            g: byte(g),
+            b: byte(b),
+            a: byte(a),
+        }
+    };
+    let zoom = zoom.max(f32::EPSILON);
+    platform_host::DrawCommand::Rectangle(platform_host::Rectangle {
+        origin: platform_host::Point { x: 0.0, y: 0.0 },
+        size: platform_host::Size {
+            width: f32::from(bounds.size.width) / zoom,
+            height: f32::from(bounds.size.height) / zoom,
+        },
+        corner_radius: look.corner_radius.unwrap_or(0.0),
+        fill: look.background.map(colour),
+        border: look
+            .border_width
+            .zip(look.border_color)
+            .map(|(width, border)| (width, colour(border))),
+    })
+}
+
 /// A distance that may be either way, and is never not a number.
 fn signed(value: f32) -> gpui::Pixels {
     px(if value.is_finite() {
@@ -1802,7 +1863,10 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
             StyleProp::CornerRadius(radius) => target.rounded(scaled(radius)),
             StyleProp::Opacity(opacity) => target.opacity(unit(opacity)),
             // How long a change takes is not itself a look: see `motion`.
-            StyleProp::Transition(_) | StyleProp::Appear(_) | StyleProp::Animation(_) => target,
+            StyleProp::Transition(_)
+            | StyleProp::Appear(_)
+            | StyleProp::Animation(_)
+            | StyleProp::Rotate(_) => target,
             // Drawn away from where it is laid out, which moves nothing else.
             StyleProp::OffsetX(by) => target.left(signed(by) * zoom),
             StyleProp::OffsetY(by) => target.top(signed(by) * zoom),

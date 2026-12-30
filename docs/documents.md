@@ -230,9 +230,10 @@ box width=12 height=12 corner-radius=6 background=#17692e
 | `transition=MS` | When what can be eased (below) changes, the node is drawn part of the way there on each frame for that many milliseconds. At most ten seconds. |
 | `appear=MS` | The node fades in over that many milliseconds when it is first drawn. |
 | `animation="…"` | The node passes through a run of frames by itself: once, a number of times, or for as long as it is there. |
+| `rotate=DEG` | Turns what the node draws that many degrees clockwise about its middle. Only shapes turn: a box with nothing in it, and what an app's surface draws other than text. Nothing else moves. |
 | `offset-x=PX`, `offset-y=PX` | Draws the node that far right of, and below, where it is laid out. Nothing else moves. It is what a transition or an animation changes to move something. |
 
-**What can be eased or put in a frame:** `background`, `border-color`, `text-color`, `opacity`, `corner-radius`, `border-width`, `offset-x`, `offset-y`, and `width` and `height` when they are in pixels. The offsets move the node alone; a width or height moves what is around it, as setting one always does. A node cannot be turned or scaled: the browser cannot draw that yet.
+**What can be eased or put in a frame:** `background`, `border-color`, `text-color`, `opacity`, `corner-radius`, `border-width`, `offset-x`, `offset-y`, `rotate`, and `width` and `height` when they are in pixels. The offsets and the turn change the node alone; a width or height moves what is around it, as setting one always does. A node with text or anything else in it cannot be turned, and nothing can be scaled: the browser cannot draw that yet.
 
 ![A node easing from one look to another](images/transition.svg)
 
@@ -251,6 +252,10 @@ animation="DURATION [forever | xN] [alternate]; AT% name=value …; AT% name=val
 // Three dots, each a little after the last.
 box … animation="900 forever; 0% offset-y=0; 25% offset-y=-8; 50% offset-y=0" { }
 box … animation="900 forever; 15% offset-y=0; 40% offset-y=-8; 65% offset-y=0" { }
+
+// A square that turns for ever.
+box width=22 height=22 corner-radius=5 background=#3b5fb0
+    animation="1400 forever; 100% rotate=360" { }
 
 // A bar that fills, then fades.
 box width=0 … animation="4000 forever; 80% width=672; 100% width=672 opacity=0" { }

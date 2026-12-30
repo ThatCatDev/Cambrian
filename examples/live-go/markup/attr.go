@@ -88,6 +88,10 @@ func Appear(millis int) Attr { return Attr{"appear", number(float64(millis))} }
 func OffsetX(pixels float64) Attr { return Attr{"offset-x", number(pixels)} }
 func OffsetY(pixels float64) Attr { return Attr{"offset-y", number(pixels)} }
 
+// Rotate turns what the node draws so many degrees clockwise about its
+// middle. Only a box with nothing in it turns.
+func Rotate(degrees float64) Attr { return Attr{"rotate", number(degrees)} }
+
 // Animation has the node's look change over time by itself. One run takes
 // so many milliseconds; the node passes through the frames in order.
 //

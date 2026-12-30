@@ -172,6 +172,8 @@ interface types {
         /// In pixels. Unlike the rest, these move what is around the node.
         width: option<f32>,
         height: option<f32>,
+        /// Degrees clockwise, as the `rotate` style has it.
+        rotate: option<f32>,
     }
 
     /// A look that changes over time by itself: the node passes through
@@ -220,10 +222,9 @@ interface types {
         text-align(text-align),
         /// How long, in milliseconds, the node takes to go from one look to
         /// another when its colours, opacity, corner radius, border width,
-        /// offset, or a width or height given in pixels change: because its style was set again, or because the pointer
+        /// offset, turn, or a width or height given in pixels change: because its style was set again, or because the pointer
         /// came or went and it has a style for that. Nothing else about a
-        /// node is eased, and neither is turning or scaling it, which the
-        /// browser cannot yet draw. At most ten seconds; nothing moves for a user who
+        /// node is eased. At most ten seconds; nothing moves for a user who
         /// has asked their system for less motion.
         transition(u32),
         /// How long, in milliseconds, the node takes to fade in when it
@@ -235,6 +236,12 @@ interface types {
         offset-x(f32),
         /// The same, downwards.
         offset-y(f32),
+        /// Turns what the node draws this many degrees clockwise about its
+        /// middle. Only shapes turn: what a surface draws other than its
+        /// text, and the ground and border of a box with nothing in it. A
+        /// node with anything in it is drawn upright. Nothing else moves,
+        /// and a surface still draws nothing outside itself.
+        rotate(f32),
         /// Has the node's look change over time by itself. It starts when
         /// the node first shows, and afresh when another animation is set.
         /// A user who has asked their system for less motion sees the node

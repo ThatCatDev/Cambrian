@@ -96,6 +96,17 @@ column gap=28 padding=48,24 width=100% max-width=720 {
             "Lines standing in for text that has not come" text-size=12 text-color=#6b7076
         }
 
+        row gap=20 align-items=center {
+            box width=22 height=22 corner-radius=5 background=#3b5fb0
+                animation="1400 forever; 100% rotate=360" { }
+            box width=22 height=22 corner-radius=11 border-width=3 border-color=#3b5fb0
+                animation="1000 forever alternate; 0% corner-radius=11; 100% corner-radius=2 rotate=180" { }
+            box width=26 height=4 corner-radius=2 background=#17692e
+                animation="900 forever; 100% rotate=360" { }
+            box width=22 height=22 background=#b02018 rotate=45 { }
+            "Turning: a box with nothing in it, and one that just sits at 45°"
+        }
+
         row gap=12 align-items=center {
             "Three times, then still" padding=8,14 corner-radius=8 background=#fdf0c4 text-color=#7a5200
                 animation="500 x3; 50% offset-x=10" 
