@@ -36,18 +36,24 @@ func (t *Tracker) listView(w *window) []m.Node {
 			heading(w.filter.Label()).With(m.Grow(1)),
 			ui.Button(newButton, "New issue"),
 		).With(m.AlignItems(m.Center), m.Gap(12)),
-		card(t.rows(w.filter)...).Named(listNode),
+		card(t.rows(w.filter, nobody)...).Named(listNode),
 	}
 }
 
-func (t *Tracker) rows(filter Filter) []m.Node {
+// nobody is the number of no issue: a list in which none is new.
+const nobody = 0
+
+// rows is a list's rows. The one numbered fresh, if it is among them, is
+// new to the list and fades in; the rest are simply there, so that a list
+// sent again does not flash.
+func (t *Tracker) rows(filter Filter, fresh int) []m.Node {
 	issues := t.store.In(filter)
 	if len(issues) == 0 {
 		return []m.Node{nothingHere()}
 	}
 	rows := make([]m.Node, len(issues))
 	for index, issue := range issues {
-		rows[index] = row(issue)
+		rows[index] = row(issue, issue.ID == fresh)
 	}
 	return rows
 }
@@ -57,8 +63,8 @@ func nothingHere() m.Node {
 }
 
 // row is an issue in the list. Pressing it anywhere opens the issue.
-func row(issue *Issue) m.Node {
-	return m.Row(
+func row(issue *Issue, fresh bool) m.Node {
+	row := m.Row(
 		m.Column(
 			m.Text(issue.Title).With(m.TextWeight(600)),
 			small(issue.Summary()).Named(rowSummary(issue.ID)),
@@ -68,9 +74,13 @@ func row(issue *Issue) m.Node {
 		m.Role("button"), m.Label("Open issue: "+issue.Title), m.Listens(m.Click), m.Pointer(),
 		m.AlignItems(m.Center), m.Gap(12), m.Padding(12, 16), m.CornerRadius(10),
 		m.Hover(m.Background("#f3f5f8")),
-		// New to a list, a row fades in; under the pointer its ground eases.
-		m.Appear(260), m.Transition(140),
+		// Under the pointer its ground eases.
+		m.Transition(140),
 	)
+	if fresh {
+		row.With(m.Appear(260))
+	}
+	return row
 }
 
 // issueView is one issue: what it says, where it stands, what has been
@@ -81,7 +91,7 @@ func (t *Tracker) issueView(issue *Issue) []m.Node {
 		comments.Add(m.Text("Nobody has said anything yet.").Named(noComments).With(m.TextColor(muted)))
 	}
 	for _, said := range issue.Comments {
-		comments.Add(commentNode(said))
+		comments.Add(commentNode(said, false))
 	}
 	body := issue.Body
 	if body == "" {
@@ -116,11 +126,16 @@ func moves(from Status) []m.Node {
 	return buttons
 }
 
-func commentNode(said Comment) m.Node {
-	return card(
+// commentNode is a comment. One just made fades in.
+func commentNode(said Comment, fresh bool) m.Node {
+	comment := card(
 		m.Row(ui.Strong(said.Author), small(said.Day)).With(m.Gap(8), m.AlignItems(m.Center)),
 		m.Text(said.Text),
-	).With(m.Padding(12, 16), m.Gap(4), m.Appear(260))
+	).With(m.Padding(12, 16), m.Gap(4))
+	if fresh {
+		comment.With(m.Appear(260))
+	}
+	return comment
 }
 
 // formView is where a new issue is written.

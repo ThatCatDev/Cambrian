@@ -40,11 +40,16 @@ type activity struct {
 	what, about string
 }
 
-func (a activity) node() m.Node {
-	return m.Column(
+// node is the thing done as the side bar shows it. One just done fades in.
+func (a activity) node(fresh bool) m.Node {
+	done := m.Column(
 		m.Text(a.what).With(m.TextSize(12), m.TextWeight(600)),
 		small(a.about),
-	).Named(fmt.Sprintf("did-%d", a.number)).With(m.Gap(1), m.Appear(300))
+	).Named(fmt.Sprintf("did-%d", a.number)).With(m.Gap(1))
+	if fresh {
+		done.With(m.Appear(300))
+	}
+	return done
 }
 
 // sideBar is the filters with their counts, who is speaking, and what
@@ -68,7 +73,7 @@ func (t *Tracker) sideBar(ctx *live.Context, w *window) m.Node {
 		lately.Add(small("Nothing yet. Open this page in a second window and change something.").Named(nothingDone))
 	}
 	for _, done := range t.lately {
-		lately.Add(done.node())
+		lately.Add(done.node(false))
 	}
 	return bar.Add(
 		m.Column(
@@ -93,7 +98,7 @@ func (t *Tracker) did(what, about string) {
 		changes = append(changes, m.Remove(nothingDone))
 	}
 	t.lately = append(t.lately, done)
-	changes = append(changes, m.Append(activityList, done.node()))
+	changes = append(changes, m.Append(activityList, done.node(true)))
 	if len(t.lately) > keepLately {
 		changes = append(changes, m.Remove(fmt.Sprintf("did-%d", t.lately[0].number)))
 		t.lately = t.lately[1:]

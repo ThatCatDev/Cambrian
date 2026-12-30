@@ -138,7 +138,7 @@ func (t *Tracker) create(w *window, who, title, body string) {
 		if other.showing == theList && other.filter.Lets(issue) {
 			// The newest is first, which no single change says: the list
 			// is sent again.
-			other.session.Send(m.Replace(listNode, t.rows(other.filter)...))
+			other.session.Send(m.Replace(listNode, t.rows(other.filter, issue.ID)...))
 		}
 	}
 	t.count()
@@ -168,7 +168,7 @@ func (t *Tracker) move(w *window, who string, to Status) {
 				other.session.Send(m.Append(listNode, nothingHere()))
 			}
 		case other.filter.Lets(issue):
-			other.session.Send(m.Replace(listNode, t.rows(other.filter)...))
+			other.session.Send(m.Replace(listNode, t.rows(other.filter, issue.ID)...))
 		}
 	}
 	t.count()
@@ -190,7 +190,7 @@ func (t *Tracker) comment(w *window, who, text string) {
 			if len(issue.Comments) == 1 {
 				other.session.Send(m.Remove(noComments))
 			}
-			other.session.Send(m.Append(commentList, commentNode(said)))
+			other.session.Send(m.Append(commentList, commentNode(said, true)))
 		case other.showing == theList && other.filter.Lets(issue):
 			other.session.Send(m.SetText(rowSummary(issue.ID), issue.Summary()))
 		}
