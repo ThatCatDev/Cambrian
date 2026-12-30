@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{AsContextMut, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::replay::{Heard, Inputs, MAX_ANSWERS, MAX_SESSION, Recording, Session, Step};
 use crate::tree::{Mutation, NodeId};
@@ -37,7 +37,7 @@ const FUEL_PER_CALL: u64 = 2_000_000_000;
 /// How long one call into the app may take, counted in ticks. Fuel bounds the
 /// app's own work; this also bounds time spent in the calls it makes out.
 pub(crate) const TICK: Duration = Duration::from_millis(100);
-const TICKS_PER_CALL: u64 = 50;
+pub(crate) const TICKS_PER_CALL: u64 = 50;
 /// The most requests an app may have waiting for answers.
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
 /// The most changes an app may queue before committing them.
@@ -83,6 +83,8 @@ pub enum AppUpdate {
     Memory(MemoryPart),
     /// A paused app goes on.
     Resumed,
+    /// Where an app being debugged is to be held, after that changed.
+    Breakpoints(Vec<Breakpoint>),
     /// The app is about to be called for this, said in a few words. What
     /// it commits until the next of these comes of it.
     Heard(String),
@@ -102,6 +104,9 @@ pub struct Pause {
     pub frames: Vec<Frame>,
     /// The globals of the module the innermost call is in, in order.
     pub globals: Vec<String>,
+    /// Whether this is where the app went wrong: it can then be looked
+    /// at, and let go to stop, but not stepped or carried on.
+    pub fault: bool,
     /// How many bytes that module's memory has.
     pub memory_size: u64,
     /// The memory at the top of the app's own stack, if that could be
@@ -129,13 +134,47 @@ pub struct MemoryPart {
     pub bytes: Vec<u8>,
 }
 
-/// What a paused app can be told.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// What an app that is being debugged can be told.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DebugCommand {
-    /// Go on from where it was stopped.
+    /// Go on from where it is held.
     Continue,
+    /// Go on from where it is held, and be held again a step further.
+    Step(StepKind),
+    /// Be held at the next thing it does.
+    Pause,
+    /// Be held whenever it comes to this: a function, by its name or the
+    /// end of its name (`share`, `app::share`), or a line of a file
+    /// (`lib.rs:46`). Answered with [`AppUpdate::Breakpoints`].
+    Break(String),
+    /// No longer.
+    Unbreak(String),
     /// Show the memory from `address` on ([`AppUpdate::Memory`]).
     Memory { address: u64 },
+}
+
+/// How far a held app goes on before it is held again.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum StepKind {
+    /// To the next line, going into a function the line calls.
+    Into,
+    /// To the next line of the function it is in.
+    Over,
+    /// Until the function it is in returns.
+    Out,
+}
+
+/// Somewhere an app being debugged is to be held.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Breakpoint {
+    /// What was asked for.
+    pub asked: String,
+    /// In how many places in the app's code that was found.
+    pub places: u32,
+    /// What it turned out to be, where that is worth saying: the whole
+    /// name of the function, the line that has code, or why it was not
+    /// found.
+    pub at: String,
 }
 
 /// How an app said something.
@@ -210,6 +249,8 @@ enum Input {
     Response(u32, Result<Response, String>),
     /// The browser asks for the session so far.
     TellSession,
+    /// Something was said to the debugger, which an idle app should hear.
+    Nudge,
 }
 
 /// A running app. Dropping this ends it.
@@ -223,6 +264,8 @@ impl AppHandle {
     /// is not being debugged or is not paused.
     pub fn send_debug(&self, command: DebugCommand) {
         let _ = self.debug.send(command);
+        // A held app is waiting for it; one with nothing to do is woken.
+        let _ = self.inputs.send(Input::Nudge);
     }
 
     /// Asks for everything the app has been told ([`AppUpdate::Session`]).
@@ -285,6 +328,23 @@ pub fn start_from_session(
 /// being stopped at once.
 pub fn start_debugging(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
     start_with(bytes, url, host, None, None, true)
+}
+
+/// As [`start_debugging`], with breakpoints that are in place before the
+/// app starts, so that its start can be held too.
+pub fn start_debugging_with(
+    bytes: Vec<u8>,
+    url: String,
+    host: impl AppHost,
+    session: Option<Session>,
+    breakpoints: Vec<String>,
+) -> AppHandle {
+    let app = start_with(bytes, url, host, None, session, true);
+    // The app's thread hears these before it first calls into the app.
+    for asked in breakpoints {
+        let _ = app.debug.send(DebugCommand::Break(asked));
+    }
+    app
 }
 
 fn start_with(
@@ -353,6 +413,12 @@ fn start_with(
                     let state = app.store.data_mut();
                     state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
                     app.call(Call::Response(id, &response))
+                }
+                Input::Nudge => {
+                    if let Some(debugger) = app.debugger.clone() {
+                        debugger.hear(&mut app.store.as_context_mut());
+                    }
+                    Ok(())
                 }
                 Input::TellSession => {
                     let state = app.store.data();
@@ -491,6 +557,9 @@ pub(crate) struct State {
     /// While a session is replayed: what the app finds when it reads its
     /// store, and the requests it has made that are yet to be answered.
     replaying: Option<Replaying>,
+    /// How many ticks of the clock an app being debugged has run for in
+    /// the call it is in.
+    pub(crate) debug_ticks: u64,
 }
 
 #[derive(Default)]
@@ -570,6 +639,8 @@ impl State {
 struct RunningApp {
     store: Store<State>,
     app: bindings::App,
+    /// What holds the app where it is, if it is being debugged.
+    debugger: Option<crate::debug::Debugger>,
 }
 
 fn compilers() -> &'static crate::code::Compilers {
@@ -638,6 +709,7 @@ impl RunningApp {
             session: None,
             given: Step::new(Heard::Start),
             replaying: None,
+            debug_ticks: 0,
         };
         // Which compiler made the app decides which engine it runs on. An
         // app to be debugged is compiled for that every time: its code is
@@ -655,8 +727,17 @@ impl RunningApp {
         };
         let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.limits);
-        if let (Some(debugger), Ok(_)) = (debugger, &compiled) {
-            store.set_debug_handler(debugger);
+        let debugging = debugger.is_some() && compiled.is_ok();
+        if let (Some(debugger), Ok(_)) = (&debugger, &compiled) {
+            store.set_debug_handler(debugger.clone());
+            // An app being debugged is looked in on at every tick of the
+            // clock, which is when it hears what it is told while it
+            // runs. The debugger counts the ticks, and holds the app
+            // before this stops it for taking too many.
+            store.epoch_deadline_callback(|state| match state.data().debug_ticks {
+                ticks if ticks >= TICKS_PER_CALL => Err(wasmtime::Trap::Interrupt.into()),
+                _ => Ok(wasmtime::UpdateDeadline::Continue(1)),
+            });
         }
 
         let prepared = (|| -> wasmtime::Result<_> {
@@ -685,7 +766,11 @@ impl RunningApp {
         ));
         store.data_mut().finish_lines();
         match app {
-            Ok(app) => Ok(Self { store, app }),
+            Ok(app) => Ok(Self {
+                store,
+                app,
+                debugger: debugger.filter(|_| debugging),
+            }),
             Err(error) => {
                 let message = describe(&error, store.data_mut());
                 Err((store.into_data().host, message))
@@ -715,7 +800,14 @@ impl RunningApp {
         state.host.update(AppUpdate::Heard(heard.summary()));
         state.given = Step::new(heard);
         let _ = self.store.set_fuel(FUEL_PER_CALL);
-        self.store.set_epoch_deadline(TICKS_PER_CALL);
+        match &self.debugger {
+            Some(debugger) => {
+                self.store.data_mut().debug_ticks = 0;
+                self.store.set_epoch_deadline(1);
+                debugger.hear(&mut self.store.as_context_mut());
+            }
+            None => self.store.set_epoch_deadline(TICKS_PER_CALL),
+        }
         let (app, store) = (&self.app, &mut self.store);
         let result = finish(async {
             match call {
@@ -727,6 +819,9 @@ impl RunningApp {
                 }
             }
         });
+        if let Some(debugger) = &self.debugger {
+            debugger.call_ended(&mut self.store.as_context_mut());
+        }
         let state = self.store.data_mut();
         state.finish_lines();
         let step = std::mem::replace(&mut state.given, Step::new(Heard::Start));
@@ -1305,6 +1400,7 @@ mod tests {
             session: None,
             given: Step::new(Heard::Start),
             replaying: None,
+            debug_ticks: 0,
         };
         // A line is passed on when it ends, however it was written.
         state.wrote(0, b"one\ntw");

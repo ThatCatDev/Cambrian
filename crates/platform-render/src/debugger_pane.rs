@@ -9,7 +9,7 @@ use gpui::{
     Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div, prelude::*, px,
     rgb,
 };
-use platform_host::{DebugCommand, Frame, MemoryPart};
+use platform_host::{Breakpoint, DebugCommand, Frame, MemoryPart, StepKind};
 
 use crate::DebugWanted;
 use crate::devtools::DevTools;
@@ -30,6 +30,9 @@ pub(crate) struct DebuggerView {
     /// own code for.
     calls: gpui::ScrollHandle,
     brought_for: u64,
+    /// What is being typed to break on.
+    pub(crate) breakpoint: String,
+    pub(crate) breakpoint_focus: FocusHandle,
     /// The address typed, to show the memory at.
     pub(crate) address: String,
     pub(crate) address_focus: FocusHandle,
@@ -41,6 +44,8 @@ impl DebuggerView {
             frame: None,
             calls: gpui::ScrollHandle::new(),
             brought_for: 0,
+            breakpoint: String::new(),
+            breakpoint_focus: cx.focus_handle(),
             address: String::new(),
             address_focus: cx.focus_handle(),
         }
@@ -121,6 +126,114 @@ impl DevTools {
         }
     }
 
+    fn tell(&self, command: DebugCommand, cx: &mut Context<Self>) {
+        if let Some(app) = &self.app {
+            (app.read(cx).send_debug)(command);
+        }
+    }
+
+    fn on_breakpoint_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "enter" {
+            let asked = std::mem::take(&mut self.debugger.breakpoint);
+            let asked = asked.trim();
+            if !asked.is_empty() {
+                self.tell(DebugCommand::Break(asked.to_owned()), cx);
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        if crate::console_pane::type_into(&mut self.debugger.breakpoint, event, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// The breakpoints, each with a way to take it off, and a field to
+    /// add one.
+    fn breakpoint_strip(
+        &self,
+        breakpoints: Vec<Breakpoint>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let focused = self.debugger.breakpoint_focus.is_focused(window);
+        let typed = self.debugger.breakpoint.clone();
+        let field = div()
+            .id("debug-breakpoint")
+            .track_focus(&self.debugger.breakpoint_focus)
+            .on_key_down(cx.listener(Self::on_breakpoint_key))
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.debugger.breakpoint_focus, cx);
+            }))
+            .w(px(330.0))
+            .flex_none()
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_sm()
+            .bg(rgb(0x1a1a1a))
+            .border_1()
+            .border_color(rgb(if focused { BLUE } else { LINE }))
+            .when(typed.is_empty() && !focused, |field| {
+                field
+                    .text_color(rgb(DIM))
+                    .child("a function, or file.rs:line, then enter")
+            })
+            .when(!typed.is_empty() || focused, |field| {
+                field.child(SharedString::from(typed))
+            })
+            .when(focused, |field| {
+                field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
+            });
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(faint("Hold it at"))
+            .children(breakpoints.into_iter().enumerate().map(|(index, set)| {
+                let asked = set.asked.clone();
+                let found = set.places > 0;
+                let label = match set.at.is_empty() {
+                    true => set.asked.clone(),
+                    false => format!("{} ({})", set.asked, set.at),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x2a2a2a))
+                    // One that was not found holds nothing.
+                    .when(!found, |chip| chip.text_color(rgb(DIM)))
+                    .child(label)
+                    .child(
+                        div()
+                            .id(("unbreak", index))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(rgb(DIM))
+                            .hover(|cross| cross.text_color(rgb(0xffffff)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tell(DebugCommand::Unbreak(asked.clone()), cx);
+                            }))
+                            .child("×"),
+                    )
+            }))
+            .child(field)
+    }
+
     /// Asks the paused app for its memory from `address` on.
     fn show_memory(&mut self, address: u64, cx: &mut Context<Self>) {
         self.debugger.address = format!("{address:#x}");
@@ -172,7 +285,56 @@ impl DevTools {
             return div();
         };
         let app = app.read(cx);
+        let breakpoints = app.breakpoints.clone();
         let Some(pause) = app.pause.clone() else {
+            if app.debugging == Some(true) && app.stopped.is_none() {
+                // Running, and able to be held: by hand, or at a breakpoint.
+                let bar = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        self.button("debug-pause", "Pause", false, cx, |this, cx| {
+                            this.tell(DebugCommand::Pause, cx);
+                        })
+                        .bg(rgb(BLUE))
+                        .text_color(rgb(0xffffff)),
+                    )
+                    .child(faint("Running. Pause holds it at the next thing it does."))
+                    .child(div().flex_1())
+                    .child(self.button(
+                        "debug-toggle",
+                        "Start it again as usual",
+                        false,
+                        cx,
+                        |this, cx| {
+                            this.want_debugging(false, cx);
+                        },
+                    ));
+                let strip = self.breakpoint_strip(breakpoints, window, cx);
+                let words = self.debugger_offer(
+                    &[
+                        "This app is being debugged, and runs slower for it.",
+                        "It is held here at a breakpoint, when it is paused, and when it crashes,",
+                        "is refused something or stops responding.",
+                    ],
+                    None,
+                    cx,
+                );
+                return div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(bar)
+                    .child(strip)
+                    .child(words);
+            }
             return match app.debugging {
                 None => self.debugger_offer(
                     &["This page is a document. Nothing in it runs, so there is nothing to debug."],
@@ -202,7 +364,11 @@ impl DevTools {
         let pauses = app.pauses;
         // It opens on the innermost call in the app's own code, which is
         // usually far below the library's calls that ended it.
-        let own = pause.frames.iter().position(in_the_app).unwrap_or(0);
+        // Held at a breakpoint or a step, it opens on where it is.
+        let own = match pause.fault {
+            true => pause.frames.iter().position(in_the_app).unwrap_or(0),
+            false => 0,
+        };
         if self.debugger.brought_for != pauses {
             self.debugger.brought_for = pauses;
             self.debugger.frame = None;
@@ -234,12 +400,24 @@ impl DevTools {
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.debugger.frame = None;
-                        if let Some(app) = &this.app {
-                            (app.read(cx).send_debug)(DebugCommand::Continue);
-                        }
+                        this.tell(DebugCommand::Continue, cx);
                     }))
-                    .child("Let it go"),
+                    // After a fault there is only its end to go on to.
+                    .child(if pause.fault { "Let it go" } else { "Go on" }),
             )
+            .when(!pause.fault, |bar| {
+                let step = |id, label, kind, cx: &mut Context<Self>| {
+                    self.button(id, label, false, cx, move |this, cx| {
+                        this.debugger.frame = None;
+                        this.tell(DebugCommand::Step(kind), cx);
+                    })
+                    .border_1()
+                    .border_color(rgb(LINE))
+                };
+                bar.child(step("debug-over", "Step over", StepKind::Over, cx))
+                    .child(step("debug-into", "Step into", StepKind::Into, cx))
+                    .child(step("debug-out", "Step out", StepKind::Out, cx))
+            })
             .child(
                 div()
                     .text_color(rgb(YELLOW))
@@ -399,15 +577,23 @@ impl DevTools {
                     .map(|line| div().whitespace_nowrap().child(line)),
             );
 
-        div().flex().flex_col().flex_1().min_h_0().child(bar).child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(calls)
-                .child(held)
-                .child(memory_pane),
-        )
+        let strip = self.breakpoint_strip(breakpoints, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(bar)
+            .child(strip)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(calls)
+                    .child(held)
+                    .child(memory_pane),
+            )
     }
 }
 

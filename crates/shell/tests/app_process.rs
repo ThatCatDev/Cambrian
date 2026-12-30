@@ -504,6 +504,52 @@ fn an_app_started_to_be_debugged_is_held_when_it_crashes_and_others_carry_on() {
 }
 
 #[test]
+fn breakpoints_sent_ahead_of_an_app_hold_its_start() {
+    use platform_host::ipc::Program;
+    use platform_host::{DebugCommand, StepKind};
+
+    let mut process = AppProcess::spawn();
+    let debug = |command| ToApp::Debug {
+        instance: 1,
+        command,
+    };
+    process.send(debug(DebugCommand::Break("share".into())), &[]);
+    let start = ToApp::Start {
+        instance: 1,
+        url: "http://localhost/console-rs.wasm?panic".into(),
+        program: Program::AppDebugged,
+    };
+    process.send(start, &talker());
+    let next = |process: &mut AppProcess| loop {
+        match process.next_spoken() {
+            (1, AppUpdate::Said(..)) => {}
+            (1, update) => break update,
+            other => panic!("expected the first app, got {other:?}"),
+        }
+    };
+    match next(&mut process) {
+        AppUpdate::Breakpoints(list) => {
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].at, "console_rs::share");
+        }
+        other => panic!("expected the breakpoints, got {other:?}"),
+    }
+    let AppUpdate::Paused(pause) = next(&mut process) else {
+        panic!("expected the app to be held");
+    };
+    assert_eq!(pause.reason, "At the breakpoint on share.");
+    assert!(!pause.fault);
+    // Stepped, it is held again a line on.
+    process.send(debug(DebugCommand::Step(StepKind::Over)), &[]);
+    assert_eq!(next(&mut process), AppUpdate::Resumed);
+    let AppUpdate::Paused(pause) = next(&mut process) else {
+        panic!("expected the app to be held again");
+    };
+    assert_eq!(pause.reason, "Stepped.");
+    assert_eq!(pause.frames[0].function, "console_rs::share");
+}
+
+#[test]
 fn a_page_closed_while_its_app_is_held_lets_go_of_it() {
     use platform_host::ipc::Program;
 

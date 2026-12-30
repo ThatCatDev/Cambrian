@@ -51,6 +51,12 @@ pub struct AppProcesses {
     next_instance: InstanceId,
     /// Where origins' stores are kept; `None` keeps them in memory only.
     storage_directory: Option<PathBuf>,
+    /// Where each origin's apps are held when they are debugged: kept
+    /// here so that they are in place again each time one is started.
+    breakpoints: HashMap<String, Vec<String>>,
+    /// Breakpoints every app is started with: `--break` on the command
+    /// line.
+    pub break_everywhere: Vec<String>,
 }
 
 /// One running app. Dropping it stops the app, and its process too if it was
@@ -104,6 +110,22 @@ impl AppProcesses {
             by_origin: HashMap::new(),
             next_instance: 0,
             storage_directory,
+            breakpoints: HashMap::new(),
+            break_everywhere: Vec::new(),
+        }
+    }
+
+    /// Notes what a debugger was told, if it was about a breakpoint, for
+    /// the next app of that origin to be started with.
+    pub fn note_debug(&mut self, url: &str, command: &platform_host::DebugCommand) {
+        use platform_host::DebugCommand;
+        let kept = self.breakpoints.entry(origin(url)).or_default();
+        match command {
+            DebugCommand::Break(asked) if !kept.contains(asked) && kept.len() < 64 => {
+                kept.push(asked.clone());
+            }
+            DebugCommand::Unbreak(asked) => kept.retain(|kept| kept != asked),
+            _ => {}
         }
     }
 
@@ -121,6 +143,13 @@ impl AppProcesses {
         self.by_origin
             .retain(|_, process| process.strong_count() > 0);
         let origin = origin(url);
+        let breakpoints = match program {
+            Program::AppDebugged => {
+                let kept = self.breakpoints.get(&origin).into_iter().flatten();
+                self.break_everywhere.iter().chain(kept).cloned().collect()
+            }
+            _ => Vec::new(),
+        };
         let running = self.by_origin.get(&origin).and_then(Weak::upgrade);
         let process = match running.filter(|process| process.link.alive.load(Ordering::Relaxed)) {
             Some(process) => process,
@@ -155,6 +184,12 @@ impl AppProcesses {
             program,
         };
         let is_document = matches!(program, Program::Document(_));
+        // In place before the app runs anything, so that its start can
+        // be held too.
+        for asked in breakpoints {
+            let command = platform_host::DebugCommand::Break(asked);
+            link.send(&ToApp::Debug { instance, command }, &[])?;
+        }
         match source {
             Source::Whole(bytes) => {
                 if !is_document {

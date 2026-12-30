@@ -19,12 +19,14 @@ pub mod process;
 pub mod replay;
 mod runtime;
 pub mod storage;
+mod symbols;
 mod tree;
 
 pub use debug::MEMORY_SHOWN;
 pub use runtime::{
-    AppHandle, AppHost, AppUpdate, DebugCommand, Frame, MemoryPart, Pause, Rendered, Voice, render,
-    start, start_debugging, start_from_session, start_replaying,
+    AppHandle, AppHost, AppUpdate, Breakpoint, DebugCommand, Frame, MemoryPart, Pause, Rendered,
+    StepKind, Voice, render, start, start_debugging, start_debugging_with, start_from_session,
+    start_replaying,
 };
 pub use tree::{
     MAX_DRAW_COMMANDS, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError, kind_of,

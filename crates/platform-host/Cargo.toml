@@ -12,6 +12,10 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 # Styles apply in the order a document gives them.
 rustc-demangle = "0.1"
+# Both are built for Wasmtime already, at these versions. They read an app's
+# function names and line table for the debugger's breakpoints and steps.
+wasmparser = { version = "0.264", default-features = false, features = ["std"] }
+gimli = { version = "0.33", default-features = false, features = ["read", "std"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 engine-ipc.workspace = true
 sandbox.workspace = true

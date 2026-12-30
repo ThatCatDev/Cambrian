@@ -187,6 +187,10 @@ pub struct AppView {
     debugging: Option<bool>,
     /// Tells the app, while it is paused, what to do.
     send_debug: Box<dyn Fn(platform_host::DebugCommand)>,
+    /// Whether the console was told of the pause the app is in.
+    pause_noted: bool,
+    /// Where an app being debugged is to be held.
+    breakpoints: Vec<platform_host::Breakpoint>,
     /// Where the app is held, if it is, and how many times it has been.
     pause: Option<platform_host::Pause>,
     pauses: u64,
@@ -285,6 +289,8 @@ impl AppView {
             owners: HashMap::new(),
             debugging: None,
             send_debug: Box::new(|_| {}),
+            pause_noted: false,
+            breakpoints: Vec::new(),
             pause: None,
             pauses: 0,
             memory: None,
@@ -640,19 +646,26 @@ impl AppView {
                 self.note(devtools::Entry::said(voice, &text));
             }
             AppUpdate::Paused(pause) => {
-                self.note(devtools::Entry::notice(&format!(
-                    "The app is held where it is, in the Debugger. {}",
-                    pause.reason
-                )));
+                // A step is not worth two lines of the console each time.
+                self.pause_noted = !pause.reason.starts_with("Stepped");
+                if self.pause_noted {
+                    self.note(devtools::Entry::notice(&format!(
+                        "The app is held where it is, in the Debugger. {}",
+                        pause.reason
+                    )));
+                }
                 self.memory = pause.memory.clone();
                 self.pause = Some(*pause);
                 self.pauses += 1;
             }
             AppUpdate::Memory(part) => self.memory = Some(part),
+            AppUpdate::Breakpoints(list) => self.breakpoints = list,
             AppUpdate::Resumed => {
                 self.pause = None;
                 self.memory = None;
-                self.note(devtools::Entry::notice("The app was let go."));
+                if self.pause_noted {
+                    self.note(devtools::Entry::notice("The app was let go."));
+                }
             }
             AppUpdate::Owner { node, app } => {
                 self.note(devtools::Entry::notice(&format!(

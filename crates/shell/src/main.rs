@@ -107,10 +107,11 @@ enum Travel {
 const RECONNECT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Runs each app in the app process for its origin.
-fn start_apps_in_processes() -> AppStarter {
-    let processes = std::cell::RefCell::new(app_process::AppProcesses::new(
+fn start_apps_in_processes(break_everywhere: Vec<String>) -> AppStarter {
+    let processes = Rc::new(RefCell::new(app_process::AppProcesses::new(
         broker::default_storage_directory(),
-    ));
+    )));
+    processes.borrow_mut().break_everywhere = break_everywhere;
     Box::new(move |source, url, program, network, cx| {
         match processes.borrow_mut().start(source, &url, program, network) {
             Ok((app, updates)) => {
@@ -127,9 +128,13 @@ fn start_apps_in_processes() -> AppStarter {
                     Program::App | Program::AppDebugged => {
                         let asked = app.clone();
                         view.set_session_asker(Box::new(move || asked.ask_session()));
+                        let processes = processes.clone();
                         view.set_debugger(
                             program == Program::AppDebugged,
-                            Box::new(move |command| app.send_debug(command)),
+                            Box::new(move |command| {
+                                processes.borrow_mut().note_debug(&url, &command);
+                                app.send_debug(command);
+                            }),
                         );
                     }
                 }
@@ -2971,7 +2976,14 @@ fn open_window(first: bool, cx: &mut App) {
             };
             cx.new(|cx| {
                 let spawn_engine = Box::new(Engine::spawn);
-                let start_app = start_apps_in_processes();
+                // `--break=share` or `--break=lib.rs:46` holds every app
+                // being debugged there, from its start on.
+                let breaks = flags
+                    .iter()
+                    .filter_map(|flag| flag.strip_prefix("--break="))
+                    .map(str::to_owned)
+                    .collect();
+                let start_app = start_apps_in_processes(breaks);
                 let mut browser =
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
                 browser.visited = visited;

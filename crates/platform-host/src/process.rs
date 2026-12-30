@@ -481,6 +481,8 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
     // Documents that are still arriving, or waiting for their app.
     let mut documents: HashMap<InstanceId, Document> = HashMap::new();
+    // Breakpoints for apps that are about to be started to be debugged.
+    let mut breakpoints: HashMap<InstanceId, Vec<String>> = HashMap::new();
     // Sessions for apps that are about to be started.
     let mut sessions: HashMap<InstanceId, crate::replay::Session> = HashMap::new();
     // This process has no files: what it compiles, the browser keeps.
@@ -511,17 +513,19 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     storage: storage.clone(),
                 };
                 let session = sessions.remove(&instance);
+                let breakpoints = breakpoints.remove(&instance).unwrap_or_default();
                 match (program, session) {
-                    (Program::App | Program::AppDebugged, Some(session)) => {
-                        let debug = program == Program::AppDebugged;
-                        let app = crate::start_from_session(payload, url, host, session, debug);
+                    (Program::AppDebugged, session) => {
+                        let app =
+                            crate::start_debugging_with(payload, url, host, session, breakpoints);
+                        apps.insert(instance, app);
+                    }
+                    (Program::App, Some(session)) => {
+                        let app = crate::start_from_session(payload, url, host, session, false);
                         apps.insert(instance, app);
                     }
                     (Program::App, None) => {
                         apps.insert(instance, start(payload, url, host));
-                    }
-                    (Program::AppDebugged, None) => {
-                        apps.insert(instance, crate::start_debugging(payload, url, host));
                     }
                     // Read here, where a flaw in the reading could reach
                     // nothing, and shown piece by piece as it arrives.
@@ -665,11 +669,18 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     app.ask_session();
                 }
             }
-            ToApp::Debug { instance, command } => {
-                if let Some(app) = apps.get(&instance) {
-                    app.send_debug(command);
+            ToApp::Debug { instance, command } => match (apps.get(&instance), command) {
+                (Some(app), command) => app.send_debug(command),
+                // For an app that is about to be started: in place before
+                // it runs anything.
+                (None, crate::DebugCommand::Break(asked)) => {
+                    let waiting = breakpoints.entry(instance).or_default();
+                    if waiting.len() < 64 {
+                        waiting.push(asked);
+                    }
                 }
-            }
+                (None, _) => {}
+            },
             ToApp::Close { instance } => {
                 apps.remove(&instance);
                 documents.remove(&instance);

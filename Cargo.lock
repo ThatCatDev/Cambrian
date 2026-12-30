@@ -4031,11 +4031,13 @@ version = "0.0.1"
 dependencies = [
  "engine-ipc",
  "getrandom 0.4.4",
+ "gimli 0.33.0",
  "postcard",
  "rustc-demangle",
  "sandbox",
  "serde",
  "sha2 0.10.9",
+ "wasmparser",
  "wasmtime",
 ]
 

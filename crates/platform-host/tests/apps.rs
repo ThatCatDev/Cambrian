@@ -789,3 +789,270 @@ fn an_app_told_again_what_it_was_told_comes_to_where_it_was() {
     again.commit();
     assert_eq!(again.texts()[1], "4");
 }
+
+/// An app being debugged, and what it says.
+struct Debugged {
+    app: AppHandle,
+    updates: Receiver<AppUpdate>,
+}
+
+impl Debugged {
+    fn start(url: &str, breakpoints: &[&str]) -> Self {
+        let bytes = build("examples/console-rs", "console_rs.wasm");
+        let (sender, updates) = channel();
+        let host = move |update| {
+            let _ = sender.send(update);
+        };
+        let breakpoints = breakpoints
+            .iter()
+            .map(|asked| (*asked).to_owned())
+            .collect();
+        let app = platform_host::start_debugging_with(bytes, url.into(), host, None, breakpoints);
+        Self { app, updates }
+    }
+
+    /// The next update that is not something the app said or was called
+    /// for.
+    fn next(&self) -> AppUpdate {
+        loop {
+            let update = self
+                .updates
+                .recv_timeout(Duration::from_secs(120))
+                .expect("the app should say something");
+            let passed = matches!(
+                update,
+                AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_)
+            );
+            if !passed {
+                return update;
+            }
+        }
+    }
+
+    fn paused(&self) -> platform_host::Pause {
+        match self.next() {
+            AppUpdate::Paused(pause) => *pause,
+            other => panic!("expected the app to be held, got {other:?}"),
+        }
+    }
+
+    /// Tells the held app to go on, and waits until it has.
+    fn go(&self, command: platform_host::DebugCommand) {
+        self.app.send_debug(command);
+        assert_eq!(self.next(), AppUpdate::Resumed);
+    }
+}
+
+/// The line a call is on, from its place.
+fn line_of(frame: &platform_host::Frame) -> u32 {
+    let place = frame.place.as_deref().expect("a place");
+    place.rsplit_once(':').unwrap().1.parse().unwrap()
+}
+
+#[test]
+fn an_app_is_held_at_a_breakpoint_and_stepped_from_there() {
+    use platform_host::{Breakpoint, DebugCommand, StepKind};
+
+    let app = Debugged::start(
+        "http://localhost/console-rs.wasm?panic",
+        &["share", "nowhere"],
+    );
+    // The breakpoints are in place before the app starts, and it says
+    // what each turned out to be.
+    let Breakpoint { asked, places, at } = match app.next() {
+        AppUpdate::Breakpoints(list) => list[0].clone(),
+        other => panic!("expected the breakpoints, got {other:?}"),
+    };
+    assert_eq!(
+        (asked.as_str(), places, at.as_str()),
+        ("share", 1, "console_rs::share")
+    );
+    match app.next() {
+        AppUpdate::Breakpoints(list) => {
+            assert_eq!(list.len(), 2);
+            assert_eq!(list[1].places, 0);
+            assert_eq!(list[1].at, "no function of that name was found");
+        }
+        other => panic!("expected the breakpoints, got {other:?}"),
+    }
+
+    // It is held as it comes into the function, with what it was given.
+    let pause = app.paused();
+    assert_eq!(pause.reason, "At the breakpoint on share.");
+    assert!(!pause.fault);
+    assert_eq!(pause.frames[0].function, "console_rs::share");
+    assert_eq!(pause.frames[0].locals[..2], ["i32 7 (0x7)", "i32 0 (0x0)"]);
+    let depth = pause.frames.len();
+    let first = line_of(&pause.frames[0]);
+
+    // A step over stays in the function and comes to another line.
+    app.go(DebugCommand::Step(StepKind::Over));
+    let pause = app.paused();
+    assert_eq!(pause.reason, "Stepped.");
+    assert_eq!(pause.frames.len(), depth);
+    assert_eq!(pause.frames[0].function, "console_rs::share");
+    let second = line_of(&pause.frames[0]);
+    assert_ne!(second, first);
+
+    // A step into goes into what that line calls: here, the panic.
+    let mut pause = pause;
+    for _ in 0..40 {
+        app.go(DebugCommand::Step(StepKind::Into));
+        pause = app.paused();
+        if pause.frames.len() > depth {
+            break;
+        }
+    }
+    assert!(pause.frames.len() > depth, "never went into a call");
+    assert_ne!(pause.frames[0].function, "console_rs::share");
+    assert!(
+        pause
+            .frames
+            .iter()
+            .any(|frame| frame.function == "console_rs::share")
+    );
+
+    // Let go, it runs into its panic, and is held there as before.
+    app.go(DebugCommand::Continue);
+    let pause = app.paused();
+    assert!(pause.fault);
+    assert!(pause.reason.starts_with("It crashed"), "{}", pause.reason);
+    // There is no stepping on from a fault.
+    app.app.send_debug(DebugCommand::Step(StepKind::Over));
+    assert!(
+        app.updates
+            .recv_timeout(Duration::from_millis(300))
+            .is_err()
+    );
+    app.go(DebugCommand::Continue);
+    assert!(matches!(app.next(), AppUpdate::Stopped(_)));
+}
+
+/// The node in `tree` that listens around the words `label`.
+fn button_around(tree: &Tree, label: &str) -> NodeId {
+    let mut stack = vec![ROOT];
+    while let Some(id) = stack.pop() {
+        let node = tree.node(id).unwrap();
+        if node
+            .children
+            .iter()
+            .any(|child| tree.node(*child).unwrap().text == label)
+        {
+            return id;
+        }
+        stack.extend(&node.children);
+    }
+    panic!("no button says {label}");
+}
+
+#[test]
+fn a_line_can_be_broken_on_stepped_over_and_out_of_and_a_running_app_paused() {
+    use platform_host::{DebugCommand, StepKind};
+
+    // The line of the example that logs a warning, wherever it is today.
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/console-rs/src/lib.rs"),
+    )
+    .unwrap();
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("console::warn("))
+        .unwrap() as u32;
+    let asked = format!("console-rs/src/lib.rs:{line}");
+
+    let app = Debugged::start("http://localhost/console-rs.wasm", &[&asked]);
+    // Optimised code may have none left from that very line; then the
+    // breakpoint says which line it is on instead.
+    let line = match app.next() {
+        AppUpdate::Breakpoints(list) => {
+            assert_eq!(list[0].asked, asked);
+            assert!(list[0].places >= 1, "{list:?}");
+            match list[0].at.strip_prefix("line ") {
+                Some(rest) => {
+                    let (found, rest) = rest.split_once(',').unwrap();
+                    assert_eq!(rest, " the next with code");
+                    found.parse().unwrap()
+                }
+                None => line,
+            }
+        }
+        other => panic!("expected the breakpoints, got {other:?}"),
+    };
+    let mut tree = Tree::new();
+    match app.next() {
+        AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+        other => panic!("expected the page, got {other:?}"),
+    }
+
+    // Pressing Log comes to the line, and is held there.
+    app.app
+        .send_event(button_around(&tree, "Log"), Event::Click);
+    let pause = app.paused();
+    assert_eq!(pause.reason, format!("At the breakpoint on {asked}."));
+    assert_eq!(line_of(&pause.frames[0]), line);
+    let depth = pause.frames.len();
+    let function = pause.frames[0].function.clone();
+
+    // Over it: another line of the same function, whatever the line
+    // called on the way, or back in its caller if that was its last.
+    app.go(DebugCommand::Step(StepKind::Over));
+    let pause = app.paused();
+    assert_eq!(pause.reason, "Stepped.");
+    match pause.frames.len() == depth {
+        true => {
+            assert_eq!(pause.frames[0].function, function);
+            assert_ne!(line_of(&pause.frames[0]), line);
+        }
+        false => assert_eq!(pause.frames.len(), depth - 1),
+    }
+    app.go(DebugCommand::Continue);
+    match app.next() {
+        AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+        other => panic!("expected the page to change, got {other:?}"),
+    }
+
+    // Pressed again, it is held again; out of the function is in
+    // whatever called it.
+    app.app
+        .send_event(button_around(&tree, "Log"), Event::Click);
+    let pause = app.paused();
+    assert_eq!(pause.frames.len(), depth);
+    app.go(DebugCommand::Step(StepKind::Out));
+    let pause = app.paused();
+    assert_eq!(pause.reason, "Stepped out.");
+    assert_eq!(pause.frames.len(), depth - 1);
+    assert!(pause.frames.iter().all(|frame| frame.function != function));
+
+    // Taken off, the breakpoint no longer holds it: the press is dealt
+    // with to the end.
+    app.app.send_debug(DebugCommand::Unbreak(asked));
+    assert_eq!(app.next(), AppUpdate::Breakpoints(Vec::new()));
+    app.go(DebugCommand::Continue);
+    match app.next() {
+        AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+        other => panic!("expected the page to change, got {other:?}"),
+    }
+    app.app
+        .send_event(button_around(&tree, "Log"), Event::Click);
+    assert!(matches!(app.next(), AppUpdate::Commit(_)));
+
+    // An app that is busy can be paused where it is, and let go again.
+    app.app
+        .send_event(button_around(&tree, "Never return"), Event::Click);
+    std::thread::sleep(Duration::from_millis(400));
+    app.app.send_debug(DebugCommand::Pause);
+    let pause = app.paused();
+    assert_eq!(pause.reason, "Paused.");
+    assert!(!pause.fault);
+    assert_eq!(pause.frames.last().unwrap().function, "on-event");
+    app.go(DebugCommand::Continue);
+    // It still never returns, and is held for that in the end.
+    let pause = app.paused();
+    assert!(pause.fault);
+    assert!(pause.reason.starts_with("It stopped responding"));
+    app.go(DebugCommand::Continue);
+    match app.next() {
+        AppUpdate::Stopped(reason) => assert!(reason.contains("stopped responding"), "{reason}"),
+        other => panic!("expected the app to stop, got {other:?}"),
+    }
+}
