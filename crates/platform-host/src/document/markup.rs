@@ -1212,6 +1212,11 @@ pub fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
         "appear" => StyleProp::Appear(value.parse().ok()?),
         "offset-x" => StyleProp::OffsetX(number(value)?),
         "offset-y" => StyleProp::OffsetY(number(value)?),
+        "clip" => StyleProp::Clip(match value {
+            "true" => true,
+            "false" => false,
+            _ => return None,
+        }),
         "rotate" => StyleProp::Rotate(number(value)?),
         "animation" => StyleProp::Animation(animation(value)?),
         "text-align" => StyleProp::TextAlign(match value {
@@ -1301,6 +1306,7 @@ pub fn style_text(prop: &StyleProp) -> (&'static str, String) {
         StyleProp::Appear(lasts) => ("appear", lasts.to_string()),
         StyleProp::OffsetX(by) => ("offset-x", by.to_string()),
         StyleProp::OffsetY(by) => ("offset-y", by.to_string()),
+        StyleProp::Clip(clip) => ("clip", clip.to_string()),
         StyleProp::Rotate(degrees) => ("rotate", degrees.to_string()),
         StyleProp::Animation(animation) => ("animation", animation_text(animation)),
         StyleProp::Cursor(cursor) => (
@@ -1541,6 +1547,7 @@ mod tests {
             ),
             ("animation", "300 x3; 100% corner-radius=12"),
             ("rotate", "45"),
+            ("clip", "true"),
             ("animation", "900 forever; 100% rotate=360"),
         ] {
             let prop = style_prop(name, value).unwrap();

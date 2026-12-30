@@ -230,6 +230,7 @@ box width=12 height=12 corner-radius=6 background=#17692e
 | `transition=MS` | When what can be eased (below) changes, the node is drawn part of the way there on each frame for that many milliseconds. At most ten seconds. |
 | `appear=MS` | The node fades in over that many milliseconds when it is first drawn. |
 | `animation="…"` | The node passes through a run of frames by itself: once, a number of times, or for as long as it is there. |
+| `clip=true` | Cuts what is in the node off at its edges. With an offset inside it, something can slide in from one side and out at the other. |
 | `rotate=DEG` | Turns what the node draws that many degrees clockwise about its middle. Only shapes turn: a box with nothing in it, and what an app's surface draws other than text. Nothing else moves. |
 | `offset-x=PX`, `offset-y=PX` | Draws the node that far right of, and below, where it is laid out. Nothing else moves. It is what a transition or an animation changes to move something. |
 

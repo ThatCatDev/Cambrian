@@ -1813,6 +1813,8 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
             StyleProp::Direction(Direction::Column) => target.flex_col(),
             StyleProp::Wrap(true) => target.flex_wrap(),
             StyleProp::Wrap(false) => target.flex_nowrap(),
+            StyleProp::Clip(true) => target.overflow_hidden(),
+            StyleProp::Clip(false) => target,
             StyleProp::Justify(Justify::Start) => target.justify_start(),
             StyleProp::Justify(Justify::Center) => target.justify_center(),
             StyleProp::Justify(Justify::End) => target.justify_end(),

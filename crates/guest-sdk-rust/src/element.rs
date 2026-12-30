@@ -503,6 +503,11 @@ pub trait Styled: Sized {
         self.style(StyleProp::OffsetY(pixels))
     }
 
+    /// Cuts what is in the node off at its edges.
+    fn clip(self) -> Self {
+        self.style(StyleProp::Clip(true))
+    }
+
     /// Turns what the node draws this many degrees clockwise about its
     /// middle: a surface's shapes, or a box with nothing in it.
     fn rotate(self, degrees: f32) -> Self {

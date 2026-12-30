@@ -88,6 +88,9 @@ func Appear(millis int) Attr { return Attr{"appear", number(float64(millis))} }
 func OffsetX(pixels float64) Attr { return Attr{"offset-x", number(pixels)} }
 func OffsetY(pixels float64) Attr { return Attr{"offset-y", number(pixels)} }
 
+// Clip cuts what is in the node off at its edges.
+func Clip() Attr { return Attr{"clip", "true"} }
+
 // Rotate turns what the node draws so many degrees clockwise about its
 // middle. Only a box with nothing in it turns.
 func Rotate(degrees float64) Attr { return Attr{"rotate", number(degrees)} }
