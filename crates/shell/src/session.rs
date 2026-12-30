@@ -17,16 +17,13 @@ const MAX_CLOSED: usize = 25;
 pub struct DraggedTab {
     pub id: tab::TabId,
     pub label: String,
+    /// The bar's colours when it was picked up.
+    pub look: Theme,
 }
 
 impl Render for DraggedTab {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // What is dragged is drawn on its own, away from the bar, and is
-        // not told the bar's colours: it takes the system's light or dark.
-        let look = Theme::of_system(matches!(
-            window.appearance(),
-            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
-        ));
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let look = self.look;
         div()
             .max_w(design::Tab::WIDEST)
             .h(size::CONTROL)

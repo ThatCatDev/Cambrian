@@ -84,6 +84,12 @@ fn reachable(
         part.focusable()
             .tab_stop(true)
             .focus_visible(|style| style.shadow(theme.ring()))
+            // A press with the pointer leaves the keyboard where it was:
+            // a part that goes away once pressed (a menu's row, a prompt's
+            // answer) would otherwise take the keyboard away with it.
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
     })
     .when_some(label, |part, label| {
         let said = label.clone();

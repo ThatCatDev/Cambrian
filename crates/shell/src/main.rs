@@ -885,20 +885,21 @@ impl Browser {
             format!("{current} of {total}")
         };
         let focused = self.find_focus.is_focused(window);
+        let look = self.palette(cx);
         Some(
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_3()
-                .px_3()
-                .py_1()
-                .bg(rgb(0x2a2a2a))
+                .gap(design::space::PANEL)
+                .px(design::space::PANEL)
+                .py(design::space::TIGHT)
+                .bg(look.bar)
                 .border_b_1()
-                .border_color(rgb(0x3a3a3a))
-                .text_sm()
-                .text_color(rgb(0xe6e6e6))
-                .child("Find")
+                .border_color(look.line)
+                .text_size(design::text::BODY)
+                .text_color(look.text)
+                .child(design::Glyph::new(Icon::Search, look.dim))
                 .child(
                     div()
                         .id("find")
@@ -908,21 +909,26 @@ impl Browser {
                             window.focus(&this.find_focus, cx);
                         }))
                         .w_64()
-                        .h_6()
-                        .px_2()
+                        .h(design::size::STEP)
+                        .px(design::space::BASE)
                         .flex()
                         .items_center()
-                        .rounded_md()
-                        .bg(rgb(0x1a1a1a))
+                        .rounded(design::radius::CONTROL)
+                        .bg(look.pill)
                         .border_1()
-                        .border_color(rgb(if focused { 0x4a90d9 } else { 0x3a3a3a }))
+                        .border_color(if focused { look.accent } else { look.edge })
                         .overflow_hidden()
                         .child(gpui::SharedString::from(bar.query.clone()))
                         .when(focused, |field| {
-                            field.child(div().w(px(1.0)).h_4().bg(rgb(0xe6e6e6)))
+                            field.child(div().w(px(1.0)).h_4().bg(look.text))
                         }),
                 )
-                .child(div().text_color(rgb(0xa0a0a0)).child(status)),
+                .child(
+                    div()
+                        .text_color(look.dim)
+                        .font_features(design::text::numerals())
+                        .child(status),
+                ),
         )
     }
 
@@ -1690,6 +1696,7 @@ impl Browser {
                         session::DraggedTab {
                             id: tab.id,
                             label: tab.label().to_owned(),
+                            look,
                         },
                         |dragged, _, _, cx| cx.new(|_| dragged.clone()),
                     )
@@ -4915,7 +4922,7 @@ mod tests {
 
     #[gpui::test]
     fn a_new_tab_shows_the_browsers_own_page_until_it_goes_somewhere(cx: &mut TestAppContext) {
-        let mut harness = Harness::new(cx);
+        let harness = Harness::new(cx);
         harness.cx.run_until_parked();
         let first = harness.browser.read_with(harness.cx, |browser, _| {
             browser.active_tab().display_url().to_owned()
