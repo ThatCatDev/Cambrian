@@ -111,6 +111,10 @@ components:
 
 The source of truth is the `design` crate (`crates/design`). This file describes it; where the two differ, the crate is right and this file is out of date. `cargo run -p gallery` opens a window that shows every colour, size, icon and part, in every state, over any page colour.
 
+## The gallery comes first
+
+The gallery (`cargo run -p gallery`) is what the browser's interface is. A change to how anything looks or is laid out is made in the `design` crate and shown in a gallery story first, looked at there, and only then used by the browser. The browser does not draw by hand anything the gallery does not show: the address is `Field::round()`, a tab on the bar is `Tab::even()`, and the widths they keep are `Field::ADDRESS_NARROWEST`, `Field::ADDRESS_WIDEST` and `Tab::WIDEST`.
+
 ## Overview
 
 The direction is **Monoline, tinted by the page**. The browser has one row above the page, forty points tall: back, forward and home, the tabs, and the menu. The active tab is the address field, so there is no separate tab strip and toolbar. The row takes a shade of the page under it, so the bar and the page read as one thing and nearly all of the window is the page.

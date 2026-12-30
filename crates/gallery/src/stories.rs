@@ -887,6 +887,26 @@ fn address(look: Theme, site: &'static str, rest: &'static str) -> Div {
         .child(div().truncate().text_color(look.dim).child(rest))
 }
 
+/// The address at rest on the bar: the page's picture and title, then its
+/// site more quietly. The address itself shows when the pointer comes.
+fn resting(look: Theme, title: &'static str, site: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(space::BASE)
+        .child(Glyph::new(Icon::Globe, look.dim))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
+        .child(div().flex_none().text_color(look.dim).child(site))
+}
+
 fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
     let ends = |id: &'static str| {
         div()
@@ -897,7 +917,58 @@ fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
             .child(IconButton::new((id, 1usize), Icon::Reload, look).fit(Fit::Field))
     };
     let wide = |field: Field| div().w(px(520.0)).child(field);
+    let narrow = |field: Field| div().w(Field::ADDRESS_NARROWEST).child(field);
     vec![
+        specimen(
+            frame,
+            "The address, on the bar",
+            "Fully rounded, because on the bar it is the tab being looked at and sits in the row of tabs. At rest it says what the page is: picture, title, site. With the pointer over it, or typed into, it is the address and its buttons.",
+            on_bar(look, frame).flex_col().items_start().children([
+                state(
+                    look,
+                    "at rest",
+                    wide(
+                        Field::new("bar-rest", look)
+                            .round()
+                            .child(TrustMark::new(Trust::Secure, look))
+                            .child(resting(look, "Getting started", "example.org")),
+                    ),
+                ),
+                state(
+                    look,
+                    "pointer over",
+                    wide(
+                        Field::new("bar-over", look)
+                            .round()
+                            .child(TrustMark::new(Trust::Secure, look))
+                            .child(address(look, "example.org", "/guide/getting-started"))
+                            .child(ends("bar-over-ends")),
+                    ),
+                ),
+                state(
+                    look,
+                    "typed into",
+                    wide(
+                        Field::new("bar-typing", look)
+                            .round()
+                            .focused(true)
+                            .child(TrustMark::new(Trust::Secure, look))
+                            .child(address(look, "example.org", "/guide/getting-started"))
+                            .child(ends("bar-typing-ends")),
+                    ),
+                ),
+                state(
+                    look,
+                    "the least room it takes (320)",
+                    narrow(
+                        Field::new("bar-narrow", look)
+                            .round()
+                            .child(TrustMark::new(Trust::Secure, look))
+                            .child(resting(look, "Getting started", "example.org")),
+                    ),
+                ),
+            ]),
+        ),
         specimen(
             frame,
             "The address, at rest",
@@ -990,8 +1061,47 @@ fn tabs(look: Theme, frame: Theme) -> Vec<AnyElement> {
     vec![
         specimen(
             frame,
+            "Sharing the row",
+            "On the bar the tabs split the row evenly, in the order they were opened, each at most 240 wide. The one being looked at is the address, which never has less than 320.",
+            on_bar(look, frame)
+                .flex_nowrap()
+                .items_center()
+                .gap(space::TIGHT)
+                .child(
+                    Tab::new("share-1", "Wikipedia", look)
+                        .even()
+                        .close(close("share-1-x", look)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex_basis(Field::ADDRESS_NARROWEST)
+                        .min_w(Field::ADDRESS_NARROWEST)
+                        .max_w(Field::ADDRESS_WIDEST)
+                        .child(
+                            Field::new("share-address", look)
+                                .round()
+                                .child(TrustMark::new(Trust::Secure, look))
+                                .child(resting(look, "Getting started", "example.org")),
+                        ),
+                )
+                .child(
+                    Tab::new("share-2", "Counter", look)
+                        .mark(TabMark::Loading)
+                        .even()
+                        .close(close("share-2-x", look)),
+                )
+                .child(
+                    Tab::new("share-3", "Inbox", look)
+                        .even()
+                        .close(close("share-3-x", look)),
+                )
+                .into_any_element(),
+        ),
+        specimen(
+            frame,
             "At rest",
-            "The site's picture, its title, and a button to close it.",
+            "The site's picture and its title, fully rounded and with no fill: a tab blends into the bar until the pointer comes, when it fills and shows a button to close it.",
             on_bar(look, frame).gap(space::TIGHT).children([
                 Tab::new("one", "Wikipedia", look).close(close("one-x", look)),
                 Tab::new("two", "Counter", look).close(close("two-x", look)),
@@ -1291,15 +1401,23 @@ fn chips(look: Theme, frame: Theme) -> Vec<AnyElement> {
 }
 
 /// The whole bar, as the browser draws it, over a stretch of page.
+/// The bar as the browser draws it: the tabs share the row evenly in the
+/// order they were opened, and the one being looked at is the address.
 fn whole_bar(
     look: Theme,
     page: Rgba,
     trust: Trust,
     site: &'static str,
-    rest: &'static str,
+    title: &'static str,
     name: &'static str,
 ) -> Div {
     let label: SharedString = name.into();
+    let tab = |at: usize, title: &'static str, mark: TabMark| {
+        Tab::new((name, at), title, look)
+            .mark(mark)
+            .even()
+            .close(IconButton::new((name, 20 + at), Icon::Close, look).fit(Fit::Tab))
+    };
     div()
         .flex()
         .flex_col()
@@ -1321,32 +1439,30 @@ fn whole_bar(
                 .child(IconButton::new((name, 2usize), Icon::Home, look))
                 .child(div().flex_none().w(space::TIGHT))
                 .child(
-                    Tab::new((name, 3usize), "Wikipedia", look)
-                        .close(IconButton::new((name, 4usize), Icon::Close, look).fit(Fit::Tab)),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(space::TIGHT)
+                        .child(tab(3, "Wikipedia", TabMark::Blank))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex_basis(Field::ADDRESS_NARROWEST)
+                                .min_w(Field::ADDRESS_NARROWEST)
+                                .max_w(Field::ADDRESS_WIDEST)
+                                .child(
+                                    Field::new((name, 5usize), look)
+                                        .round()
+                                        .child(TrustMark::new(trust, look))
+                                        .child(resting(look, title, site)),
+                                ),
+                        )
+                        .child(tab(9, "Counter", TabMark::Loading))
+                        .child(tab(10, "Inbox", TabMark::Blank))
+                        .child(IconButton::new((name, 11usize), Icon::Plus, look)),
                 )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Field::new((name, 5usize), look)
-                            .child(TrustMark::new(trust, look))
-                            .child(address(look, site, rest))
-                            .child(
-                                IconButton::new((name, 6usize), Icon::Star, look).fit(Fit::Field),
-                            )
-                            .child(
-                                IconButton::new((name, 7usize), Icon::Reload, look).fit(Fit::Field),
-                            )
-                            .child(
-                                IconButton::new((name, 8usize), Icon::Close, look).fit(Fit::Field),
-                            ),
-                    ),
-                )
-                .child(
-                    Tab::new((name, 9usize), "Counter", look)
-                        .mark(TabMark::Loading)
-                        .close(IconButton::new((name, 10usize), Icon::Close, look).fit(Fit::Tab)),
-                )
-                .child(IconButton::new((name, 11usize), Icon::Plus, look))
-                .child(div().flex_none().w(space::BASE))
                 .child(IconButton::new((name, 12usize), Icon::Menu, look)),
         )
         .child(
@@ -1381,7 +1497,7 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 page,
                 Trust::Secure,
                 "example.org",
-                "/guide/getting-started",
+                "Getting started",
                 "the page",
             )),
         ),
@@ -1394,7 +1510,7 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 theme::rgba((255, 255, 255)),
                 Trust::NotSecure,
                 "old.example.net",
-                "/login",
+                "Sign in",
                 "a white page",
             )),
         ),
@@ -1407,7 +1523,7 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 theme::rgba((232, 85, 45)),
                 Trust::Secure,
                 "example.org",
-                "/sale",
+                "Sale",
                 "a coloured page",
             )),
         ),

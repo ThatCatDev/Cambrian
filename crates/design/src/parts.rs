@@ -483,16 +483,25 @@ pub struct Field {
     id: ElementId,
     theme: Theme,
     focused: bool,
+    round: bool,
     tone: Option<Tone>,
     children: Vec<AnyElement>,
 }
 
 impl Field {
+    /// The least room the address takes in the row of tabs: enough to read
+    /// an address in, and to type one.
+    pub const ADDRESS_NARROWEST: Pixels = gpui::px(320.0);
+
+    /// The most it takes: past this an address is no easier to read.
+    pub const ADDRESS_WIDEST: Pixels = gpui::px(720.0);
+
     pub fn new(id: impl Into<ElementId>, theme: Theme) -> Self {
         Self {
             id: id.into(),
             theme,
             focused: false,
+            round: false,
             tone: None,
             children: Vec::new(),
         }
@@ -501,6 +510,13 @@ impl Field {
     /// Whether typing goes here: its edge takes the accent.
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// Fully rounded: the address, which is the tab being looked at and
+    /// sits in the row of tabs, which are rounded the same.
+    pub fn round(mut self) -> Self {
+        self.round = true;
         self
     }
 
@@ -525,7 +541,8 @@ impl Field {
             .h(size::CONTROL)
             .px(space::PANEL)
             .gap(space::BASE)
-            .rounded(radius::CONTROL)
+            .when(self.round, |field| field.rounded_full())
+            .when(!self.round, |field| field.rounded(radius::CONTROL))
             .bg(theme.pill)
             .border(EDGE)
             .border_color(edge)
@@ -578,6 +595,7 @@ pub struct Tab {
     mark: TabMark,
     hovered: bool,
     pinned: bool,
+    even: bool,
     sound: Option<Sound>,
     close: Option<AnyElement>,
     on_click: Option<OnClick>,
@@ -598,10 +616,18 @@ impl Tab {
             mark: TabMark::Blank,
             hovered: false,
             pinned: false,
+            even: false,
             sound: None,
             close: None,
             on_click: None,
         }
+    }
+
+    /// Takes an even share of the row with the tabs beside it, as the
+    /// tabs on the bar do. A pinned tab keeps to its picture regardless.
+    pub fn even(mut self) -> Self {
+        self.even = true;
+        self
     }
 
     pub fn mark(mut self, mark: TabMark) -> Self {
@@ -674,6 +700,7 @@ impl Tab {
                     .min_w(Self::NARROWEST)
                     .max_w(Self::WIDEST)
             })
+            .when(self.even && !pinned, |tab| tab.flex_1())
             .overflow_hidden()
             .h(size::CONTROL)
             .px(space::PANEL)

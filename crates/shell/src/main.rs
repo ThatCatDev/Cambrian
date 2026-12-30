@@ -23,7 +23,7 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use design::{Button, Fit, Icon, IconButton, MenuRow, Notice, Trust, TrustMark, Weight};
+use design::{Button, Field, Fit, Icon, IconButton, MenuRow, Notice, Trust, TrustMark, Weight};
 use engine_ipc::{Permission, ToEngine};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -1691,6 +1691,7 @@ impl Browser {
                 design::Tab::new(("tab", tab.id as usize), tab.label().to_owned(), look)
                     .mark(mark)
                     .pinned(tab.pinned)
+                    .even()
                     .sound(tab.sound())
                     .close(
                         IconButton::new(("close-tab", tab.id as usize), Icon::Close, look)
@@ -1706,8 +1707,6 @@ impl Browser {
                         this.activate_tab(index, window, cx);
                     }))
                     .element()
-                    // An even share of the row, unless it is pinned.
-                    .when(!tab.pinned, |tab| tab.flex_1().max_w(TAB_WIDEST))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener({
@@ -2063,8 +2062,11 @@ impl Browser {
                 .when(!(hovered || shown), |button| button.opacity(0.0))
                 .child(button)
         };
-        let field = div()
-            .id("address")
+        // The gallery's address field, as its "Fields" story shows it.
+        let field = Field::new("address", look)
+            .round()
+            .focused(editing)
+            .element()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -2086,20 +2088,6 @@ impl Browser {
                     this.focus_address_bar(window, cx);
                 }
             }))
-            .w_full()
-            .h(design::size::CONTROL)
-            .px_3()
-            .gap_2()
-            .flex()
-            .items_center()
-            // The one fully rounded thing on the bar.
-            .rounded_full()
-            .bg(look.pill)
-            .border_1()
-            .border_color(if editing { look.accent } else { look.edge })
-            .text_sm()
-            .text_color(look.text)
-            .overflow_hidden()
             .child(mark)
             .children(
                 self.address_draft
@@ -2304,9 +2292,9 @@ impl Browser {
             // room an address needs and never has less, up to a width past
             // which an address is no easier to read.
             .flex_1()
-            .flex_basis(ADDRESS_NARROWEST)
-            .min_w(ADDRESS_NARROWEST)
-            .max_w(px(720.0))
+            .flex_basis(Field::ADDRESS_NARROWEST)
+            .min_w(Field::ADDRESS_NARROWEST)
+            .max_w(Field::ADDRESS_WIDEST)
             .child(field)
             .children(info)
             .children(self.render_suggestions(look, cx))
@@ -3124,11 +3112,6 @@ fn dock_buttons(
         )
 }
 
-/// The least room the tab being looked at takes: enough to read an
-/// address in, and to type one.
-const ADDRESS_NARROWEST: Pixels = px(320.0);
-/// The widest a tab that is not being looked at gets.
-const TAB_WIDEST: Pixels = px(240.0);
 /// How much of a glass bar is the page's tint; the rest is what is behind
 /// the window.
 const GLASS: f32 = 0.78;
