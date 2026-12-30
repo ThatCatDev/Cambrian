@@ -47,8 +47,12 @@ pub mod size {
     pub const STEP: Pixels = px(24.0);
     /// A control inside a field or a row.
     pub const CONTROL_SMALL: Pixels = px(20.0);
-    /// The smallest thing that can be pressed.
+    /// The smallest a button is drawn.
     pub const CONTROL_TINY: Pixels = px(16.0);
+    /// The least room a button takes a press in, however small it is drawn.
+    pub const HIT: Pixels = px(24.0);
+    /// How far the focus ring stands off what it is around.
+    pub const RING: Pixels = px(2.0);
     pub const ICON: Pixels = px(16.0);
     pub const ICON_SMALL: Pixels = px(12.0);
     /// A rule between groups.
@@ -66,9 +70,51 @@ pub mod text {
     pub const BODY: Pixels = px(14.0);
     /// Shortcuts, counts and second lines.
     pub const SMALL: Pixels = px(12.0);
-    /// Addresses, code and measurements.
+    /// Addresses, code and measurements: a fixed-width face the system has.
+    #[cfg(target_os = "macos")]
     pub const MONO_FACE: &str = "Menlo";
+    #[cfg(target_os = "windows")]
+    pub const MONO_FACE: &str = "Consolas";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    pub const MONO_FACE: &str = "DejaVu Sans Mono";
+
+    /// The height of a line as a multiple of its size: one line in a
+    /// control, and lines of a sentence that wraps.
+    pub const LINE_TIGHT: f32 = 1.25;
+    pub const LINE: f32 = 1.45;
+
+    /// Numerals that are all one width, for numbers in columns and numbers
+    /// that change in place.
+    pub fn numerals() -> gpui::FontFeatures {
+        gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
+    }
 }
 
 /// The line under the bar and the edge of a field are this thick.
 pub const EDGE: Pixels = px(1.0);
+
+/// How long things take to change, and how. Motion says that something
+/// answered or where something came from; nothing moves for its own sake,
+/// and GPUI stills all of it when the system asks for less motion.
+pub mod motion {
+    use std::time::Duration;
+
+    use gpui::Animation;
+
+    /// A panel opening from the control that opened it.
+    pub const PANEL: Duration = Duration::from_millis(160);
+    /// The bar taking a new page's colour.
+    pub const COLOUR: Duration = Duration::from_millis(260);
+    /// One sweep of the loading line.
+    pub const SWEEP: Duration = Duration::from_millis(1400);
+
+    /// Quick away and slow to settle.
+    pub fn ease(delta: f32) -> f32 {
+        1.0 - (1.0 - delta).powi(5)
+    }
+
+    /// Something that happens once.
+    pub fn once(duration: Duration) -> Animation {
+        Animation::new(duration).with_easing(ease)
+    }
+}

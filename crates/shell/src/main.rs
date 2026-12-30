@@ -54,6 +54,8 @@ actions!(
     browser,
     [
         FocusAddressBar,
+        FocusNext,
+        FocusPrevious,
         Reload,
         GoBack,
         GoForward,
@@ -231,6 +233,10 @@ struct Browser {
     /// When the menu was last closed by a press outside it, so that the
     /// same press landing on its button does not open it again.
     menu_closed: Option<std::time::Instant>,
+    /// Whether the system is set to dark, and whether this window is the
+    /// one being used: both change how the bar is drawn.
+    dark: bool,
+    in_use: bool,
     /// Whether what is known about the page's site is showing, under the
     /// mark at the start of the address, and when it was last closed.
     site_info_open: bool,
@@ -293,6 +299,10 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         let mut browser = Self {
             tabs: Vec::new(),
             active: 0,
@@ -310,6 +320,8 @@ impl Browser {
             devtools_open: false,
             menu_open: false,
             menu_closed: None,
+            dark: true,
+            in_use: true,
             site_info_open: false,
             site_info_closed: None,
             page_menu: None,
@@ -1549,7 +1561,15 @@ impl Browser {
             Some(app) => Some(app.read(cx).page_colour()),
             None => tab.page_colour(),
         };
-        Palette::of(page)
+        let look = match page {
+            Some(page) => Palette::of(Some(page)),
+            // No page to take a colour from: the system's light or dark.
+            None => Palette::of_system(self.dark),
+        };
+        match self.in_use {
+            true => look,
+            false => look.resting(),
+        }
     }
 
     /// The one row above the page: the window's buttons, back, forward and
@@ -1576,6 +1596,7 @@ impl Browser {
                     .close(
                         IconButton::new(("close-tab", tab.id as usize), Icon::Close, look)
                             .fit(Fit::Tab)
+                            .label("Close tab")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 // Closing must not also activate the tab underneath.
                                 cx.stop_propagation();
@@ -1605,7 +1626,18 @@ impl Browser {
             .collect::<Vec<_>>();
         let tab = self.active_tab();
         let button = |id: &'static str, icon: Icon, enabled: bool| {
-            IconButton::new(id, icon, look).named(id).enabled(enabled)
+            let (label, keys) = match id {
+                "back" => ("Back", "⌘["),
+                "forward" => ("Forward", "⌘]"),
+                "home" => ("Home", ""),
+                "new-tab" => ("New tab", "⌘T"),
+                _ => ("Menu", ""),
+            };
+            IconButton::new(id, icon, look)
+                .named(id)
+                .label(label)
+                .when(!keys.is_empty(), |button| button.keys(keys))
+                .enabled(enabled)
         };
         let travel = |direction: Travel| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
@@ -1614,6 +1646,8 @@ impl Browser {
         };
 
         div()
+            // Tab and Shift-Tab move along the bar while the keyboard is in it.
+            .key_context("Bar")
             .flex()
             .flex_none()
             .items_center()
@@ -1834,6 +1868,12 @@ impl Browser {
                         look,
                     )
                     .named("bookmark")
+                    .label(if marked {
+                        "Forget this page"
+                    } else {
+                        "Keep this page"
+                    })
+                    .keys("⌘D")
                     .fit(Fit::Field)
                     .when(marked, |star| star.colour(look.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1853,6 +1893,12 @@ impl Browser {
                     look,
                 )
                 .named("reload")
+                .label(if tab.is_loading() {
+                    "Stop loading"
+                } else {
+                    "Reload this page"
+                })
+                .keys(if tab.is_loading() { "⌘." } else { "⌘R" })
                 .fit(Fit::Field)
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
@@ -1869,6 +1915,8 @@ impl Browser {
                 bar.child(
                     IconButton::new("close-current-tab", Icon::Close, look)
                         .named("close-current-tab")
+                        .label("Close tab")
+                        .keys("⌘W")
                         .fit(Fit::Field)
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -2167,7 +2215,14 @@ impl Browser {
 
     /// One of the two small buttons that step the zoom in the menu.
     fn menu_step(&self, id: &'static str, icon: Icon, look: Palette) -> IconButton {
-        IconButton::new(id, icon, look).fit(Fit::Step)
+        IconButton::new(id, icon, look)
+            .fit(Fit::Step)
+            .label(if icon == Icon::Plus {
+                "Zoom in"
+            } else {
+                "Zoom out"
+            })
+            .keys(if icon == Icon::Plus { "⌘+" } else { "⌘−" })
     }
 
     /// A bar asking the user to answer the active tab's oldest permission request.
@@ -2391,11 +2446,18 @@ impl lldb_port::Target for LldbBridge {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_devtools(cx);
+        self.dark = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        self.in_use = window.is_window_active();
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(0x1e1e1e))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
                 this.focus_address_bar(window, cx);
             }))
@@ -2796,6 +2858,8 @@ fn engine_key(keystroke: &Keystroke) -> Option<engine_ipc::Key> {
 fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-l", FocusAddressBar, None),
+        KeyBinding::new("tab", FocusNext, Some("Bar")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("Bar")),
         KeyBinding::new("cmd-r", Reload, None),
         KeyBinding::new("cmd-.", StopLoading, None),
         KeyBinding::new("cmd-[", GoBack, None),

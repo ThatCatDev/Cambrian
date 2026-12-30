@@ -457,6 +457,27 @@ fn type_sizes(look: Theme, frame: Theme) -> Vec<AnyElement> {
                 ),
             ),
         ),
+        specimen(
+            frame,
+            "Numbers that line up",
+            "Numerals of one width wherever numbers sit in a column or change in place, so nothing shifts as they count.",
+            on_bar(look, frame).flex_col().items_end().gap(space::HAIR).children([
+                div().font_features(text::numerals()).child("1,111 ms"),
+                div().font_features(text::numerals()).child("48 ms"),
+                div().font_features(text::numerals()).child("20,907 ms"),
+            ]),
+        ),
+        specimen(
+            frame,
+            "Lines of a sentence",
+            "A line is 1.45 times its size where a sentence wraps, and 1.25 in a control.",
+            on_bar(look, frame).child(
+                div()
+                    .max_w(px(420.0))
+                    .line_height(gpui::relative(text::LINE))
+                    .child("What you send to this site, and what it sends back, cannot be read or changed on the way. Anyone between you and the site sees only that you are talking to it."),
+            ),
+        ),
     ]
 }
 
@@ -611,6 +632,33 @@ fn scale(look: Theme, frame: Theme) -> Vec<AnyElement> {
                     ),
                 ]),
         ),
+        specimen(
+            frame,
+            "Depth",
+            "One shadow, for panels that float over the page: soft, and dropped a little. Nothing on the bar has one.",
+            on(look.bar, look, frame).p(space::APART).child(
+                design::panel(look)
+                    .w(px(200.0))
+                    .p(space::PANEL)
+                    .child("A panel")
+                    .child(
+                        div()
+                            .text_size(text::SMALL)
+                            .text_color(look.dim)
+                            .child("sheet, edge and shadow"),
+                    ),
+            ),
+        ),
+        specimen(
+            frame,
+            "Motion",
+            "Three lengths and one curve, quick away and slow to settle. A panel opens in 160 ms from the control that opened it; the bar takes a new page's colour in 260; the loading line sweeps in 1400. Nothing else moves, and none of it does when the system asks for less motion.",
+            on_bar(look, frame).items_center().children([
+                design::Chip::new("panel · 160 ms", look),
+                design::Chip::new("colour · 260 ms", look),
+                design::Chip::new("sweep · 1400 ms", look),
+            ]),
+        ),
     ]
 }
 
@@ -666,13 +714,21 @@ fn icons(look: Theme, frame: Theme) -> Vec<AnyElement> {
 
 fn icon_buttons(look: Theme, frame: Theme) -> Vec<AnyElement> {
     let states = |fit: Fit, icon: Icon, name: &'static str| {
-        let button = move |id: &'static str| IconButton::new((name, id.len()), icon, look).fit(fit);
-        [
+        let button = move |id: &'static str| {
+            IconButton::new((name, id.len()), icon, look)
+                .fit(fit)
+                .label(name)
+        };
+        let mut shown = vec![
             state(look, "resting", button("r")),
             state(look, "pointer over", button("ho").hovered(true)),
-            state(look, "open", button("sel").selected(true)),
-            state(look, "cannot be used", button("disa").enabled(false)),
-        ]
+        ];
+        // Only a button that opens something can be shown as open.
+        if matches!(fit, Fit::Bar | Fit::Step) {
+            shown.push(state(look, "open", button("sel").selected(true)));
+        }
+        shown.push(state(look, "cannot be used", button("disa").enabled(false)));
+        shown
     };
     vec![
         specimen(
@@ -706,6 +762,38 @@ fn icon_buttons(look: Theme, frame: Theme) -> Vec<AnyElement> {
             "In a tab",
             "Closes the tab it is in.",
             on_bar(look, frame).children(states(Fit::Tab, Icon::Close, "tab")),
+        ),
+        specimen(
+            frame,
+            "What it says when the pointer rests on it",
+            "Every icon button has a name, and the keys that do the same if there are any. The name is also what a screen reader says.",
+            on(look.bar, look, frame).items_center().children([
+                design::Tip::new("Back", look).keys("⌘[").element(),
+                design::Tip::new("Reload this page", look)
+                    .keys("⌘R")
+                    .element(),
+                design::Tip::new("Keep this page", look).element(),
+            ]),
+        ),
+        specimen(
+            frame,
+            "Where the keyboard is",
+            "Tab moves along the bar and Return presses. The ring is the accent, two points off the control, and shows only for the keyboard. Press Tab here to see it.",
+            on_bar(look, frame)
+                .items_center()
+                .gap(space::WIDE)
+                .children([
+                    div()
+                        .size(size::CONTROL)
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .shadow(look.ring())
+                        .child(Glyph::new(Icon::Home, look.text)),
+                    div().child(IconButton::new("focus-a", Icon::Back, look).label("Back")),
+                    div().child(IconButton::new("focus-b", Icon::Forward, look).label("Forward")),
+                ]),
         ),
     ]
 }

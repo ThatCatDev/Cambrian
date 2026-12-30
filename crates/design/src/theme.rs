@@ -11,6 +11,8 @@ pub type Rgb = (u8, u8, u8);
 
 /// The browser's own dark, used when no page has a colour to give.
 pub const NIGHT: Rgb = (11, 13, 17);
+/// The browser's own light, for the same when the system is set to light.
+pub const DAY: Rgb = (255, 255, 255);
 
 const BLACK: Rgb = (0, 0, 0);
 const WHITE: Rgb = (255, 255, 255);
@@ -145,6 +147,60 @@ impl Theme {
             warning: rgba(signal((138, 90, 0), (240, 180, 90))),
             danger: rgba(signal((176, 32, 24), (255, 150, 140))),
         }
+    }
+
+    /// The colours with no page to go by, in the system's light or dark.
+    pub fn of_system(dark: bool) -> Self {
+        Self::of(Some(if dark { NIGHT } else { DAY }))
+    }
+
+    /// The colours for a window that is not the one being used: the same
+    /// bar, with what is on it drawn more quietly.
+    pub fn resting(mut self) -> Self {
+        self.text = self.dim;
+        self.dim = blend(self.dim, self.bar, 0.3);
+        self.accent = self.dim;
+        self.good = self.dim;
+        self
+    }
+
+    /// The shadow under a panel that floats over the page: soft, and
+    /// dropped a little, so the light seems to come from above.
+    pub fn shadow(&self) -> Vec<gpui::BoxShadow> {
+        let dark = |alpha: f32| gpui::Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: alpha,
+        };
+        let weight = if self.light { 1.0 } else { 1.8 };
+        vec![
+            gpui::BoxShadow {
+                color: dark(0.10 * weight),
+                offset: gpui::point(gpui::px(0.0), gpui::px(8.0)),
+                blur_radius: gpui::px(24.0),
+                spread_radius: gpui::px(-4.0),
+                inset: false,
+            },
+            gpui::BoxShadow {
+                color: dark(0.08 * weight),
+                offset: gpui::point(gpui::px(0.0), gpui::px(2.0)),
+                blur_radius: gpui::px(6.0),
+                spread_radius: gpui::px(0.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// The ring around whatever the keyboard is on.
+    pub fn ring(&self) -> Vec<gpui::BoxShadow> {
+        vec![gpui::BoxShadow {
+            color: self.accent.into(),
+            offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+            blur_radius: gpui::px(0.0),
+            spread_radius: crate::scale::size::RING,
+            inset: false,
+        }]
     }
 
     /// The accent with the pointer over it.

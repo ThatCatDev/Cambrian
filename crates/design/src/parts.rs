@@ -17,6 +17,93 @@ use crate::theme::Theme;
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// The small label that appears beside a control the pointer rests on: what
+/// it does, and the keys that do the same.
+pub struct Tip {
+    label: SharedString,
+    keys: Option<SharedString>,
+    theme: Theme,
+}
+
+impl Tip {
+    pub fn new(label: impl Into<SharedString>, theme: Theme) -> Self {
+        Self {
+            label: label.into(),
+            keys: None,
+            theme,
+        }
+    }
+
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
+
+    /// The label as it is drawn, for showing it without waiting for the
+    /// pointer.
+    pub fn element(&self) -> Div {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::BASE)
+            .h(size::STEP)
+            .px(space::BASE)
+            .rounded(radius::CONTROL)
+            .border(EDGE)
+            .border_color(theme.edge)
+            .bg(theme.sheet)
+            .shadow(theme.shadow())
+            .text_size(text::SMALL)
+            .text_color(theme.text)
+            .child(self.label.clone())
+            .when_some(self.keys.clone(), |tip, keys| {
+                tip.child(div().text_color(theme.dim).child(keys))
+            })
+    }
+}
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().pt(space::SNUG).child(self.element())
+    }
+}
+
+/// Makes a part one that the keyboard can reach and a screen reader can
+/// name: Tab stops on it, Return or Space presses it, a ring shows where
+/// the keyboard is, and resting the pointer on it says what it does.
+fn reachable(
+    part: Stateful<Div>,
+    theme: Theme,
+    label: Option<SharedString>,
+    keys: Option<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
+    part.when(enabled, |part| {
+        part.focusable()
+            .tab_stop(true)
+            .focus_visible(|style| style.shadow(theme.ring()))
+    })
+    .when_some(label, |part, label| {
+        let said = label.clone();
+        part.role(gpui::Role::Button)
+            .aria_label(said)
+            .when_some(keys.clone(), |part, keys| part.aria_keyshortcuts(keys))
+            .tooltip(move |_, cx| {
+                let (label, keys) = (label.clone(), keys.clone());
+                gpui::AppContext::new(cx, |_| {
+                    let tip = Tip::new(label, theme);
+                    match keys {
+                        Some(keys) => tip.keys(keys),
+                        None => tip,
+                    }
+                })
+                .into()
+            })
+    })
+}
+
 /// What a signal is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -66,6 +153,8 @@ pub struct IconButton {
     selected: bool,
     hovered: bool,
     colour: Option<Rgba>,
+    label: Option<SharedString>,
+    keys: Option<SharedString>,
     on_click: Option<OnClick>,
 }
 
@@ -81,6 +170,8 @@ impl IconButton {
             selected: false,
             hovered: false,
             colour: None,
+            label: None,
+            keys: None,
             on_click: None,
         }
     }
@@ -88,6 +179,20 @@ impl IconButton {
     /// The name tests find it by.
     pub fn named(mut self, name: &'static str) -> Self {
         self.name = Some(name);
+        self
+    }
+
+    /// What it does, in a word or two. An icon says nothing to a screen
+    /// reader and little to someone new, so every icon button has one: it
+    /// is what is read out, and what shows when the pointer rests on it.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The keys that do the same, shown beside the label.
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
         self
     }
 
@@ -152,11 +257,10 @@ impl IconButton {
         };
         let name = self.name;
         let shown_lit = self.enabled && (self.selected || self.hovered);
-        div()
-            .id(self.id)
-            .when_some(name, |button, name| {
-                button.debug_selector(move || name.to_owned())
-            })
+        // A small button is drawn small and pressed large: the press is
+        // taken by a square around the drawing.
+        let room = if side < size::HIT { size::HIT } else { side };
+        let drawn = div()
             .flex()
             .flex_none()
             .items_center()
@@ -167,12 +271,28 @@ impl IconButton {
                 button.border(EDGE).border_color(theme.edge)
             })
             .when(shown_lit, |button| button.bg(lit))
-            .when(self.enabled, |button| button.hover(|style| style.bg(lit)))
-            .child(Glyph::new(self.icon, colour).size(glyph))
+            .when(self.enabled, |button| {
+                button.group_hover("icon-button", |style| style.bg(lit))
+            })
+            .child(Glyph::new(self.icon, colour).size(glyph));
+        let button = div()
+            .id(self.id)
+            .group("icon-button")
+            .when_some(name, |button, name| {
+                button.debug_selector(move || name.to_owned())
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(room)
+            .rounded(corner)
+            .child(drawn)
             .when_some(
                 self.on_click.filter(|_| self.enabled),
                 |button, on_click| button.on_click(on_click),
-            )
+            );
+        reachable(button, theme, self.label, self.keys, self.enabled)
     }
 }
 
@@ -310,6 +430,13 @@ impl Button {
                 self.on_click.filter(|_| self.enabled),
                 |button, on_click| button.on_click(on_click),
             )
+            .when(self.enabled, |button| {
+                button
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(|style| style.shadow(theme.ring()))
+            })
+            .role(gpui::Role::Button)
     }
 }
 
@@ -491,6 +618,10 @@ impl Tab {
             .child(div().min_w_0().truncate().child(self.label))
             .children(self.close)
             .when_some(self.on_click, |tab, on_click| tab.on_click(on_click))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|style| style.shadow(theme.ring()))
+            .role(gpui::Role::Tab)
     }
 }
 
@@ -562,7 +693,7 @@ pub fn panel(theme: Theme) -> Div {
         .border(EDGE)
         .border_color(theme.edge)
         .bg(theme.sheet)
-        .shadow_lg()
+        .shadow(theme.shadow())
         .text_size(text::BODY)
         .text_color(theme.text)
 }
@@ -651,6 +782,12 @@ impl MenuRow {
             .when_some(self.on_click.filter(|_| self.enabled), |row, on_click| {
                 row.on_click(on_click)
             })
+            .when(self.enabled, |row| {
+                row.focusable()
+                    .tab_stop(true)
+                    .focus_visible(|style| style.bg(theme.hover))
+            })
+            .role(gpui::Role::MenuItem)
     }
 }
 
