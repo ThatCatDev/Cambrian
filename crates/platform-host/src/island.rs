@@ -680,6 +680,10 @@ impl<H: AppHost> AppHost for IslandHost<H> {
             | AppUpdate::Memory(_)
             | AppUpdate::Resumed
             | AppUpdate::Breakpoints(_)
+            | AppUpdate::Started(_)
+            | AppUpdate::Called(_)
+            | AppUpdate::Profiling(_)
+            | AppUpdate::Profile(_)
             | AppUpdate::Heard(_)
             | AppUpdate::Session(_) => return,
         };

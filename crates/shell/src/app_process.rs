@@ -57,6 +57,9 @@ pub struct AppProcesses {
     /// Breakpoints every app is started with: `--break` on the command
     /// line.
     pub break_everywhere: Vec<String>,
+    /// Whether every app is profiled from its start, and for how long
+    /// (for good, if no time is given): `--profile`, `--profile=2`.
+    pub profile_from_start: Option<Option<std::time::Duration>>,
 }
 
 /// One running app. Dropping it stops the app, and its process too if it was
@@ -112,6 +115,7 @@ impl AppProcesses {
             storage_directory,
             breakpoints: HashMap::new(),
             break_everywhere: Vec::new(),
+            profile_from_start: None,
         }
     }
 
@@ -186,6 +190,10 @@ impl AppProcesses {
         let is_document = matches!(program, Program::Document(_));
         // In place before the app runs anything, so that its start can
         // be held too.
+        let profiled = self.profile_from_start.filter(|_| program == Program::App);
+        if profiled.is_some() {
+            link.send(&ToApp::Profile { instance, on: true }, &[])?;
+        }
         for asked in breakpoints {
             let command = platform_host::DebugCommand::Break(asked);
             link.send(&ToApp::Debug { instance, command }, &[])?;
@@ -214,6 +222,27 @@ impl AppProcesses {
                     .spawn(move || link.pass_on(instance, body))?;
             }
         }
+        if let Some(Some(after)) = profiled {
+            // Stopped after that long, if the app is still there.
+            let link = Arc::downgrade(&app.process.link);
+            let stop = move || {
+                std::thread::sleep(after);
+                if let Some(link) = link.upgrade() {
+                    let _ = link.send(
+                        &ToApp::Profile {
+                            instance,
+                            on: false,
+                        },
+                        &[],
+                    );
+                }
+            };
+            drop(
+                std::thread::Builder::new()
+                    .name("profile-end".into())
+                    .spawn(stop),
+            );
+        }
         Ok((app, updates))
     }
 
@@ -238,6 +267,15 @@ impl RunningApp {
     }
 
     /// Asks the app for everything it has been told since it started.
+    /// Starts or stops profiling the app.
+    pub fn profile(&self, on: bool) {
+        let instance = self.instance;
+        let _ = self
+            .process
+            .link
+            .send(&ToApp::Profile { instance, on }, &[]);
+    }
+
     pub fn ask_session(&self) {
         let instance = self.instance;
         let _ = self
@@ -632,7 +670,13 @@ mod tests {
     fn next(updates: &mut UnboundedReceiver<AppUpdate>) -> AppUpdate {
         loop {
             let update = futures::executor::block_on(updates.next()).expect("an update");
-            if !matches!(update, AppUpdate::Heard(_) | AppUpdate::Session(_)) {
+            if !matches!(
+                update,
+                AppUpdate::Heard(_)
+                    | AppUpdate::Session(_)
+                    | AppUpdate::Started(_)
+                    | AppUpdate::Called(_)
+            ) {
                 return update;
             }
         }

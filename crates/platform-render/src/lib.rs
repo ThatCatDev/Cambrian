@@ -12,6 +12,7 @@ mod history;
 mod history_pane;
 pub mod network;
 mod network_pane;
+mod performance_pane;
 mod select;
 mod surface;
 pub mod text_edit;
@@ -204,6 +205,10 @@ pub struct AppView {
     past: Option<Past>,
     /// Asks the app for everything it has been told.
     ask_session: Box<dyn Fn()>,
+    /// Starts or stops profiling the app.
+    send_profile: Box<dyn Fn(bool)>,
+    /// What starting and running the app has cost.
+    performance: performance_pane::Measures,
     /// What the session is wanted for, when it comes.
     session_for: Vec<SessionFor>,
     /// The session a stopped app left.
@@ -298,6 +303,8 @@ impl AppView {
             cause: "the start".to_owned(),
             past: None,
             ask_session: Box::new(|| {}),
+            send_profile: Box::new(|_| {}),
+            performance: Default::default(),
             session_for: Vec::new(),
             session: None,
             session_said: None,
@@ -334,6 +341,11 @@ impl AppView {
     pub fn set_debugger(&mut self, debugged: bool, send: Box<dyn Fn(platform_host::DebugCommand)>) {
         self.debugging = Some(debugged);
         self.send_debug = send;
+    }
+
+    /// Says how the app is told to start or stop being profiled.
+    pub fn set_profiler(&mut self, send: Box<dyn Fn(bool)>) {
+        self.send_profile = send;
     }
 
     /// Says how the app is asked for everything it has been told.
@@ -581,6 +593,7 @@ impl AppView {
                 self.commits += 1;
                 self.note(devtools::Entry::commit(self.commits, &batch));
                 let at = self.opened.elapsed();
+                self.performance.committed(at, batch.len());
                 self.history
                     .push(self.commits, at, &self.cause, &batch, false);
                 if let Err(error) = self.now().apply(batch) {
@@ -660,6 +673,21 @@ impl AppView {
             }
             AppUpdate::Memory(part) => self.memory = Some(part),
             AppUpdate::Breakpoints(list) => self.breakpoints = list,
+            AppUpdate::Started(startup) => self.performance.startup = Some(startup),
+            AppUpdate::Called(cost) => {
+                if let Some(warning) = self.performance.called(cost) {
+                    self.note(devtools::Entry::notice(&warning));
+                }
+            }
+            AppUpdate::Profiling(on) => self.performance.profiling = on,
+            AppUpdate::Profile(profile) => {
+                self.note(devtools::Entry::notice(&format!(
+                    "The app was profiled for {}, and found running {} times. Where the time went is in Performance.",
+                    performance_pane::span(profile.lasted),
+                    profile.samples
+                )));
+                self.performance.profile = Some(std::sync::Arc::new(*profile));
+            }
             AppUpdate::Resumed => {
                 self.pause = None;
                 self.memory = None;

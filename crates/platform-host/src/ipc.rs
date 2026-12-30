@@ -73,6 +73,9 @@ pub enum ToApp {
         instance: InstanceId,
         command: crate::DebugCommand,
     },
+    /// Starts or stops profiling an app ([`crate::AppHandle::profile`]).
+    /// Sent before an app is started, it is profiled from its start.
+    Profile { instance: InstanceId, on: bool },
     /// The app's page is gone; stop the app.
     Close { instance: InstanceId },
     /// Compiled code for the app named `key`, kept from an earlier visit,

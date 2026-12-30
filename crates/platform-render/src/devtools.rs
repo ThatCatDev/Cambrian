@@ -286,6 +286,7 @@ pub(crate) enum Pane {
     Network,
     Debugger,
     History,
+    Performance,
 }
 
 /// One row of the tree pane.
@@ -319,6 +320,7 @@ pub struct DevTools {
     pub(crate) debugger: crate::debugger_pane::DebuggerView,
     /// What is being typed to send to a node.
     pub(crate) history: crate::history_pane::HistoryView,
+    pub(crate) performance: crate::performance_pane::PerformanceView,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -340,6 +342,7 @@ impl DevTools {
             console: ConsoleView::new(cx),
             debugger: crate::debugger_pane::DebuggerView::new(cx),
             history: crate::history_pane::HistoryView::new(cx),
+            performance: Default::default(),
         }
     }
 
@@ -394,6 +397,7 @@ impl DevTools {
             "console" | "log" => Pane::Console,
             "debugger" => Pane::Debugger,
             "history" => Pane::History,
+            "performance" => Pane::Performance,
             // The console, on what passes between a page and its server.
             "stream" => {
                 self.console.show = crate::console_pane::Show::Stream;
@@ -449,6 +453,7 @@ impl DevTools {
             .child(tab("Network", Pane::Network))
             .child(tab("Debugger", Pane::Debugger))
             .child(tab("History", Pane::History))
+            .child(tab("Performance", Pane::Performance))
     }
 
     /// The tools' frame around a pane's header and body.
@@ -796,6 +801,7 @@ impl Render for DevTools {
             Pane::Console => self.render_console(window, cx),
             Pane::Debugger => self.render_debugger(window, cx),
             Pane::History => self.render_history(cx),
+            Pane::Performance => self.render_performance(cx),
         };
 
         Self::frame(header, stopped, body.into_any_element())

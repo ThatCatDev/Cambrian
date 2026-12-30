@@ -45,6 +45,18 @@ impl Running {
         }
     }
 
+    /// Whether the app is done for now: nothing comes of it for a while
+    /// but what its last call cost.
+    fn says_nothing_more(&self) -> bool {
+        loop {
+            match self.updates.recv_timeout(Duration::from_millis(200)) {
+                Ok(AppUpdate::Called(_)) => {}
+                Ok(_) => return false,
+                Err(_) => return true,
+            }
+        }
+    }
+
     fn next_update(&mut self) -> AppUpdate {
         loop {
             let update = self
@@ -53,7 +65,13 @@ impl Running {
                 .expect("the app should say something");
             // What it is called for, and its session when it stops, are
             // for the tests about those.
-            if !matches!(update, AppUpdate::Heard(_) | AppUpdate::Session(_)) {
+            if !matches!(
+                update,
+                AppUpdate::Heard(_)
+                    | AppUpdate::Session(_)
+                    | AppUpdate::Started(_)
+                    | AppUpdate::Called(_)
+            ) {
                 return update;
             }
         }
@@ -302,11 +320,7 @@ fn the_limits_hold_on_quickly_compiled_code() {
 fn a_well_behaved_app_keeps_running_and_a_crash_in_a_handler_stops_it() {
     let mut app = hostile("");
     // Nothing more until it is clicked, when its handler panics.
-    assert!(
-        app.updates
-            .recv_timeout(Duration::from_millis(200))
-            .is_err()
-    );
+    assert!(app.says_nothing_more());
     app.app.send_event(1, Event::Click);
     let reason = app.stopped();
     assert!(reason.starts_with("The app stopped:"), "{reason}");
@@ -315,11 +329,7 @@ fn a_well_behaved_app_keeps_running_and_a_crash_in_a_handler_stops_it() {
 #[test]
 fn changes_are_not_seen_until_committed() {
     let app = hostile("uncommitted");
-    assert!(
-        app.updates
-            .recv_timeout(Duration::from_millis(200))
-            .is_err()
-    );
+    assert!(app.says_nothing_more());
     assert_eq!(app.texts(), ["started"]);
 }
 
@@ -561,7 +571,7 @@ fn an_app_rendered_ahead_of_time_builds_the_same_page_from_what_it_was_told() {
     let mut built = Tree::new();
     loop {
         match received.recv_timeout(Duration::from_secs(60)).unwrap() {
-            AppUpdate::Heard(_) => {}
+            AppUpdate::Heard(_) | AppUpdate::Started(_) | AppUpdate::Called(_) => {}
             AppUpdate::Commit(batch) => built.apply(batch).unwrap(),
             AppUpdate::Notice(text) => {
                 assert_eq!(
@@ -595,7 +605,11 @@ fn an_app_being_debugged_is_held_where_it_crashed_and_can_be_looked_into() {
     // It says what it says, and then it is held, not stopped.
     let pause = loop {
         match next() {
-            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
+            AppUpdate::Said(..)
+            | AppUpdate::Heard(_)
+            | AppUpdate::Session(_)
+            | AppUpdate::Started(_)
+            | AppUpdate::Called(_) => {}
             AppUpdate::Paused(pause) => break pause,
             other => panic!("expected the app to be paused, got {other:?}"),
         }
@@ -651,7 +665,11 @@ fn an_app_being_debugged_is_held_where_it_crashed_and_can_be_looked_into() {
     assert_eq!(next(), AppUpdate::Resumed);
     loop {
         match next() {
-            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
+            AppUpdate::Said(..)
+            | AppUpdate::Heard(_)
+            | AppUpdate::Session(_)
+            | AppUpdate::Started(_)
+            | AppUpdate::Called(_) => {}
             AppUpdate::Stopped(reason) => break assert!(reason.starts_with("The app stopped")),
             other => panic!("expected the app to stop, got {other:?}"),
         }
@@ -676,7 +694,11 @@ fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
     let mut tree = Tree::new();
     loop {
         match next() {
-            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
+            AppUpdate::Said(..)
+            | AppUpdate::Heard(_)
+            | AppUpdate::Session(_)
+            | AppUpdate::Started(_)
+            | AppUpdate::Called(_) => {}
             AppUpdate::Commit(batch) => break tree.apply(batch).expect("a valid batch"),
             other => panic!("expected a commit, got {other:?}"),
         }
@@ -696,7 +718,11 @@ fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
     app.send_event(button.expect("the button"), Event::Click);
     let pause = loop {
         match next() {
-            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
+            AppUpdate::Said(..)
+            | AppUpdate::Heard(_)
+            | AppUpdate::Session(_)
+            | AppUpdate::Started(_)
+            | AppUpdate::Called(_) => {}
             AppUpdate::Paused(pause) => break pause,
             other => panic!("expected the app to be paused, got {other:?}"),
         }
@@ -712,7 +738,11 @@ fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
     assert_eq!(next(), AppUpdate::Resumed);
     loop {
         match next() {
-            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
+            AppUpdate::Said(..)
+            | AppUpdate::Heard(_)
+            | AppUpdate::Session(_)
+            | AppUpdate::Started(_)
+            | AppUpdate::Called(_) => {}
             AppUpdate::Stopped(reason) => break assert!(reason.contains("stopped responding")),
             other => panic!("expected the app to stop, got {other:?}"),
         }
@@ -772,6 +802,7 @@ fn an_app_told_again_what_it_was_told_comes_to_where_it_was() {
     loop {
         match again.updates.recv_timeout(Duration::from_secs(60)).unwrap() {
             AppUpdate::Heard(what) => heard.push(what),
+            AppUpdate::Started(_) | AppUpdate::Called(_) => {}
             AppUpdate::Commit(batch) => again.tree.apply(batch).unwrap(),
             AppUpdate::Notice(notice) => {
                 break assert_eq!(
@@ -821,7 +852,11 @@ impl Debugged {
                 .expect("the app should say something");
             let passed = matches!(
                 update,
-                AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_)
+                AppUpdate::Said(..)
+                    | AppUpdate::Heard(_)
+                    | AppUpdate::Session(_)
+                    | AppUpdate::Started(_)
+                    | AppUpdate::Called(_)
             );
             if !passed {
                 return update;
@@ -1055,4 +1090,105 @@ fn a_line_can_be_broken_on_stepped_over_and_out_of_and_a_running_app_paused() {
         AppUpdate::Stopped(reason) => assert!(reason.contains("stopped responding"), "{reason}"),
         other => panic!("expected the app to stop, got {other:?}"),
     }
+}
+
+#[test]
+fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
+    use platform_host::{Starting, code::Compiled};
+
+    let bytes = build("examples/console-rs", "console_rs.wasm");
+    let size = bytes.len() as u64;
+    let (sender, updates) = channel();
+    let host = move |update| {
+        let _ = sender.send(update);
+    };
+    let starting = Starting {
+        profile: true,
+        ..Starting::default()
+    };
+    let url = "http://localhost/console-rs.wasm".to_owned();
+    let app = platform_host::start_as(bytes, url, host, starting);
+    let next = || loop {
+        let update = updates
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the app should say something");
+        let passed = matches!(
+            update,
+            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_)
+        );
+        if !passed {
+            return update;
+        }
+    };
+
+    // What getting it ready took, before anything else.
+    match next() {
+        AppUpdate::Started(startup) => {
+            assert_eq!(startup.size, size);
+            assert_ne!(startup.compiled, Compiled::ForDebugging);
+            assert!(startup.compile > 0);
+        }
+        other => panic!("expected what starting took, got {other:?}"),
+    }
+    assert_eq!(next(), AppUpdate::Profiling(true));
+    let mut tree = Tree::new();
+    match next() {
+        AppUpdate::Commit(batch) => tree.apply(batch).unwrap(),
+        other => panic!("expected the page, got {other:?}"),
+    }
+    // Then what its start cost: some of its fuel, and memory it now has.
+    match next() {
+        AppUpdate::Called(cost) => {
+            assert_eq!(cost.what, "the start");
+            assert!(cost.fuel > 0 && cost.fuel < platform_host::FUEL_PER_CALL / 2);
+            assert!(cost.memory >= 65536 && cost.memory <= platform_host::MAX_MEMORY as u64);
+        }
+        other => panic!("expected what the start cost, got {other:?}"),
+    }
+
+    // A call that never ends is stopped after the time a call may take,
+    // though the clock ticks a hundred times faster while it is profiled.
+    let began = std::time::Instant::now();
+    app.send_event(button_around(&tree, "Never return"), Event::Click);
+    let cost = match next() {
+        AppUpdate::Called(cost) => cost,
+        other => panic!("expected what the call cost, got {other:?}"),
+    };
+    assert!(
+        began.elapsed() >= Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(cost.what.starts_with("a click"), "{}", cost.what);
+    assert!(cost.micros >= 4_000_000, "{}", cost.micros);
+
+    // It stops, and what the profiler found comes before that is said.
+    assert_eq!(next(), AppUpdate::Profiling(false));
+    let profile = match next() {
+        AppUpdate::Profile(profile) => *profile,
+        other => panic!("expected the profile, got {other:?}"),
+    };
+    assert!(profile.samples > 1500, "{} samples", profile.samples);
+    assert!(!profile.cut);
+    // The time is in what the browser called, and nearly all of it there.
+    let root = &profile.frames[0];
+    assert_eq!(root.parent, None);
+    let found: u64 = profile
+        .frames
+        .iter()
+        .filter(|frame| frame.parent.is_none())
+        .map(|frame| frame.total)
+        .sum();
+    assert!((3_000_000..=6_000_000).contains(&found), "{found}");
+    let own: u64 = profile.frames.iter().map(|frame| frame.own).sum();
+    assert_eq!(own, found);
+    for frame in &profile.frames {
+        if let Some(parent) = frame.parent {
+            assert!(profile.frames[parent as usize].total >= frame.total);
+        }
+    }
+    // And the same samples as a file the Firefox Profiler opens.
+    let file = String::from_utf8(profile.file).unwrap();
+    assert!(file.starts_with('{') && file.contains("\"threads\""));
+    assert!(matches!(next(), AppUpdate::Stopped(_)));
 }

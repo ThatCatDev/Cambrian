@@ -55,6 +55,41 @@ fn deeper(depth: u64) -> u64 {
     std::hint::black_box(deeper(std::hint::black_box(depth + 1)) + 1)
 }
 
+/// Something that takes a while, spread over a few functions, to see in
+/// a profile.
+#[inline(never)]
+fn work_hard() -> u64 {
+    let primes = count_primes(std::hint::black_box(400_000));
+    let middle = shuffle_and_sort(std::hint::black_box(300_000));
+    primes + middle
+}
+
+#[inline(never)]
+fn count_primes(below: u32) -> u64 {
+    (2..below).filter(|number| is_prime(*number)).count() as u64
+}
+
+#[inline(never)]
+fn is_prime(number: u32) -> bool {
+    let mut divisor = 2;
+    while divisor * divisor <= number {
+        if number % divisor == 0 {
+            return false;
+        }
+        divisor += 1;
+    }
+    true
+}
+
+#[inline(never)]
+fn shuffle_and_sort(count: u32) -> u64 {
+    let mut values: Vec<u32> = (0..count)
+        .map(|number| number.wrapping_mul(2654435761))
+        .collect();
+    values.sort_unstable();
+    u64::from(values[values.len() / 2])
+}
+
 impl Render for Talker {
     fn render(&mut self) -> Element<Self> {
         div()
@@ -99,6 +134,11 @@ impl Render for Talker {
                     .child(Self::button("Run out of stack", 0xb5412f, |_, _| {
                         deeper(0);
                     }))
+                    .child(Self::button("Work hard", 0x2f6fb5, |this, cx| {
+                        let presses = this.pressed(cx);
+                        let answer = work_hard();
+                        console::info(format!("press {presses} worked out {answer}"));
+                    }))
                     .child(Self::button("Never return", 0xb5412f, |_, _| {
                         loop {
                             std::hint::black_box(());
@@ -113,6 +153,10 @@ browser_ui::app!(Talker, |url| {
     console::info("ready");
     // `?panic` on the address goes wrong straight away, to show what the
     // tools make of an app that never gets as far as a page.
+    // `?busy` has it work hard as it starts, to have something to profile.
+    if url.ends_with("?busy") {
+        console::info(format!("worked out {}", work_hard()));
+    }
     if url.ends_with("?panic") {
         share(7, 0);
     }

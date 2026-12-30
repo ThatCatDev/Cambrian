@@ -107,11 +107,15 @@ enum Travel {
 const RECONNECT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Runs each app in the app process for its origin.
-fn start_apps_in_processes(break_everywhere: Vec<String>) -> AppStarter {
+fn start_apps_in_processes(
+    break_everywhere: Vec<String>,
+    profile: Option<Option<std::time::Duration>>,
+) -> AppStarter {
     let processes = Rc::new(RefCell::new(app_process::AppProcesses::new(
         broker::default_storage_directory(),
     )));
     processes.borrow_mut().break_everywhere = break_everywhere;
+    processes.borrow_mut().profile_from_start = profile;
     Box::new(move |source, url, program, network, cx| {
         match processes.borrow_mut().start(source, &url, program, network) {
             Ok((app, updates)) => {
@@ -128,6 +132,8 @@ fn start_apps_in_processes(break_everywhere: Vec<String>) -> AppStarter {
                     Program::App | Program::AppDebugged => {
                         let asked = app.clone();
                         view.set_session_asker(Box::new(move || asked.ask_session()));
+                        let profiled = app.clone();
+                        view.set_profiler(Box::new(move |on| profiled.profile(on)));
                         let processes = processes.clone();
                         view.set_debugger(
                             program == Program::AppDebugged,
@@ -2983,7 +2989,21 @@ fn open_window(first: bool, cx: &mut App) {
                     .filter_map(|flag| flag.strip_prefix("--break="))
                     .map(str::to_owned)
                     .collect();
-                let start_app = start_apps_in_processes(breaks);
+                // `--profile` has every app profiled from its start until
+                // it is stopped in the tools; `--profile=2` for that many
+                // seconds, to see what starting takes.
+                let profile = flags.iter().find_map(|flag| {
+                    let rest = flag.strip_prefix("--profile")?;
+                    match rest.strip_prefix('=') {
+                        Some(seconds) => {
+                            let seconds = seconds.parse::<f32>().ok()?;
+                            let seconds = seconds.clamp(0.1, 600.0);
+                            Some(Some(std::time::Duration::from_secs_f32(seconds)))
+                        }
+                        None => rest.is_empty().then_some(None),
+                    }
+                });
+                let start_app = start_apps_in_processes(breaks, profile);
                 let mut browser =
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
                 browser.visited = visited;

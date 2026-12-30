@@ -83,7 +83,22 @@ pub(crate) struct Compilers {
     pub best: Engine,
 }
 
-/// The app's component, and the engine it runs on.
+/// How an app's code came to be ready to run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Compiled {
+    /// Kept from an earlier visit, and not compiled at all.
+    Kept,
+    /// By the thorough compiler, whose code runs fast.
+    #[default]
+    Thoroughly,
+    /// By the quick compiler, whose code runs two to four times slower;
+    /// the thorough one's is made meanwhile for the next visit.
+    Quickly,
+    /// To be debugged, which runs slower still and is never kept.
+    ForDebugging,
+}
+
+/// The app's component, the engine it runs on, and how it was made.
 ///
 /// With compiled code offered for it, that is used. Otherwise a small app
 /// is compiled thoroughly, and a large one the quick way so that it can
@@ -93,7 +108,7 @@ pub(crate) struct Compilers {
 pub(crate) fn component(
     compilers: &'static Compilers,
     app: &[u8],
-) -> wasmtime::Result<(&'static Engine, Component)> {
+) -> wasmtime::Result<(&'static Engine, Component, Compiled)> {
     let key = key(app);
     let offered = {
         let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -106,13 +121,13 @@ pub(crate) fn component(
         // the same origin compiled (see the module's notes). Code from
         // another build of the compiler is refused, not run.
         if let Ok(component) = unsafe { Component::deserialize(&compilers.best, &code) } {
-            return Ok((&compilers.best, component));
+            return Ok((&compilers.best, component, Compiled::Kept));
         }
     }
     let thoroughly = || {
         let component = Component::from_binary(&compilers.best, app)?;
         keep(key, &component);
-        Ok((&compilers.best, component))
+        Ok((&compilers.best, component, Compiled::Thoroughly))
     };
     if app.len() < QUICK_FROM_NOW.load(Ordering::Relaxed) {
         return thoroughly();
@@ -138,7 +153,7 @@ pub(crate) fn component(
                 .spawn(better),
         );
     }
-    Ok((&compilers.fast, quick))
+    Ok((&compilers.fast, quick, Compiled::Quickly))
 }
 
 /// Passes the better compiler's code for an app on to be kept.

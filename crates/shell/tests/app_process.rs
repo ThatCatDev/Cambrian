@@ -116,7 +116,13 @@ impl AppProcess {
     fn next_spoken(&mut self) -> (InstanceId, AppUpdate) {
         loop {
             match self.next_told() {
-                (_, AppUpdate::Heard(_) | AppUpdate::Session(_)) => {}
+                (
+                    _,
+                    AppUpdate::Heard(_)
+                    | AppUpdate::Session(_)
+                    | AppUpdate::Started(_)
+                    | AppUpdate::Called(_),
+                ) => {}
                 other => return other,
             }
         }
@@ -547,6 +553,56 @@ fn breakpoints_sent_ahead_of_an_app_hold_its_start() {
     };
     assert_eq!(pause.reason, "Stepped.");
     assert_eq!(pause.frames[0].function, "console_rs::share");
+}
+
+#[test]
+fn an_app_is_profiled_from_its_start_and_says_what_each_call_cost() {
+    use platform_host::ipc::Program;
+
+    let mut process = AppProcess::spawn();
+    // Asked for ahead of the app, it is profiled from the first thing it
+    // does.
+    let profile = |on| ToApp::Profile { instance: 1, on };
+    process.send(profile(true), &[]);
+    let start = ToApp::Start {
+        instance: 1,
+        url: "http://localhost/console-rs.wasm?busy".into(),
+        program: Program::App,
+    };
+    process.send(start, &talker());
+    let next = |process: &mut AppProcess| loop {
+        match process.next_told() {
+            (1, AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_)) => {}
+            (1, update) => break update,
+            other => panic!("expected the first app, got {other:?}"),
+        }
+    };
+    let AppUpdate::Started(startup) = next(&mut process) else {
+        panic!("expected what starting took");
+    };
+    assert!(startup.size > 0 && startup.compile > 0);
+    assert_eq!(next(&mut process), AppUpdate::Profiling(true));
+    assert!(matches!(next(&mut process), AppUpdate::Commit(_)));
+    let AppUpdate::Called(cost) = next(&mut process) else {
+        panic!("expected what the start cost");
+    };
+    assert_eq!(cost.what, "the start");
+    assert!(cost.micros > 1_000 && cost.fuel > 1_000_000, "{cost:?}");
+
+    // Stopped, it says where the time went: in the work it did.
+    process.send(profile(false), &[]);
+    assert_eq!(next(&mut process), AppUpdate::Profiling(false));
+    let AppUpdate::Profile(profile) = next(&mut process) else {
+        panic!("expected the profile");
+    };
+    assert!(profile.samples > 0);
+    let found = |name: &str| profile.frames.iter().find(|frame| frame.name == name);
+    let init = found("init").expect("the start");
+    let work = found("console_rs::work_hard").expect("the work");
+    assert_eq!(init.parent, None);
+    assert!(work.total * 10 >= init.total * 9, "{work:?} of {init:?}");
+    assert!(found("console_rs::is_prime").is_some_and(|frame| frame.own > 0));
+    assert!(!profile.file.is_empty());
 }
 
 #[test]

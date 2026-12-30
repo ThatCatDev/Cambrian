@@ -29,11 +29,13 @@ use bindings::browser::ui::http::{self, Request, Response};
 use bindings::browser::ui::{console, storage, tree, types};
 
 /// The most memory an app may use.
-const MAX_MEMORY: usize = 256 << 20;
+pub const MAX_MEMORY: usize = 256 << 20;
 /// How much work one call into the app may do before it is stopped as
 /// unresponsive, in Wasmtime fuel units. A unit is roughly one WebAssembly
 /// instruction, so this is on the order of seconds.
-const FUEL_PER_CALL: u64 = 2_000_000_000;
+pub const FUEL_PER_CALL: u64 = 2_000_000_000;
+/// How long one call into the app may take.
+pub const TIME_PER_CALL: Duration = Duration::from_secs(5);
 /// How long one call into the app may take, counted in ticks. Fuel bounds the
 /// app's own work; this also bounds time spent in the calls it makes out.
 pub(crate) const TICK: Duration = Duration::from_millis(100);
@@ -85,6 +87,15 @@ pub enum AppUpdate {
     Resumed,
     /// Where an app being debugged is to be held, after that changed.
     Breakpoints(Vec<Breakpoint>),
+    /// The app's code is ready and its start-up code has run: what that
+    /// took.
+    Started(Startup),
+    /// A call into the app has ended: what it cost.
+    Called(CallCost),
+    /// Whether the app is being profiled, after that changed.
+    Profiling(bool),
+    /// Where the app's time went while it was profiled, once that ends.
+    Profile(Box<crate::profile::Profile>),
     /// The app is about to be called for this, said in a few words. What
     /// it commits until the next of these comes of it.
     Heard(String),
@@ -151,6 +162,115 @@ pub enum DebugCommand {
     Unbreak(String),
     /// Show the memory from `address` on ([`AppUpdate::Memory`]).
     Memory { address: u64 },
+}
+
+/// What getting an app ready to run took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Startup {
+    /// How large the app is, in bytes.
+    pub size: u64,
+    pub compiled: crate::code::Compiled,
+    /// Microseconds spent making its code ready: compiling it, or reading
+    /// code that was kept.
+    pub compile: u64,
+    /// Microseconds its own start-up code ran for, before it was told to
+    /// start.
+    pub start: u64,
+}
+
+/// What one call into an app cost.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CallCost {
+    /// What the app was told ("the start", "a click on node 4").
+    pub what: String,
+    /// How long it took, in microseconds, not counting time it was held
+    /// in the debugger.
+    pub micros: u64,
+    /// How much of [`FUEL_PER_CALL`] it used.
+    pub fuel: u64,
+    /// How many bytes of memory the app has after it. An app's memory
+    /// only grows, so this is also the most it has had.
+    pub memory: u64,
+}
+
+/// How an app is started, beyond the usual.
+#[derive(Default)]
+pub struct Starting {
+    /// Everything it was told the last time, to be told again.
+    pub session: Option<Session>,
+    /// To be debugged ([`start_debugging`]).
+    pub debug: bool,
+    /// Where it is held, in place before it runs anything.
+    pub breakpoints: Vec<String>,
+    /// Profiled from the first thing it does.
+    pub profile: bool,
+}
+
+/// Starts an app in whichever way `starting` says.
+pub fn start_as(bytes: Vec<u8>, url: String, host: impl AppHost, starting: Starting) -> AppHandle {
+    let Starting {
+        session,
+        debug,
+        breakpoints,
+        profile,
+    } = starting;
+    let app = start_with(bytes, url, host, None, session, debug, profile);
+    // The app's thread hears these before it first calls into the app.
+    for asked in breakpoints {
+        let _ = app.debug.send(DebugCommand::Break(asked));
+    }
+    app
+}
+
+/// What a store's limits are, and how much of them is used.
+struct Limits {
+    inner: StoreLimits,
+    /// The bytes of memory the app has.
+    memory: usize,
+}
+
+impl wasmtime::ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let allowed = self.inner.memory_growing(current, desired, maximum)?;
+        if allowed {
+            self.memory += desired.saturating_sub(current);
+        }
+        Ok(allowed)
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.inner.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.inner.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.inner.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.inner.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.inner.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.inner.memories()
+    }
 }
 
 /// How far a held app goes on before it is held again.
@@ -251,6 +371,8 @@ enum Input {
     TellSession,
     /// Something was said to the debugger, which an idle app should hear.
     Nudge,
+    /// Start or stop profiling.
+    Profile(bool),
 }
 
 /// A running app. Dropping this ends it.
@@ -270,6 +392,12 @@ impl AppHandle {
 
     /// Asks for everything the app has been told ([`AppUpdate::Session`]).
     /// An app that has stopped has already said.
+    /// Starts profiling the app, or stops and has what was found passed
+    /// on ([`AppUpdate::Profile`]). An app being debugged is not profiled.
+    pub fn profile(&self, on: bool) {
+        let _ = self.inputs.send(Input::Profile(on));
+    }
+
     pub fn ask_session(&self) {
         let _ = self.inputs.send(Input::TellSession);
     }
@@ -304,7 +432,7 @@ pub fn start_replaying(
     host: impl AppHost,
     recording: Option<Recording>,
 ) -> AppHandle {
-    start_with(bytes, url, host, recording, None, false)
+    start_with(bytes, url, host, recording, None, false, false)
 }
 
 /// Starts an app and tells it, in order, everything in `session`: what it
@@ -319,7 +447,7 @@ pub fn start_from_session(
     session: Session,
     debug: bool,
 ) -> AppHandle {
-    start_with(bytes, url, host, None, Some(session), debug)
+    start_with(bytes, url, host, None, Some(session), debug, false)
 }
 
 /// Starts an app as [`start`] does, to be debugged: it is compiled so that
@@ -327,7 +455,7 @@ pub fn start_from_session(
 /// goes wrong it is paused where it is ([`AppUpdate::Paused`]) instead of
 /// being stopped at once.
 pub fn start_debugging(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
-    start_with(bytes, url, host, None, None, true)
+    start_with(bytes, url, host, None, None, true, false)
 }
 
 /// As [`start_debugging`], with breakpoints that are in place before the
@@ -339,12 +467,13 @@ pub fn start_debugging_with(
     session: Option<Session>,
     breakpoints: Vec<String>,
 ) -> AppHandle {
-    let app = start_with(bytes, url, host, None, session, true);
-    // The app's thread hears these before it first calls into the app.
-    for asked in breakpoints {
-        let _ = app.debug.send(DebugCommand::Break(asked));
-    }
-    app
+    let starting = Starting {
+        session,
+        debug: true,
+        breakpoints,
+        profile: false,
+    };
+    start_as(bytes, url, host, starting)
 }
 
 fn start_with(
@@ -354,6 +483,7 @@ fn start_with(
     recording: Option<Recording>,
     session: Option<Session>,
     debug: bool,
+    profile: bool,
 ) -> AppHandle {
     let (inputs, queue) = channel();
     let (commands, told) = channel();
@@ -365,6 +495,9 @@ fn start_with(
             Ok(app) => app,
             Err((host, error)) => return host.update(AppUpdate::Stopped(error)),
         };
+        if profile {
+            app.profile(true);
+        }
         drop(bytes);
         app.store.data_mut().session = Some((Session::default(), 0));
         if let Some((session, _)) = &mut app.store.data_mut().session {
@@ -420,6 +553,10 @@ fn start_with(
                     }
                     Ok(())
                 }
+                Input::Profile(on) => {
+                    app.profile(on);
+                    Ok(())
+                }
                 Input::TellSession => {
                     let state = app.store.data();
                     let session = state.session.as_ref().map(|(session, _)| session.clone());
@@ -431,6 +568,7 @@ fn start_with(
         if let Err(error) = result {
             // Nobody can ask it once it has stopped, and what led up to
             // its stopping is what is most wanted.
+            app.profile(false);
             let state = app.store.data_mut();
             let session = state.session.take().map(|(session, _)| Box::new(session));
             state.host.update(AppUpdate::Session(session));
@@ -541,7 +679,11 @@ pub(crate) struct State {
     pub(crate) host: Host,
     /// Requests the app has made and not yet had answered.
     requests_in_flight: usize,
-    limits: StoreLimits,
+    limits: Limits,
+    /// When the call the app is in began.
+    call_began: Instant,
+    /// What samples the app, while it is profiled.
+    profiler: Option<crate::profile::Profiler>,
     started: Instant,
     /// Where random numbers, the time and, during a replay, the answers to
     /// requests come from.
@@ -641,6 +783,8 @@ struct RunningApp {
     app: bindings::App,
     /// What holds the app where it is, if it is being debugged.
     debugger: Option<crate::debug::Debugger>,
+    /// The app's code, which a profile is made against.
+    component: Component,
 }
 
 fn compilers() -> &'static crate::code::Compilers {
@@ -664,7 +808,8 @@ fn compilers() -> &'static crate::code::Compilers {
         let clocks = [fast.clone(), best.clone()];
         let tick = move || {
             loop {
-                std::thread::sleep(TICK);
+                // Faster while an app is profiled: a tick is a sample.
+                std::thread::sleep(crate::profile::tick());
                 for clock in &clocks {
                     clock.increment_epoch();
                 }
@@ -701,7 +846,12 @@ impl RunningApp {
             pending: Vec::new(),
             host,
             requests_in_flight: 0,
-            limits,
+            limits: Limits {
+                inner: limits,
+                memory: 0,
+            },
+            call_began: Instant::now(),
+            profiler: None,
             started: Instant::now(),
             answers,
             replayed: VecDeque::new(),
@@ -714,13 +864,22 @@ impl RunningApp {
         // Which compiler made the app decides which engine it runs on. An
         // app to be debugged is compiled for that every time: its code is
         // slower, and is not what is kept for the next visit.
+        let compiling = Instant::now();
         let compiled = match debugger {
             Some(_) => {
                 let engine = crate::debug::engine();
-                Component::from_binary(engine, bytes).map(|component| (engine, component))
+                Component::from_binary(engine, bytes)
+                    .map(|component| (engine, component, crate::code::Compiled::ForDebugging))
             }
             None => crate::code::component(compilers(), bytes),
         };
+        let mut startup = Startup {
+            size: bytes.len() as u64,
+            compiled: compiled.as_ref().map(|made| made.2).unwrap_or_default(),
+            compile: compiling.elapsed().as_micros() as u64,
+            start: 0,
+        };
+        let compiled = compiled.map(|(engine, component, _)| (engine, component));
         let engine = match &compiled {
             Ok((engine, _)) => engine,
             Err(_) => &compilers().best,
@@ -737,6 +896,21 @@ impl RunningApp {
             store.epoch_deadline_callback(|state| match state.data().debug_ticks {
                 ticks if ticks >= TICKS_PER_CALL => Err(wasmtime::Trap::Interrupt.into()),
                 _ => Ok(wasmtime::UpdateDeadline::Continue(1)),
+            });
+        } else {
+            // Any other app is looked in on at every tick too: to stop it
+            // if the call it is in has gone on too long, and to note where
+            // it is if it is being profiled. The clock's ticks are not
+            // counted, because they come faster while any app is profiled.
+            store.epoch_deadline_callback(|mut state| {
+                if state.data().call_began.elapsed() >= TIME_PER_CALL {
+                    return Err(wasmtime::Trap::Interrupt.into());
+                }
+                if let Some(mut profiler) = state.data_mut().profiler.take() {
+                    profiler.sample(&state);
+                    state.data_mut().profiler = Some(profiler);
+                }
+                Ok(wasmtime::UpdateDeadline::Continue(1))
             });
         }
 
@@ -760,21 +934,51 @@ impl RunningApp {
 
         // Instantiating runs the component's start-up code.
         let _ = store.set_fuel(FUEL_PER_CALL);
-        store.set_epoch_deadline(TICKS_PER_CALL);
+        store.data_mut().call_began = Instant::now();
+        store.set_epoch_deadline(1);
         let app = finish(bindings::App::instantiate_async(
             &mut store, &component, &linker,
         ));
+        startup.start = store.data().call_began.elapsed().as_micros() as u64;
         store.data_mut().finish_lines();
+        if app.is_ok() {
+            store.data().host.update(AppUpdate::Started(startup));
+        }
         match app {
             Ok(app) => Ok(Self {
                 store,
                 app,
                 debugger: debugger.filter(|_| debugging),
+                component,
             }),
             Err(error) => {
                 let message = describe(&error, store.data_mut());
                 Err((store.into_data().host, message))
             }
+        }
+    }
+
+    /// Starts profiling the app, or stops and passes on what was found.
+    fn profile(&mut self, on: bool) {
+        // The code of an app being debugged cannot be sampled.
+        if self.debugger.is_some() {
+            return;
+        }
+        let state = self.store.data_mut();
+        match (on, state.profiler.take()) {
+            (true, Some(profiler)) => state.profiler = Some(profiler),
+            (true, None) => {
+                let profiler = crate::profile::Profiler::new(self.store.engine(), &self.component);
+                let state = self.store.data_mut();
+                state.profiler = Some(profiler);
+                state.host.update(AppUpdate::Profiling(true));
+            }
+            (false, Some(profiler)) => {
+                state.host.update(AppUpdate::Profiling(false));
+                let profile = Box::new(profiler.finish());
+                state.host.update(AppUpdate::Profile(profile));
+            }
+            (false, None) => {}
         }
     }
 
@@ -797,7 +1001,8 @@ impl RunningApp {
             }
             Call::Response(id, response) => Heard::Response(*id, (*response).clone()),
         };
-        state.host.update(AppUpdate::Heard(heard.summary()));
+        let heard_as = heard.summary();
+        state.host.update(AppUpdate::Heard(heard_as.clone()));
         state.given = Step::new(heard);
         let _ = self.store.set_fuel(FUEL_PER_CALL);
         match &self.debugger {
@@ -806,8 +1011,14 @@ impl RunningApp {
                 self.store.set_epoch_deadline(1);
                 debugger.hear(&mut self.store.as_context_mut());
             }
-            None => self.store.set_epoch_deadline(TICKS_PER_CALL),
+            None => self.store.set_epoch_deadline(1),
         }
+        let state = self.store.data_mut();
+        state.call_began = Instant::now();
+        if let Some(profiler) = &mut state.profiler {
+            profiler.call_begins();
+        }
+        let what = heard_as;
         let (app, store) = (&self.app, &mut self.store);
         let result = finish(async {
             match call {
@@ -822,8 +1033,21 @@ impl RunningApp {
         if let Some(debugger) = &self.debugger {
             debugger.call_ended(&mut self.store.as_context_mut());
         }
+        let fuel = FUEL_PER_CALL.saturating_sub(self.store.get_fuel().unwrap_or(FUEL_PER_CALL));
         let state = self.store.data_mut();
         state.finish_lines();
+        // Time held in the debugger is not the app's: there the ticks it
+        // ran for are what is known of it.
+        let micros = match &self.debugger {
+            Some(_) => (TICK * state.debug_ticks as u32).as_micros(),
+            None => state.call_began.elapsed().as_micros(),
+        };
+        state.host.update(AppUpdate::Called(CallCost {
+            what,
+            micros: micros as u64,
+            fuel,
+            memory: state.limits.memory as u64,
+        }));
         let step = std::mem::replace(&mut state.given, Step::new(Heard::Start));
         if let Some((session, weight)) = &mut state.session {
             *weight += step.weight();
@@ -1392,7 +1616,12 @@ mod tests {
             pending: Vec::new(),
             host: Box::new(host),
             requests_in_flight: 0,
-            limits: StoreLimitsBuilder::new().build(),
+            limits: Limits {
+                inner: StoreLimitsBuilder::new().build(),
+                memory: 0,
+            },
+            call_began: Instant::now(),
+            profiler: None,
             started: Instant::now(),
             answers: Inputs::live(),
             replayed: VecDeque::new(),

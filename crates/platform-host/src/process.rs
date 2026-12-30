@@ -21,7 +21,7 @@ use crate::ipc::{
 use crate::island::{Islands, keep_event};
 use crate::storage::Storage;
 use crate::tree::{Mutation, Tree, kind_of};
-use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, Voice, start};
+use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, Voice};
 
 /// The body of the app process's `main`.
 pub fn run() -> ExitCode {
@@ -481,6 +481,8 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
     // Documents that are still arriving, or waiting for their app.
     let mut documents: HashMap<InstanceId, Document> = HashMap::new();
+    // Apps that are about to be started and are to be profiled from then.
+    let mut profiled: std::collections::HashSet<InstanceId> = std::collections::HashSet::new();
     // Breakpoints for apps that are about to be started to be debugged.
     let mut breakpoints: HashMap<InstanceId, Vec<String>> = HashMap::new();
     // Sessions for apps that are about to be started.
@@ -515,17 +517,14 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                 let session = sessions.remove(&instance);
                 let breakpoints = breakpoints.remove(&instance).unwrap_or_default();
                 match (program, session) {
-                    (Program::AppDebugged, session) => {
-                        let app =
-                            crate::start_debugging_with(payload, url, host, session, breakpoints);
-                        apps.insert(instance, app);
-                    }
-                    (Program::App, Some(session)) => {
-                        let app = crate::start_from_session(payload, url, host, session, false);
-                        apps.insert(instance, app);
-                    }
-                    (Program::App, None) => {
-                        apps.insert(instance, start(payload, url, host));
+                    (Program::App | Program::AppDebugged, session) => {
+                        let starting = crate::Starting {
+                            session,
+                            debug: program == Program::AppDebugged,
+                            breakpoints,
+                            profile: profiled.remove(&instance),
+                        };
+                        apps.insert(instance, crate::start_as(payload, url, host, starting));
                     }
                     // Read here, where a flaw in the reading could reach
                     // nothing, and shown piece by piece as it arrives.
@@ -664,6 +663,13 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     sessions.insert(instance, session);
                 }
             }
+            ToApp::Profile { instance, on } => match apps.get(&instance) {
+                Some(app) => app.profile(on),
+                None if on && profiled.len() < 64 => {
+                    profiled.insert(instance);
+                }
+                None => {}
+            },
             ToApp::TellSession { instance } => {
                 if let Some(app) = apps.get(&instance) {
                     app.ask_session();
