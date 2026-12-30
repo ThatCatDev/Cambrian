@@ -204,6 +204,88 @@ fn colour_script() -> String {
     )
 }
 
+/// The frames of each view that are making a sound, by the names their
+/// scripts gave themselves.
+static SOUNDING: LazyLock<Mutex<HashMap<ViewId, std::collections::HashSet<String>>>> =
+    LazyLock::new(Mutex::default);
+
+/// A frame of a view began or stopped making a sound. The shell is told
+/// when that changes whether the view as a whole makes one.
+fn frame_sounds(view: ViewId, frame: &str, on: bool) {
+    let playing = {
+        let mut sounding = SOUNDING.lock().unwrap();
+        let frames = sounding.entry(view).or_default();
+        let was = !frames.is_empty();
+        match on {
+            true => frames.insert(frame.to_owned()),
+            false => frames.remove(frame),
+        };
+        let playing = !frames.is_empty();
+        if frames.is_empty() {
+            sounding.remove(&view);
+        }
+        (was != playing).then_some(playing)
+    };
+    if let Some(playing) = playing {
+        send(view, FromEngine::Sound { playing }, &[]);
+    }
+}
+
+/// The view has gone to another page, and whatever was playing went with
+/// the last one.
+fn page_is_silent(view: ViewId) {
+    if SOUNDING.lock().unwrap().remove(&view).is_some() {
+        send(view, FromEngine::Sound { playing: false }, &[]);
+    }
+}
+
+/// A script that says, whenever it changes, whether anything in its frame
+/// is playing and can be heard: an `<audio>` or `<video>` in the page or
+/// made by a script, not paused, not muted, not turned all the way down,
+/// and with sound in it. Run again in the same frame it only looks again.
+///
+/// Sound made without such an element (the Web Audio API alone) is not
+/// heard by this.
+fn sound_script() -> String {
+    format!(
+        r#"(() => {{
+  const key = '{mark}';
+  if (window[key]) {{ window[key](); return; }}
+  const frame = Math.random().toString(36).slice(2);
+  const watched = new WeakSet();
+  const live = new Set();
+  let last = false;
+  const heard = (m) => !m.paused && !m.ended && !m.muted && m.volume > 0 && m.readyState > 2 &&
+    (m.webkitAudioDecodedByteCount === undefined || m.webkitAudioDecodedByteCount > 0);
+  const tell = () => {{
+    for (const m of live) if (!heard(m)) live.delete(m);
+    const on = live.size > 0;
+    if (on !== last) {{ last = on; console.debug(key + 'sound:' + frame + ':' + (on ? 1 : 0)); }}
+  }};
+  const look = (m) => {{ if (heard(m)) live.add(m); else live.delete(m); tell(); }};
+  const watch = (m) => {{
+    if (watched.has(m)) return;
+    watched.add(m);
+    for (const kind of ['playing', 'pause', 'ended', 'volumechange', 'emptied', 'timeupdate']) {{
+      m.addEventListener(kind, () => look(m));
+    }}
+  }};
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {{ watch(this); return play.apply(this, arguments); }};
+  document.addEventListener('playing', (event) => {{
+    if (event.target instanceof HTMLMediaElement) {{ watch(event.target); look(event.target); }}
+  }}, true);
+  addEventListener('pagehide', () => {{ live.clear(); tell(); }});
+  const again = () => {{
+    for (const m of document.querySelectorAll('audio, video')) {{ watch(m); look(m); }}
+  }};
+  window[key] = again;
+  again();
+}})();"#,
+        mark = COLOUR_MARK.as_str()
+    )
+}
+
 /// A colour as a page computes it, `rgb(r, g, b)` or `rgba(r, g, b, a)`.
 /// One that is see-through is no colour for a bar.
 fn css_colour(text: &str) -> Option<(u8, u8, u8)> {
@@ -704,7 +786,15 @@ wrap_display_handler! {
             // word no page can know. Its lines are for the shell and are
             // kept out of the console; everything else passes.
             let message = text(message);
-            match message.strip_prefix(COLOUR_MARK.as_str()) {
+            let marked = message.strip_prefix(COLOUR_MARK.as_str());
+            if let Some((frame, on)) = marked
+                .and_then(|said| said.strip_prefix("sound:"))
+                .and_then(|said| said.split_once(':'))
+            {
+                frame_sounds(self.view, frame, on == "1");
+                return 1;
+            }
+            match marked {
                 Some(colour) => {
                     let colour = css_colour(colour);
                     send(self.view, FromEngine::PageColour { colour }, &[]);
@@ -807,6 +897,39 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            let Some(frame) = frame else {
+                return;
+            };
+            // A new page in the view is silent until it says otherwise.
+            if frame.is_main() != 0 {
+                page_is_silent(self.view);
+            }
+            // Listening from the start, to hear what plays as it loads.
+            let script = CefString::from(sound_script().as_str());
+            frame.execute_java_script(Some(&script), None, 0);
+        }
+
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: ::std::os::raw::c_int,
+        ) {
+            // Again once it has loaded: what the page holds by now is
+            // looked over, and a frame that was missed at the start is
+            // listened to.
+            if let Some(frame) = frame {
+                let script = CefString::from(sound_script().as_str());
+                frame.execute_java_script(Some(&script), None, 0);
+            }
+        }
+
         fn on_loading_state_change(
             &self,
             _browser: Option<&mut Browser>,
@@ -1466,6 +1589,11 @@ fn obey(view: ViewId, command: ToEngine) {
                     Some(&BrowserSettings::default()),
                     at.as_ref(),
                 );
+            }
+        }
+        ToEngine::SetMuted { muted } => {
+            if let Some(host) = host(view) {
+                host.set_audio_muted(muted.into());
             }
         }
         ToEngine::SetZoom { factor } => {

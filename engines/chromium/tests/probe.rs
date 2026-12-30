@@ -49,6 +49,8 @@ struct State {
     favicon: Option<(u32, u32, usize)>,
     /// Each colour a page has named, oldest first.
     colours: Vec<Option<(u8, u8, u8)>>,
+    /// Each time a page began or stopped making a sound, oldest first.
+    sounds: Vec<bool>,
     opened_tabs: Vec<String>,
     app_documents: Vec<String>,
     permission_requests: Vec<(u64, engine_ipc::Permission)>,
@@ -286,6 +288,7 @@ impl Engine {
                     self.state.favicon = Some((width, height, payload.len()));
                 }
                 FromEngine::PageColour { colour } => self.state.colours.push(colour),
+                FromEngine::Sound { playing } => self.state.sounds.push(playing),
                 FromEngine::OpenTab { url } => self.state.opened_tabs.push(url),
                 FromEngine::AppDocument { url } => self.state.app_documents.push(url),
                 FromEngine::PermissionRequest { id, feature } => {
@@ -368,6 +371,7 @@ fn respond(mut stream: TcpStream) {
         Some("/animated") => ANIMATED,
         Some("/extras") => EXTRAS,
         Some("/coloured") => COLOURED,
+        Some("/sounds") => SOUNDS,
         Some("/asks") => ASKS,
         Some("/keeps") => KEEPS,
         Some("/tells") => TELLS,
@@ -654,6 +658,71 @@ fn measures_frame_rate() {
 /// A page that names a colour for the browser, and changes it when asked.
 const COLOURED: &str = r##"<!doctype html><meta name="theme-color" content="#e8552d">
 <title>Coloured</title><body style="margin:0;height:100vh" onclick="document.querySelector('meta').content='rebeccapurple'">x"##;
+
+/// A page that plays a tone, made on the spot, while it is pressed on an
+/// odd number of times.
+const SOUNDS: &str = r#"<!doctype html><title>Sounds</title>
+<body style="margin:0;height:100vh">x<script>
+const rate = 8000, seconds = 30, count = rate * seconds;
+const bytes = new DataView(new ArrayBuffer(44 + count));
+const word = (at, text) => [...text].forEach((c, i) => bytes.setUint8(at + i, c.charCodeAt(0)));
+word(0, 'RIFF'); bytes.setUint32(4, 36 + count, true); word(8, 'WAVEfmt ');
+bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+bytes.setUint32(24, rate, true); bytes.setUint32(28, rate, true);
+bytes.setUint16(32, 1, true); bytes.setUint16(34, 8, true);
+word(36, 'data'); bytes.setUint32(40, count, true);
+for (let i = 0; i < count; i++) bytes.setUint8(44 + i, 128 + 2 * Math.sin(i / 3));
+const tone = new Audio(URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' })));
+document.body.onclick = () => tone.paused ? tone.play() : tone.pause();
+</script>"#;
+
+#[test]
+fn says_when_a_page_makes_a_sound_and_when_it_stops() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(None);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    // Silenced, so that the test is not heard; the page is still said to
+    // be making its sound.
+    engine.send(ToEngine::SetMuted { muted: true });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/sounds"),
+    });
+    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    assert!(engine.state.sounds.is_empty());
+
+    let press = |engine: &mut Engine| {
+        engine.send(ToEngine::MouseMove { x: 100.0, y: 100.0 });
+        for down in [true, false] {
+            engine.send(ToEngine::MouseButton {
+                x: 100.0,
+                y: 100.0,
+                button: MouseButton::Primary,
+                down,
+            });
+        }
+    };
+    press(&mut engine);
+    engine.wait_until("the sound", |state| !state.sounds.is_empty());
+    assert_eq!(engine.state.sounds, [true]);
+
+    press(&mut engine);
+    engine.wait_until("the quiet", |state| state.sounds.len() > 1);
+    assert_eq!(engine.state.sounds, [true, false]);
+
+    // Left while it plays, the page takes its sound with it.
+    press(&mut engine);
+    engine.wait_until("the sound again", |state| state.sounds.len() > 2);
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/second"),
+    });
+    engine.wait_until("the quiet of another page", |state| state.sounds.len() > 3);
+    assert_eq!(engine.state.sounds, [true, false, true, false]);
+}
 
 #[test]
 fn reports_the_colour_a_page_names_and_when_it_changes() {

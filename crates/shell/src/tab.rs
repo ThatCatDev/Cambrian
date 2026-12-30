@@ -92,6 +92,10 @@ pub struct Tab {
     pub zoom: f32,
     /// Kept at the start of the strip, as its picture alone.
     pub pinned: bool,
+    /// Whether the page says it is making a sound.
+    sounding: bool,
+    /// Whether the tab has been silenced.
+    muted: bool,
     /// The app this tab showed before the one it shows now, kept on screen
     /// until the new one has drawn, so that going from one page of a site
     /// to the next does not pass through an empty page.
@@ -192,6 +196,8 @@ impl Tab {
             app: None,
             zoom: 1.0,
             pinned: false,
+            sounding: false,
+            muted: false,
             pending_url: None,
             navigation: 0,
             url: String::new(),
@@ -279,6 +285,29 @@ impl Tab {
 
     pub fn favicon(&self) -> Option<&Arc<RenderImage>> {
         self.favicon.as_ref().filter(|_| self.app.is_none())
+    }
+
+    /// What the tab says about sound: that it has been silenced, or that
+    /// its page is making one. A page drawn by an app makes none.
+    pub fn sound(&self) -> Option<design::Sound> {
+        match (self.muted, self.sounding && self.app.is_none()) {
+            (true, _) => Some(design::Sound::Muted),
+            (false, true) => Some(design::Sound::Playing),
+            (false, false) => None,
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Silences the tab, or lets it be heard again. It stays so as the tab
+    /// goes from page to page.
+    pub fn set_muted(&mut self, muted: bool) {
+        if muted != self.muted {
+            self.muted = muted;
+            self.send(ToEngine::SetMuted { muted });
+        }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -569,6 +598,7 @@ impl Tab {
             }
             FromEngine::TitleChanged { title } => self.title = title,
             FromEngine::PageColour { colour } => self.named_colour = colour,
+            FromEngine::Sound { playing } => self.sounding = playing,
             FromEngine::LoadStatus { status } => {
                 self.loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
             }

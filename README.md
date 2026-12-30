@@ -248,7 +248,7 @@ All of the browser's own interface is built from these parts: the bar, its menus
 
 The bar takes its colour from the page: the colour the page names with `<meta name="theme-color">` if it names one, else the background an app or document gives its outermost node, else what is seen at the page's top edge, else the system's light or dark. *See-through bar* in the menu lets what is behind the window show through the bar; it is off unless chosen.
 
-Sites' pictures are kept, small, in `icons` beside the history (at most 400 sites), and shown wherever a place is listed. A tab's own menu (a secondary press on it) pins it, closes it, or closes the others.
+Sites' pictures are kept, small, in `icons` beside the history (at most 400 sites), and shown wherever a place is listed. A tab's own menu (a secondary press on it) pins it, silences it, closes it, or closes the others. A tab whose page is playing an `<audio>` or `<video>` that can be heard shows a speaker; sound made with the Web Audio API alone is not noticed.
 
 ### Developer tools
 

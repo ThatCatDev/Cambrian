@@ -79,6 +79,11 @@ pub enum ToEngine {
     SetZoom {
         factor: f32,
     },
+    /// Silences the view, or lets it be heard again. It stays set as the
+    /// view goes from page to page.
+    SetMuted {
+        muted: bool,
+    },
     /// Whether the view is on screen. A hidden view stops painting.
     SetVisible {
         visible: bool,
@@ -197,6 +202,12 @@ pub enum FromEngine {
     /// has loaded and whenever what it names changes.
     PageColour {
         colour: Option<(u8, u8, u8)>,
+    },
+    /// Whether the page is making a sound: something in it, or in a frame
+    /// of it, is playing and has not been silenced by the page itself.
+    /// Sent when that changes. A view the shell has muted still says so.
+    Sound {
+        playing: bool,
     },
     /// The page is making a request. What comes back is not reported.
     Request {

@@ -1691,6 +1691,7 @@ impl Browser {
                 design::Tab::new(("tab", tab.id as usize), tab.label().to_owned(), look)
                     .mark(mark)
                     .pinned(tab.pinned)
+                    .sound(tab.sound())
                     .close(
                         IconButton::new(("close-tab", tab.id as usize), Icon::Close, look)
                             .fit(Fit::Tab)
@@ -1733,6 +1734,12 @@ impl Browser {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
+        // The address stays in the middle of the window whichever tab it
+        // is: the tabs before it are on its left and the ones after on its
+        // right, in two halves of equal room.
+        let mut before = tabs;
+        let after = before.split_off((self.active + 1).min(before.len()));
+        let address = before.pop();
         let tab = self.active_tab();
         let button = |id: &'static str, icon: Icon, enabled: bool| {
             let (label, keys) = match id {
@@ -1763,9 +1770,6 @@ impl Browser {
             .items_center()
             .gap_1()
             .h_10()
-            // Leaves room for the window's close, minimise and zoom buttons.
-            .pl(px(80.0))
-            .pr_2()
             // Glass is the page's tint laid thinly over what is behind the
             // window. The text was chosen to read on the tint at full
             // strength, and so the tint stays most of what is seen.
@@ -1778,59 +1782,105 @@ impl Browser {
             })
             .border_b_1()
             .border_color(look.line)
-            .child(button("back", Icon::Back, tab.can_go_back()).on_click(travel(Travel::Back)))
-            .child(
-                button("forward", Icon::Forward, tab.can_go_forward())
-                    .on_click(travel(Travel::Forward)),
-            )
-            .child(
-                button("home", Icon::Home, true).on_click(cx.listener(|this, _, window, cx| {
-                    let home = this.prefs.borrow().home().to_owned();
-                    this.close_sheet(window, cx);
-                    this.navigate(this.active, home, false, window, cx);
-                })),
-            )
-            .child(div().flex_none().w_1())
-            // The tabs share what room there is: each shrinks to its
-            // picture before the strip has to scroll, so the buttons after
-            // it are never pushed off the bar.
+            // The two ends of the bar are as wide as each other, so that
+            // what is between them is centred in the window. The first
+            // leaves room for the window's close, minimise and zoom buttons.
             .child(
                 div()
-                    .id("strip")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .w(BAR_START)
+                    .pl(px(80.0))
+                    .child(
+                        button("back", Icon::Back, tab.can_go_back())
+                            .on_click(travel(Travel::Back)),
+                    )
+                    .child(
+                        button("forward", Icon::Forward, tab.can_go_forward())
+                            .on_click(travel(Travel::Forward)),
+                    )
+                    .child(button("home", Icon::Home, true).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let home = this.prefs.borrow().home().to_owned();
+                            this.close_sheet(window, cx);
+                            this.navigate(this.active, home, false, window, cx);
+                        },
+                    ))),
+            )
+            // The tabs share what room each half has: each shrinks to its
+            // picture, so the buttons after them are not pushed off.
+            .child(
+                div()
+                    .id("tabs-before")
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .justify_center()
                     .gap_1()
                     .overflow_x_scroll()
-                    .children(tabs),
+                    // Pushed up against the address while there is room;
+                    // with too many to fit, the strip scrolls from its start.
+                    .child(div().flex_1())
+                    .children(before),
             )
+            .children(address)
             .child(
-                button("new-tab", Icon::Plus, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),
+                div()
+                    .id("tabs-after")
+                    .flex()
+                    .flex_1()
+                    // The menu's end of the bar is narrower than the other
+                    // by this much, which this half takes: the two halves
+                    // then leave the address in the middle of the window.
+                    .flex_basis(BAR_START - BAR_END)
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .children(after)
+                    .child(button("new-tab", Icon::Plus, true).on_click(
+                        cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)),
+                    )),
             )
             .children(self.render_loading_line(look, cx))
             .children(self.render_tab_menu(look, cx))
             .child(
                 div()
-                    .relative()
+                    .flex()
                     .flex_none()
+                    .justify_end()
+                    .w(BAR_END)
+                    .pr_2()
                     .child(
-                        button("menu", Icon::Menu, true)
-                            .selected(self.menu_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                // The press that closed the menu was this one.
-                                let just_closed = this
-                                    .menu_closed
-                                    .take()
-                                    .is_some_and(|at| at.elapsed().as_millis() < 400);
-                                this.menu_open = !this.menu_open && !just_closed;
-                                cx.notify();
-                            })),
-                    )
-                    .children(self.render_menu(look, cx)),
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                button("menu", Icon::Menu, true)
+                                    .selected(self.menu_open)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        // The press that closed the menu was this one.
+                                        let just_closed = this
+                                            .menu_closed
+                                            .take()
+                                            .is_some_and(|at| at.elapsed().as_millis() < 400);
+                                        this.menu_open = !this.menu_open && !just_closed;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(self.render_menu(look, cx)),
+                    ),
             )
+    }
+
+    /// Silences a tab, or lets it be heard again.
+    fn mute_tab(&mut self, id: TabId, muted: bool, cx: &mut Context<Self>) {
+        if let Some(index) = self.tab_index(id) {
+            self.tabs[index].set_muted(muted);
+            cx.notify();
+        }
     }
 
     /// Pins a tab, or lets it go. Pinned tabs sit together at the start of
@@ -1874,6 +1924,7 @@ impl Browser {
         let (id, at) = self.tab_menu?;
         let tab = &self.tabs[self.tab_index(id)?];
         let pinned = tab.pinned;
+        let muted = tab.is_muted();
         let alone = self.tabs.len() == 1;
         let then = |act: fn(&mut Self, TabId, &mut Window, &mut Context<Self>)| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
@@ -1901,6 +1952,17 @@ impl Browser {
                 .on_click(match pinned {
                     true => then(|this, id, _, cx| this.pin_tab(id, false, cx)),
                     false => then(|this, id, _, cx| this.pin_tab(id, true, cx)),
+                }),
+            )
+            .child(
+                MenuRow::new(
+                    "tab-mute",
+                    if muted { "Unmute tab" } else { "Mute tab" },
+                    look,
+                )
+                .on_click(match muted {
+                    true => then(|this, id, _, cx| this.mute_tab(id, false, cx)),
+                    false => then(|this, id, _, cx| this.mute_tab(id, true, cx)),
                 }),
             )
             .child(design::rule(look).my_1())
@@ -2058,7 +2120,8 @@ impl Browser {
             .gap_2()
             .flex()
             .items_center()
-            .rounded_md()
+            // The one fully rounded thing on the bar.
+            .rounded_full()
             .bg(look.pill)
             .border_1()
             .border_color(if editing { look.accent } else { look.edge })
@@ -2175,6 +2238,24 @@ impl Browser {
                 )
             })
             // The star marks the page to come back to, and shows that it is.
+            // A page that is heard says so here, and is silenced from here.
+            .when_some(tab.sound().filter(|_| !editing), |field, sound| {
+                let (icon, label, mute) = match sound {
+                    design::Sound::Playing => (Icon::Sound, "Mute tab", true),
+                    design::Sound::Muted => (Icon::SoundOff, "Unmute tab", false),
+                };
+                let id = tab.id;
+                field.child(
+                    IconButton::new("tab-sound", icon, look)
+                        .named("tab-sound")
+                        .label(label)
+                        .fit(Fit::Field)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.mute_tab(id, mute, cx);
+                        })),
+                )
+            })
             .when(tab.display_url() != NEW_TAB_URL && !editing, |field| {
                 let marked = self.prefs.borrow().is_bookmarked(tab.display_url());
                 field.child(waits(
@@ -2247,10 +2328,10 @@ impl Browser {
         // The field, and what drops down from it.
         div()
             .relative()
-            // It takes what room the strip has, to a width past which an
-            // address is no easier to read.
-            .flex_1()
-            .min_w(px(220.0))
+            // A share of the bar, to a width past which an address is no
+            // easier to read; it gives way before the tabs are squeezed out.
+            .w(gpui::relative(0.36))
+            .min_w(px(240.0))
             .max_w(px(720.0))
             .child(field)
             .children(info)
@@ -3069,6 +3150,11 @@ fn dock_buttons(
         )
 }
 
+/// How wide the ends of the bar are: the window's own buttons and back,
+/// forward and home at the start, the menu at the end.
+const BAR_START: Pixels = px(192.0);
+const BAR_END: Pixels = px(40.0);
+
 /// How much of a glass bar is the page's tint; the rest is what is behind
 /// the window.
 const GLASS: f32 = 0.78;
@@ -3284,7 +3370,7 @@ fn open_window(first: bool, cx: &mut App) {
             titlebar: Some(gpui::TitlebarOptions {
                 // The tab strip sits in the title bar's place.
                 appears_transparent: true,
-                traffic_light_position: Some(gpui::point(px(12.0), px(11.0))),
+                traffic_light_position: Some(gpui::point(px(12.0), px(13.0))),
                 ..Default::default()
             }),
             ..Default::default()
@@ -5035,6 +5121,43 @@ mod tests {
         });
         assert_eq!(shown.0, "https://example.org/", "{shown:?}");
         assert!(harness.cx.debug_bounds("new-tab-page").is_none());
+    }
+
+    #[gpui::test]
+    fn a_tab_says_that_it_is_heard_and_can_be_silenced(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.engine_says(0, FromEngine::Ready);
+        harness.sent(0);
+        let said = |harness: &Harness| {
+            harness
+                .browser
+                .read_with(harness.cx, |browser, _| browser.active_tab().sound())
+        };
+        assert_eq!(said(&harness), None);
+        assert!(harness.cx.debug_bounds("tab-sound").is_none());
+
+        harness.engine_says(0, FromEngine::Sound { playing: true });
+        harness.cx.run_until_parked();
+        assert_eq!(said(&harness), Some(design::Sound::Playing));
+        assert!(harness.cx.debug_bounds("tab-sound").is_some());
+
+        // Silenced, the engine is told, and the tab goes on saying so
+        // after the page has stopped.
+        harness.browser.update(harness.cx, |browser, cx| {
+            let id = browser.active_tab().id;
+            browser.mute_tab(id, true, cx);
+        });
+        assert_eq!(harness.sent(0), [ToEngine::SetMuted { muted: true }]);
+        assert_eq!(said(&harness), Some(design::Sound::Muted));
+        harness.engine_says(0, FromEngine::Sound { playing: false });
+        assert_eq!(said(&harness), Some(design::Sound::Muted));
+
+        harness.browser.update(harness.cx, |browser, cx| {
+            let id = browser.active_tab().id;
+            browser.mute_tab(id, false, cx);
+        });
+        assert_eq!(harness.sent(0), [ToEngine::SetMuted { muted: false }]);
+        assert_eq!(said(&harness), None);
     }
 
     #[test]
