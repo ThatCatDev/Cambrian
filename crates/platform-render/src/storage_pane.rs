@@ -132,7 +132,7 @@ fn faint(text: impl Into<SharedString>) -> Div {
 }
 
 /// A field that is typed into, with words in it while it is empty.
-fn field(
+pub(crate) fn field(
     id: &'static str,
     typed: &str,
     hint: &'static str,

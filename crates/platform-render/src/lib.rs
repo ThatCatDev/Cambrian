@@ -18,6 +18,7 @@ mod select;
 mod storage_pane;
 mod surface;
 pub mod text_edit;
+mod tree_pane;
 
 pub use devtools::DevTools;
 pub use select::Edit;
@@ -233,6 +234,14 @@ pub struct AppView {
     inspected_bounds: Option<Bounds<Pixels>>,
     /// Whether the next click selects a node instead of reaching the app.
     picking: bool,
+    /// What the developer tools changed in the browser's copy of the page.
+    edits: tree_pane::Edits,
+    /// A node the tools show as it is in a state, and the state.
+    forced: Option<(NodeId, tree_pane::State)>,
+    /// A surface the tools draw only so many commands of.
+    drawn_to: Option<(NodeId, usize)>,
+    /// The room the tools give the page, if not what the window has.
+    page_size: Option<(f32, f32)>,
 }
 
 /// The least and most an app's page can be zoomed.
@@ -320,6 +329,10 @@ impl AppView {
             inspected: None,
             inspected_bounds: None,
             picking: false,
+            edits: Default::default(),
+            forced: None,
+            drawn_to: None,
+            page_size: None,
         }
     }
 
@@ -494,6 +507,12 @@ impl AppView {
 
     /// Selects a node for the developer tools, or none.
     pub(crate) fn inspect(&mut self, id: Option<NodeId>, cx: &mut Context<Self>) {
+        // A state shown and a drawing stepped through are the selected
+        // node's, and go with it.
+        if self.inspected != id {
+            self.forced = None;
+            self.drawn_to = None;
+        }
         self.inspected = id;
         self.inspected_bounds = None;
         self.picking = false;
@@ -508,6 +527,7 @@ impl AppView {
 
     /// Ends what the developer tools were doing to the page.
     pub fn end_inspection(&mut self, cx: &mut Context<Self>) {
+        self.page_size = None;
         self.inspect(None, cx);
     }
 
@@ -607,9 +627,19 @@ impl AppView {
                 self.performance.committed(at, batch.len());
                 self.history
                     .push(self.commits, at, &self.cause, &batch, false);
+                // What the app sets again in a node changed in the tools
+                // is what shows from here on.
+                for said in self.edits.committed(self.commits, &batch) {
+                    self.note(devtools::Entry::notice(&said));
+                }
                 if let Err(error) = self.now().apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
+                let now = match &self.past {
+                    Some(past) => &past.now,
+                    None => &self.tree,
+                };
+                self.edits.forget_gone(now);
                 // An earlier page being looked at stays as it is.
                 if self.past.is_none() {
                     self.tree_changed();
@@ -633,6 +663,11 @@ impl AppView {
                 // about a node (where it is scrolled to, what was typed in
                 // it) stays with the node of the same number.
                 let before = std::mem::replace(self.now(), Tree::new());
+                if self.edits.clear() {
+                    self.note(devtools::Entry::notice(
+                        "What was changed in the Tree pane is gone with the page it was changed in.",
+                    ));
+                }
                 if let Err(error) = self.now().apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
@@ -737,6 +772,8 @@ impl AppView {
         {
             self.inspected = None;
             self.inspected_bounds = None;
+            self.forced = None;
+            self.drawn_to = None;
         }
         self.input_focus
             .retain(|id, _| self.tree.node(*id).is_some());
@@ -768,6 +805,9 @@ impl AppView {
         self.inspected = None;
         self.inspected_bounds = None;
         self.picking = false;
+        self.forced = None;
+        self.drawn_to = None;
+        self.edits.clear();
         self.stopped = Some(reason);
         // Nothing more goes to the app, and what it drew is discarded. The
         // pages it made before can still be gone back to.
@@ -1053,6 +1093,18 @@ impl AppView {
         element = styled(element, &node.style, zoom)
             .hover(|style| styled(style, &node.hover_style, zoom))
             .active(|style| styled(style, &node.active_style, zoom));
+        // The tools show it as it is in a state the pointer or keyboard
+        // would otherwise have to put it in.
+        let forced = self
+            .forced
+            .and_then(|(forced, state)| (forced == id).then_some(state));
+        if let Some(state) = forced {
+            element = styled(element, state.style(node), zoom);
+            if state == tree_pane::State::Focused && kind != NodeKind::TextInput {
+                element = element.shadow(vec![focus_ring()]);
+            }
+        }
+        let box_edges = (self.inspected == Some(id)).then(|| tree_pane::box_of(&node.style));
         element = described(element, node);
         if node.listens_click || link.is_some() || self.picking {
             let is_link = link.is_some();
@@ -1172,6 +1224,11 @@ impl AppView {
             }
             NodeKind::Surface => {
                 let drawing = node.drawing.clone();
+                // The tools may be stepping through what it draws.
+                let drawn = match self.drawn_to {
+                    Some((surface, count)) if surface == id => count.min(drawing.len()),
+                    _ => drawing.len(),
+                };
                 let view = cx.weak_entity();
                 let pointer = |what| {
                     move |this: &mut Self, at: gpui::Point<Pixels>| {
@@ -1220,7 +1277,7 @@ impl AppView {
                                     view.update(cx, |this, _| this.surface_laid_out(id, bounds));
                             },
                             move |bounds, (), window, cx| {
-                                surface::paint(&drawing, bounds, zoom, window, cx);
+                                surface::paint(&drawing[..drawn], bounds, zoom, window, cx);
                             },
                         )
                         .absolute()
@@ -1297,35 +1354,29 @@ impl AppView {
             .filter_map(|child| self.render_node(child, depth + 1, window, cx))
             .collect();
         let element = element.children(children);
-        if self.inspected != Some(id) {
+        let Some(box_edges) = box_edges else {
             return Some(element.into_any_element());
-        }
-        // The selected node: outlined over its content, and its place noted.
+        };
+        // The selected node: its box drawn over it, and its place noted.
+        // While the tools show it in a state, or have changed it, only
+        // its outline is drawn, so that how it looks can be seen.
+        let bands = forced.is_none() && !self.edits.is_changed(id);
         let view = cx.weak_entity();
         let outline = canvas(
             move |bounds, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    if this.inspected_bounds != Some(bounds) {
-                        this.inspected_bounds = Some(bounds);
-                        cx.notify();
-                    }
+                // Said once the page has been drawn: whoever watches the
+                // page is not told of what changes while it is.
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.inspected == Some(id) && this.inspected_bounds != Some(bounds) {
+                            this.inspected_bounds = Some(bounds);
+                            cx.notify();
+                        }
+                    });
                 });
             },
-            |bounds, (), window, _| {
-                let blue = |alpha| Rgba {
-                    r: 0.25,
-                    g: 0.55,
-                    b: 1.0,
-                    a: alpha,
-                };
-                window.paint_quad(gpui::quad(
-                    bounds,
-                    px(0.0),
-                    blue(0.25),
-                    px(1.0),
-                    blue(1.0),
-                    gpui::BorderStyle::default(),
-                ));
+            move |bounds, (), window, _| {
+                tree_pane::paint_box(bounds, box_edges, bands, zoom, window);
             },
         )
         .absolute()
@@ -1340,8 +1391,12 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // An app's page starts as black text on white, whatever the browser's own theme.
         self.selection.begin_frame();
+        let sized = self.page_size;
         let page = div()
-            .size_full()
+            .map(|page| match sized {
+                Some((width, height)) => page.w(px(width)).h(px(height)).flex_none().mx_auto(),
+                None => page.size_full(),
+            })
             .bg(gpui::white())
             .text_color(gpui::black())
             .text_size(window.rem_size() * self.zoom)
@@ -1394,7 +1449,7 @@ impl Render for AppView {
                 }),
             );
         // An earlier page is shown even of an app that has since stopped.
-        match self.stopped.as_ref().filter(|_| self.past.is_none()) {
+        let page = match self.stopped.as_ref().filter(|_| self.past.is_none()) {
             Some(reason) => page
                 .flex()
                 .items_center()
@@ -1422,6 +1477,20 @@ impl Render for AppView {
                             ))
                     }))
             }
+        };
+        match sized {
+            None => page.into_any_element(),
+            // A page given a size of its own sits in what room there is,
+            // which scrolls if the page is the larger.
+            Some(_) => div()
+                .id("page-area")
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_scroll()
+                .bg(gpui::rgb(0x3a3a3a))
+                .child(page)
+                .into_any_element(),
         }
     }
 }
@@ -2586,6 +2655,97 @@ mod tests {
             "✕ stopped: The app was stopped: node 9 does not exist."
         );
         drop(tools);
+    }
+
+    #[gpui::test]
+    fn the_tools_change_the_page_s_copy_until_the_app_sets_the_same_again(cx: &mut TestAppContext) {
+        use tree_pane::{Change, State};
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::Surface);
+        batch.push(listen(1, EventKind::Resized));
+        batch.extend([
+            Mutation::CreateNode {
+                id: 2,
+                kind: NodeKind::Text,
+            },
+            Mutation::SetText {
+                id: 2,
+                text: "0".into(),
+            },
+            Mutation::AppendChild {
+                parent: ROOT,
+                child: 2,
+            },
+        ]);
+        harness.commit(batch);
+        let app = harness.view.clone();
+        let tools = harness.cx.update(|_, cx| {
+            cx.new(|cx| DevTools::new(Some(app), crate::network::NetworkLog::default(), cx))
+        });
+        let line: NodeId = 2;
+        let text = |harness: &mut Harness| {
+            harness.view.read_with(harness.cx, |view, _| {
+                view.tree.node(line).unwrap().text.clone()
+            })
+        };
+        let full = match harness.events()[..] {
+            [(1, Event::Resized(full))] => full,
+            ref other => panic!("{other:?}"),
+        };
+
+        // Text and style change in the browser's copy, and the app hears
+        // nothing of either.
+        harness.view.update(harness.cx, |view, cx| {
+            view.inspect(Some(line), cx);
+            view.change_from_tools(line, Change::Text("41".into()), cx)
+                .unwrap();
+            view.change_from_tools(line, Change::Style(StyleProp::Gap(4.0)), cx)
+                .unwrap();
+            view.force(Some((line, State::Hovered)), cx);
+        });
+        assert_eq!(text(&mut harness), "41");
+        assert_eq!(harness.events(), []);
+
+        // The app sets the text again: its text shows, and that is said.
+        harness.commit(vec![Mutation::SetText {
+            id: line,
+            text: "1".into(),
+        }]);
+        assert_eq!(text(&mut harness), "1");
+        harness.view.read_with(harness.cx, |view, _| {
+            let said = view.journal.iter().any(|entry| {
+                entry.text.contains("set it again") && entry.text.contains("gone: text")
+            });
+            assert!(said);
+            // The style it did not set again is as it was put.
+            assert_eq!(view.edits.changed(line).as_deref(), Some("gap"));
+            assert!(view.edits.overruled(line).is_some());
+        });
+
+        // The page given a size of its own: the app sees a window of it.
+        tools.update(harness.cx, |tools, cx| tools.set_page_size("200x150", cx));
+        let small = match harness.events()[..] {
+            [(1, Event::Resized(small))] => small,
+            ref other => panic!("{other:?}"),
+        };
+        assert!(small.width <= 200.0 && small.height <= 150.0, "{small:?}");
+        assert!(small.width < full.width);
+
+        // Only some of what a surface draws is drawn, and no one is told.
+        harness.view.update(harness.cx, |view, cx| {
+            view.inspect(Some(1), cx);
+            view.draw_to(Some((1, 0)), cx);
+        });
+        assert_eq!(harness.events(), []);
+        // Selecting another node ends what was being shown of the first.
+        harness.view.update(harness.cx, |view, cx| {
+            view.inspect(Some(line), cx);
+            assert_eq!((view.forced, view.drawn_to), (None, None));
+        });
+
+        // The tools closed: the page has the window's room again.
+        tools.update(harness.cx, |tools, cx| tools.close(cx));
+        assert_eq!(harness.events(), [(1, Event::Resized(full))]);
     }
 
     #[gpui::test]

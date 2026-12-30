@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use futures::StreamExt as _;
 use gpui::{Context, Entity, FontWeight, Subscription, Task, Window, div, prelude::*, px, rgb};
-use platform_host::{Event, Mutation, Node, NodeId, NodeKind, ROOT, StyleProp, Tree, Voice};
+use platform_host::{Event, Mutation, Node, NodeId, NodeKind, ROOT, Tree, Voice};
 
 use crate::AppView;
 use crate::console_pane::ConsoleView;
@@ -238,14 +238,14 @@ pub(crate) fn differences(before: &Tree, after: &Tree) -> Vec<String> {
     found
 }
 
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     match text.char_indices().nth(MAX_TEXT) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }
 }
 
-fn kind_name(kind: NodeKind) -> &'static str {
+pub(crate) fn kind_name(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Box => "box",
         NodeKind::Text => "text",
@@ -256,7 +256,7 @@ fn kind_name(kind: NodeKind) -> &'static str {
 }
 
 /// A role's name as the interface spells it, or `None` for no role.
-fn role_name(role: platform_host::Role) -> Option<String> {
+pub(crate) fn role_name(role: platform_host::Role) -> Option<String> {
     use platform_host::Role;
     Some(
         match role {
@@ -272,11 +272,6 @@ fn role_name(role: platform_host::Role) -> Option<String> {
         }
         .to_owned(),
     )
-}
-
-/// A style property as the interface names it: `padding(edges { .. })`.
-fn style_line(prop: &StyleProp) -> String {
-    format!("{prop:?}").replace("StyleProp::", "")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -299,6 +294,8 @@ struct Row {
     has_children: bool,
     collapsed: bool,
     selected: bool,
+    /// Whether what is being looked for found it.
+    found: bool,
 }
 
 /// The developer tools for one tab at a time.
@@ -324,6 +321,7 @@ pub struct DevTools {
     pub(crate) history: crate::history_pane::HistoryView,
     pub(crate) performance: crate::performance_pane::PerformanceView,
     pub(crate) storage: crate::storage_pane::StorageView,
+    pub(crate) tree_view: crate::tree_pane::TreeView,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -347,6 +345,7 @@ impl DevTools {
             history: crate::history_pane::HistoryView::new(cx),
             performance: Default::default(),
             storage: crate::storage_pane::StorageView::new(cx),
+            tree_view: crate::tree_pane::TreeView::new(cx),
         }
     }
 
@@ -382,6 +381,7 @@ impl DevTools {
             self._watch = Self::watch_app(app.as_ref(), cx);
             self.app = app;
             self.collapsed.clear();
+            self.tree_view.revealed = None;
             cx.notify();
         }
         if network != self.network {
@@ -447,6 +447,8 @@ impl DevTools {
         div()
             .flex()
             .flex_none()
+            // Where the tools are narrow the names take a second row.
+            .flex_wrap()
             .items_center()
             // Room at the end for the browser's buttons that say where the
             // tools sit, which it draws over this row.
@@ -487,12 +489,8 @@ impl DevTools {
             .child(body)
     }
 
-    fn rows(
-        &self,
-        tree: &Tree,
-        selected: Option<NodeId>,
-        owners: &std::collections::HashMap<NodeId, String>,
-    ) -> (Vec<Row>, bool) {
+    fn rows(&self, app: &AppView, found: &HashSet<NodeId>) -> (Vec<Row>, bool) {
+        let (tree, selected) = (&app.tree, app.inspected);
         let mut rows = Vec::new();
         let mut stack = vec![(ROOT, 0)];
         while let Some((id, depth)) = stack.pop() {
@@ -506,10 +504,11 @@ impl DevTools {
             rows.push(Row {
                 id,
                 depth,
-                label: row_label(id, node, owners.get(&id)),
+                label: row_label(id, node, app.owners.get(&id), app.edits.is_changed(id)),
                 has_children: !node.children.is_empty(),
                 collapsed,
                 selected: selected == Some(id),
+                found: found.contains(&id),
             });
             if !collapsed {
                 stack.extend(node.children.iter().rev().map(|&child| (child, depth + 1)));
@@ -519,8 +518,11 @@ impl DevTools {
     }
 }
 
-fn row_label(id: NodeId, node: &Node, owner: Option<&String>) -> String {
+fn row_label(id: NodeId, node: &Node, owner: Option<&String>, changed: bool) -> String {
     let mut label = format!("{} #{id}", kind_name(node.kind));
+    if changed {
+        label.push_str(" ✎");
+    }
     if id == ROOT {
         label.push_str(" (root)");
     }
@@ -562,17 +564,13 @@ fn details(id: NodeId, node: &Node, tree: &Tree, app: &AppView) -> Vec<(String, 
     if !node.children.is_empty() {
         add("children", node.children.len().to_string());
     }
-    if let Some(bounds) = app.inspected_bounds {
-        let zoom = app.zoom;
-        let number = |pixels: gpui::Pixels| (f32::from(pixels) / zoom * 10.0).round() / 10.0;
-        add(
-            "size",
-            format!(
-                "{} × {}",
-                number(bounds.size.width),
-                number(bounds.size.height)
-            ),
-        );
+    // How its box is made up, and the size it was drawn at.
+    let drawn = app.inspected_bounds.map(|bounds| {
+        let unzoomed = |pixels: gpui::Pixels| f32::from(pixels) / app.zoom;
+        (unzoomed(bounds.size.width), unzoomed(bounds.size.height))
+    });
+    for (name, value) in crate::tree_pane::box_of(&node.style).lines(drawn) {
+        add(&name, value);
     }
     if !node.text.is_empty() {
         add("text", format!("{:?}", shorten(&node.text)));
@@ -602,16 +600,6 @@ fn details(id: NodeId, node: &Node, tree: &Tree, app: &AppView) -> Vec<(String, 
     }
     if node.kind == NodeKind::Surface {
         add("drawing", format!("{} commands", node.drawing.len()));
-    }
-    for (name, style) in [
-        ("style", &node.style),
-        ("while hovered", &node.hover_style),
-        ("while pressed", &node.active_style),
-        ("while focused", &node.focus_style),
-    ] {
-        for (index, prop) in style.iter().enumerate() {
-            add(if index == 0 { name } else { "" }, style_line(prop));
-        }
     }
     lines
 }
@@ -657,6 +645,7 @@ pub(crate) fn kinds_of(batch: &[Mutation]) -> String {
 
 impl Render for DevTools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle(cx);
         if self.pane == Pane::Network {
             let body = self.render_network(window, cx);
             return Self::frame(self.tabs(cx), None, body);
@@ -675,12 +664,24 @@ impl Render for DevTools {
         let app = app.read(cx);
         let picking = app.picking;
         let selected = app.inspected;
-        let (rows, cut_short) = self.rows(&app.tree, selected, &app.owners);
+        let found = crate::tree_pane::search(&app.tree, &self.tree_view.search);
+        // A node newly selected is unfolded to and scrolled to.
+        let reveal = selected.filter(|_| self.tree_view.revealed != selected);
+        self.tree_view.revealed = selected;
+        let mut above = reveal.and_then(|id| app.tree.parent(id));
+        while let Some(id) = above {
+            self.collapsed.remove(&id);
+            above = app.tree.parent(id);
+        }
+        let (rows, cut_short) = self.rows(app, &crate::tree_pane::as_set(&found));
+        if let Some(at) = reveal.and_then(|id| rows.iter().position(|row| row.id == id)) {
+            self.tree_view.list.scroll_to_item(at);
+        }
         let detail = selected
             .and_then(|id| Some((id, app.tree.node(id)?)))
             .map(|(id, node)| details(id, node, &app.tree, app));
         // What can be done to the chosen node, and what has been.
-        let chosen = selected.and_then(|id| Some((id, app.tree.node(id)?.clone())));
+        let chosen = selected.and_then(|id| app.chosen(id));
         let traced = selected
             .map(|id| app.history.changes_to(id))
             .unwrap_or_default();
@@ -732,6 +733,7 @@ impl Render for DevTools {
                         .min_w_0()
                         .h_full()
                         .overflow_y_scroll()
+                        .track_scroll(&self.tree_view.list)
                         .py_1()
                         .children(rows.into_iter().map(|row| {
                             let id = row.id;
@@ -767,7 +769,12 @@ impl Render for DevTools {
                                         }))
                                         .child(arrow),
                                 )
-                                .child(div().whitespace_nowrap().child(row.label))
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .when(row.found, |label| label.text_color(rgb(0xe5c07b)))
+                                        .child(row.label),
+                                )
                         }))
                         .when(cut_short, |tree| {
                             tree.child(div().px_3().text_color(rgb(0x8a8a8a)).child(
@@ -779,7 +786,9 @@ impl Render for DevTools {
                 });
                 let detail = div()
                     .id("detail")
-                    .w(px(360.0))
+                    // Half of narrow tools, and no more than this of wide.
+                    .w(gpui::relative(0.5))
+                    .max_w(px(360.0))
                     .flex_none()
                     .h_full()
                     .overflow_y_scroll()
@@ -799,10 +808,25 @@ impl Render for DevTools {
                             )
                             .child(div().min_w_0().child(value))
                     }))
-                    .children(chosen.map(|(id, node)| {
-                        self.node_tools(id, &node, traced, in_the_past, window, cx)
+                    .children(chosen.map(|chosen| {
+                        div()
+                            .child(self.node_editing(&chosen, window, cx))
+                            .child(self.node_tools(
+                                chosen.id,
+                                &chosen.node,
+                                traced,
+                                in_the_past,
+                                window,
+                                cx,
+                            ))
                     }));
-                div().flex().flex_1().min_h_0().child(tree).child(detail)
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.tree_bar(&found, selected, window, cx))
+                    .child(div().flex().flex_1().min_h_0().child(tree).child(detail))
             }
             // Drawn above, before the app was read.
             Pane::Network => div(),

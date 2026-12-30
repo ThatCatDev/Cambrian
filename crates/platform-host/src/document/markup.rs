@@ -1155,7 +1155,8 @@ fn role(name: &str) -> Result<Role, String> {
     })
 }
 
-fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
+/// Reads one style property as markup writes it: its name and its value.
+pub fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
     Some(match name {
         "direction" => StyleProp::Direction(match value {
             "row" => Direction::Row,
@@ -1215,6 +1216,101 @@ fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
         }),
         _ => return None,
     })
+}
+
+/// A style property as markup writes it: its name and its value. What
+/// [`style_prop`] reads back as the same property, for values it can read.
+pub fn style_text(prop: &StyleProp) -> (&'static str, String) {
+    let length = |length: &Length| match length {
+        Length::Px(pixels) => pixels.to_string(),
+        Length::Fraction(fraction) => format!("{}%", fraction * 100.0),
+        Length::Auto => "auto".to_owned(),
+    };
+    let color = |color: &Color| match color.a {
+        255 => format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b),
+        alpha => format!("#{:02x}{:02x}{:02x}{alpha:02x}", color.r, color.g, color.b),
+    };
+    let edges = |edges: &Edges| {
+        let Edges {
+            top,
+            right,
+            bottom,
+            left,
+        } = *edges;
+        if top == bottom && left == right {
+            match top == left {
+                true => top.to_string(),
+                false => format!("{top},{right}"),
+            }
+        } else {
+            format!("{top},{right},{bottom},{left}")
+        }
+    };
+    let word = |word: &'static str| word.to_owned();
+    match prop {
+        StyleProp::Direction(direction) => (
+            "direction",
+            word(match direction {
+                Direction::Row => "row",
+                Direction::Column => "column",
+            }),
+        ),
+        StyleProp::Wrap(wrap) => ("wrap", wrap.to_string()),
+        StyleProp::Justify(justify) => (
+            "justify",
+            word(match justify {
+                Justify::Start => "start",
+                Justify::Center => "center",
+                Justify::End => "end",
+                Justify::SpaceBetween => "space-between",
+                Justify::SpaceAround => "space-around",
+            }),
+        ),
+        StyleProp::AlignItems(align) => (
+            "align-items",
+            word(match align {
+                Align::Start => "start",
+                Align::Center => "center",
+                Align::End => "end",
+                Align::Stretch => "stretch",
+            }),
+        ),
+        StyleProp::Gap(gap) => ("gap", gap.to_string()),
+        StyleProp::Grow(grow) => ("grow", grow.to_string()),
+        StyleProp::Shrink(shrink) => ("shrink", shrink.to_string()),
+        StyleProp::Width(width) => ("width", length(width)),
+        StyleProp::Height(height) => ("height", length(height)),
+        StyleProp::MinWidth(width) => ("min-width", length(width)),
+        StyleProp::MinHeight(height) => ("min-height", length(height)),
+        StyleProp::MaxWidth(width) => ("max-width", length(width)),
+        StyleProp::MaxHeight(height) => ("max-height", length(height)),
+        StyleProp::Padding(padding) => ("padding", edges(padding)),
+        StyleProp::Margin(margin) => ("margin", edges(margin)),
+        StyleProp::Background(background) => ("background", color(background)),
+        StyleProp::BorderWidth(width) => ("border-width", width.to_string()),
+        StyleProp::BorderColor(border) => ("border-color", color(border)),
+        StyleProp::CornerRadius(radius) => ("corner-radius", radius.to_string()),
+        StyleProp::Opacity(opacity) => ("opacity", opacity.to_string()),
+        StyleProp::Cursor(cursor) => (
+            "cursor",
+            word(match cursor {
+                Cursor::Default => "default",
+                Cursor::Pointer => "pointer",
+                Cursor::Text => "text",
+            }),
+        ),
+        StyleProp::TextColor(text) => ("text-color", color(text)),
+        StyleProp::TextSize(size) => ("text-size", size.to_string()),
+        StyleProp::TextWeight(weight) => ("text-weight", weight.to_string()),
+        StyleProp::TextAlign(align) => (
+            "text-align",
+            word(match align {
+                TextAlign::Start => "start",
+                TextAlign::Center => "center",
+                TextAlign::End => "end",
+            }),
+        ),
+    }
 }
 
 fn number(value: &str) -> Option<f32> {
@@ -1280,6 +1376,39 @@ fn color(value: &str) -> Option<Color> {
 mod tests {
     use super::*;
     use crate::Tree;
+
+    #[test]
+    fn a_style_property_is_written_as_it_is_read() {
+        for (name, value) in [
+            ("direction", "row"),
+            ("wrap", "true"),
+            ("justify", "space-between"),
+            ("align-items", "stretch"),
+            ("gap", "8"),
+            ("grow", "1"),
+            ("width", "50%"),
+            ("height", "auto"),
+            ("max-width", "640"),
+            ("padding", "12"),
+            ("padding", "12,16"),
+            ("margin", "1,2,3,4"),
+            ("background", "#ffcc00"),
+            ("border-color", "#00000080"),
+            ("border-width", "1.5"),
+            ("opacity", "0.5"),
+            ("cursor", "pointer"),
+            ("text-color", "#336699"),
+            ("text-size", "14"),
+            ("text-weight", "700"),
+            ("text-align", "center"),
+        ] {
+            let prop = style_prop(name, value).unwrap();
+            assert_eq!(style_text(&prop), (name, value.to_owned()));
+        }
+        // What cannot be read back is still written, and read as nothing.
+        let (name, value) = style_text(&StyleProp::Gap(f32::NAN));
+        assert_eq!(style_prop(name, &value), None);
+    }
 
     fn read(document: &str) -> Result<Vec<Vec<Mutation>>, String> {
         Reader::new().feed(document.as_bytes(), true)

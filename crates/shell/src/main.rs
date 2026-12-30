@@ -3121,6 +3121,37 @@ fn open_window(first: bool, cx: &mut App) {
                         tools.update(cx, |tools, cx| tools.show_pane(pane, cx));
                     }
                 }
+                // What the Tree pane is to start with: `--inspect=TEXT`
+                // selects the first node that TEXT finds, `--show-as=`
+                // shows it `hovered`, `pressed` or `focused`, `--draw-to=N`
+                // draws the first N commands of it if it is a surface,
+                // `--change="background #ffcc00"` changes it, and
+                // `--page-size=390x844` (or `phone`, `tablet`, `laptop`)
+                // gives the page that much room.
+                let flag = |name: &str| flags.iter().find_map(|flag| flag.strip_prefix(name));
+                if tools.is_some() {
+                    browser.sync_devtools(cx);
+                }
+                if let Some(tools) = browser.devtools.clone().filter(|_| tools.is_some()) {
+                    tools.update(cx, |tools, cx| {
+                        if let Some(state) = flag("--show-as=") {
+                            tools.show_node_as(state);
+                        }
+                        if let Some(count) = flag("--draw-to=").and_then(|count| count.parse().ok())
+                        {
+                            tools.draw_node_to(count);
+                        }
+                        if let Some(typed) = flag("--change=") {
+                            tools.change_node(typed);
+                        }
+                        if let Some(query) = flag("--inspect=") {
+                            tools.find_node(query, cx);
+                        }
+                        if let Some(size) = flag("--page-size=") {
+                            tools.set_page_size(size, cx);
+                        }
+                    });
+                }
                 browser
             })
         },
