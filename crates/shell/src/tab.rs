@@ -87,6 +87,8 @@ pub struct Tab {
     app: Option<(String, Entity<AppView>)>,
     /// How many times its usual size the tab's content is shown.
     pub zoom: f32,
+    /// Kept at the start of the strip, as its picture alone.
+    pub pinned: bool,
     /// The app this tab showed before the one it shows now, kept on screen
     /// until the new one has drawn, so that going from one page of a site
     /// to the next does not pass through an empty page.
@@ -185,6 +187,7 @@ impl Tab {
             page_expected: false,
             app: None,
             zoom: 1.0,
+            pinned: false,
             pending_url: None,
             navigation: 0,
             url: String::new(),

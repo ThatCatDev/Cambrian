@@ -25,6 +25,7 @@ use design::{Button, Fit, Icon, IconButton, MenuRow, Notice, Trust, TrustMark, W
 use engine_ipc::{Permission, ToEngine};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
+use gpui::AnimationExt as _;
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
@@ -237,6 +238,17 @@ struct Browser {
     /// one being used: both change how the bar is drawn.
     dark: bool,
     in_use: bool,
+    /// Whether the pointer is over the address, which then shows the
+    /// whole address and its buttons.
+    address_hovered: bool,
+    /// The menu for a tab, opened by a secondary press on it: which tab,
+    /// and where the press was.
+    tab_menu: Option<(TabId, Point<Pixels>)>,
+    /// The bar on its way from one page's colour to another's: from, to,
+    /// and when it set off.
+    fade: Option<(design::theme::Rgb, design::theme::Rgb, std::time::Instant)>,
+    /// The page colour the bar last settled on.
+    bar_page: Option<design::theme::Rgb>,
     /// Whether what is known about the page's site is showing, under the
     /// mark at the start of the address, and when it was last closed.
     site_info_open: bool,
@@ -322,6 +334,10 @@ impl Browser {
             menu_closed: None,
             dark: true,
             in_use: true,
+            address_hovered: false,
+            tab_menu: None,
+            fade: None,
+            bar_page: None,
             site_info_open: false,
             site_info_closed: None,
             page_menu: None,
@@ -1554,18 +1570,64 @@ impl Browser {
 
     /// The colours of the bar: a shade of the colour at the top of the page
     /// the active tab shows, so that the bar reads as part of the page.
-    fn palette(&self, cx: &Context<Self>) -> Palette {
+    /// The colour of the page the bar sits over. An app's page says what
+    /// colour it is and an engine's is looked at; with neither, it is the
+    /// system's light or dark.
+    fn page_under_bar(&self, cx: &Context<Self>) -> design::theme::Rgb {
         let tab = self.active_tab();
-        // An app's page says what colour it is; an engine's is looked at.
         let page = match tab.app_on_screen(cx) {
             Some(app) => Some(app.read(cx).page_colour()),
             None => tab.page_colour(),
         };
-        let look = match page {
-            Some(page) => Palette::of(Some(page)),
-            // No page to take a colour from: the system's light or dark.
-            None => Palette::of_system(self.dark),
-        };
+        page.unwrap_or(match self.dark {
+            true => design::theme::NIGHT,
+            false => design::theme::DAY,
+        })
+    }
+
+    /// Sets the bar off towards the page's colour when that has changed,
+    /// and keeps frames coming while it is on its way.
+    fn follow_page_colour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.page_under_bar(cx);
+        let heading_for = self.fade.map_or(self.bar_page, |(_, to, _)| Some(to));
+        if heading_for != Some(wanted) {
+            // The first colour is simply taken, and so is every one when
+            // the system asks for less motion.
+            let from = self.bar_colour_now();
+            self.fade = match from {
+                Some(from) if !cx.reduce_motion() => {
+                    Some((from, wanted, std::time::Instant::now()))
+                }
+                _ => None,
+            };
+            self.bar_page = Some(wanted);
+        }
+        match self.fade {
+            Some((_, _, since)) if since.elapsed() < design::motion::COLOUR => {
+                window.request_animation_frame();
+            }
+            _ => self.fade = None,
+        }
+    }
+
+    /// The page colour the bar is drawn for at this moment.
+    fn bar_colour_now(&self) -> Option<design::theme::Rgb> {
+        match self.fade {
+            Some((from, to, since)) => {
+                let along = since.elapsed().as_secs_f32() / design::motion::COLOUR.as_secs_f32();
+                Some(design::theme::mix(
+                    from,
+                    to,
+                    design::motion::ease(along.clamp(0.0, 1.0)),
+                ))
+            }
+            None => self.bar_page,
+        }
+    }
+
+    fn palette(&self, cx: &Context<Self>) -> Palette {
+        let page = self.bar_colour_now().unwrap_or(self.page_under_bar(cx));
+        let look = Palette::of(Some(page));
         match self.in_use {
             true => look,
             false => look.resting(),
@@ -1585,6 +1647,7 @@ impl Browser {
                     return self.render_address(look, window, cx).into_any_element();
                 }
                 let mark = match (tab.favicon(), tab.is_loading()) {
+                    _ if tab.error.is_some() => design::TabMark::Fault,
                     (_, true) => design::TabMark::Loading,
                     (Some(icon), false) => design::TabMark::Picture(
                         img(icon.clone()).flex_none().size_4().into_any_element(),
@@ -1593,6 +1656,7 @@ impl Browser {
                 };
                 design::Tab::new(("tab", tab.id as usize), tab.label().to_owned(), look)
                     .mark(mark)
+                    .pinned(tab.pinned)
                     .close(
                         IconButton::new(("close-tab", tab.id as usize), Icon::Close, look)
                             .fit(Fit::Tab)
@@ -1607,6 +1671,16 @@ impl Browser {
                         this.activate_tab(index, window, cx);
                     }))
                     .element()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener({
+                            let id = tab.id;
+                            move |this, event: &MouseDownEvent, _, cx| {
+                                this.tab_menu = Some((id, event.position));
+                                cx.notify();
+                            }
+                        }),
+                    )
                     // Dragged along the strip, it goes where it is dropped.
                     .on_drag(
                         session::DraggedTab {
@@ -1648,6 +1722,7 @@ impl Browser {
         div()
             // Tab and Shift-Tab move along the bar while the keyboard is in it.
             .key_context("Bar")
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -1672,12 +1747,27 @@ impl Browser {
                 })),
             )
             .child(div().flex_none().w_1())
-            .children(tabs)
+            // The tabs share what room there is: each shrinks to its
+            // picture before the strip has to scroll, so the buttons after
+            // it are never pushed off the bar.
+            .child(
+                div()
+                    .id("strip")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
             .child(
                 button("new-tab", Icon::Plus, true)
                     .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),
             )
-            .child(div().flex_1())
+            .children(self.render_loading_line(look, cx))
+            .children(self.render_tab_menu(look, cx))
             .child(
                 div()
                     .relative()
@@ -1697,6 +1787,139 @@ impl Browser {
                     )
                     .children(self.render_menu(look, cx)),
             )
+    }
+
+    /// Pins a tab, or lets it go. Pinned tabs sit together at the start of
+    /// the strip; the tab on screen stays on screen.
+    fn pin_tab(&mut self, id: TabId, pinned: bool, cx: &mut Context<Self>) {
+        let Some(from) = self.tab_index(id) else {
+            return;
+        };
+        let showing = self.active_tab().id;
+        let mut tab = self.tabs.remove(from);
+        tab.pinned = pinned;
+        // After the tabs already pinned: last of them, or first of the rest.
+        let to = self.tabs.iter().take_while(|tab| tab.pinned).count();
+        self.tabs.insert(to, tab);
+        self.active = self.tab_index(showing).unwrap_or(0);
+        self.save_session();
+        cx.notify();
+    }
+
+    /// Closes every tab but one, and but the pinned ones.
+    fn close_other_tabs(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let others: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != id && !tab.pinned)
+            .map(|tab| tab.id)
+            .collect();
+        for other in others {
+            if let Some(index) = self.tab_index(other) {
+                self.close_tab(index, window, cx);
+            }
+        }
+    }
+
+    /// What can be done with a tab, where it was pressed.
+    fn render_tab_menu(
+        &self,
+        look: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (id, at) = self.tab_menu?;
+        let tab = &self.tabs[self.tab_index(id)?];
+        let pinned = tab.pinned;
+        let alone = self.tabs.len() == 1;
+        let then = |act: fn(&mut Self, TabId, &mut Window, &mut Context<Self>)| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                this.tab_menu = None;
+                act(this, id, window, cx);
+                cx.notify();
+            })
+        };
+        let panel = design::panel(look)
+            .id("tab-menu")
+            .debug_selector(|| "tab-menu".into())
+            .occlude()
+            .w(px(200.0))
+            .py_1()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .child(
+                MenuRow::new(
+                    "tab-pin",
+                    if pinned { "Unpin tab" } else { "Pin tab" },
+                    look,
+                )
+                .on_click(match pinned {
+                    true => then(|this, id, _, cx| this.pin_tab(id, false, cx)),
+                    false => then(|this, id, _, cx| this.pin_tab(id, true, cx)),
+                }),
+            )
+            .child(design::rule(look).my_1())
+            .child(
+                MenuRow::new("tab-close", "Close tab", look)
+                    .keys("⌘W")
+                    .enabled(!alone)
+                    .on_click(then(|this, id, window, cx| {
+                        if let Some(index) = this.tab_index(id) {
+                            this.close_tab(index, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                MenuRow::new("tab-close-others", "Close other tabs", look)
+                    .enabled(!alone)
+                    .on_click(then(|this, id, window, cx| {
+                        this.close_other_tabs(id, window, cx);
+                    })),
+            );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(at)
+                    .anchor(gpui::Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(6.0))
+                    .child(panel),
+            )
+            .with_priority(1),
+        )
+    }
+
+    /// A line along the bottom of the bar while the page is on its way: a
+    /// stretch of the accent sweeping across, or a still line when the
+    /// system asks for less motion.
+    fn render_loading_line(&self, look: Palette, cx: &App) -> Option<impl IntoElement + use<>> {
+        if !self.active_tab().is_loading() {
+            return None;
+        }
+        let track = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(-1.0))
+            .h(px(2.0))
+            .overflow_hidden();
+        let still = cx.reduce_motion();
+        let stretch = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(gpui::relative(if still { 1.0 } else { 0.3 }))
+            .bg(look.accent);
+        Some(match still {
+            true => track.child(stretch).into_any_element(),
+            false => track
+                .child(stretch.with_animation(
+                    "loading-line",
+                    gpui::Animation::new(design::motion::SWEEP).repeat(),
+                    |stretch, along| stretch.left(gpui::relative(-0.3 + 1.3 * along)),
+                ))
+                .into_any_element(),
+        })
     }
 
     /// The active tab, which is also where its address is shown and typed:
@@ -1752,8 +1975,32 @@ impl Browser {
             false => None,
         };
 
+        // The field's buttons wait for the pointer, keeping their places so
+        // that nothing moves when they show. One that is saying something
+        // (a kept page's star, the stop button) stays.
+        let hovered = self.address_hovered;
+        let waits = move |shown: bool, button: IconButton| {
+            div()
+                .flex_none()
+                .when(!(hovered || shown), |button| button.opacity(0.0))
+                .child(button)
+        };
         let field = div()
             .id("address")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // While the address is being typed the press is the text's.
+                    if !this.editing_address(window) {
+                        this.tab_menu = Some((this.active_tab().id, event.position));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.address_hovered = *over;
+                cx.notify();
+            }))
             .track_focus(&self.address_focus)
             .on_key_down(cx.listener(Self::on_address_key))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1831,9 +2078,31 @@ impl Browser {
                             .child(text_edit::field(&draft.edit, true, colours, &draft.drawn))
                     }),
             )
+            // At rest it is the tab: the site's picture and the page's
+            // title, with the site after it, which is never hidden. Under
+            // the pointer it is the address.
             .when(!editing, |bar| {
-                bar.child(
-                    div()
+                let title = tab.label().to_owned();
+                let titled = !self.address_hovered && has_page && title != site;
+                bar.children(
+                    tab.favicon()
+                        .map(|icon| img(icon.clone()).flex_none().size_4().into_any_element()),
+                )
+                .child(match titled {
+                    true => div()
+                        .flex()
+                        .min_w_0()
+                        .gap_2()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(div().flex_none().text_color(look.dim).child(site)),
+                    false => div()
                         .flex()
                         .min_w_0()
                         .overflow_hidden()
@@ -1844,7 +2113,7 @@ impl Browser {
                                 .child(site),
                         )
                         .child(div().truncate().text_color(look.dim).child(rest)),
-                )
+                })
             })
             .when(!editing, |bar| bar.child(div().flex_1()))
             // The zoom, when it is not the usual size.
@@ -1861,7 +2130,8 @@ impl Browser {
             // The star marks the page to come back to, and shows that it is.
             .when(tab.display_url() != NEW_TAB_URL && !editing, |field| {
                 let marked = self.prefs.borrow().is_bookmarked(tab.display_url());
-                field.child(
+                field.child(waits(
+                    marked,
                     IconButton::new(
                         "bookmark",
                         if marked { Icon::StarFilled } else { Icon::Star },
@@ -1880,9 +2150,10 @@ impl Browser {
                         cx.stop_propagation();
                         this.toggle_bookmark(cx);
                     })),
-                )
+                ))
             })
-            .child(
+            .child(waits(
+                tab.is_loading(),
                 IconButton::new(
                     "reload",
                     if tab.is_loading() {
@@ -1908,11 +2179,12 @@ impl Browser {
                         false => this.travel(Travel::Reload, window, cx),
                     }
                 })),
-            )
+            ))
             // The tab the address belongs to closes from here. The last
             // tab has no such button: closing it would close the window.
             .when(self.tabs.len() > 1, |bar| {
-                bar.child(
+                bar.child(waits(
+                    false,
                     IconButton::new("close-current-tab", Icon::Close, look)
                         .named("close-current-tab")
                         .label("Close tab")
@@ -1922,15 +2194,17 @@ impl Browser {
                             cx.stop_propagation();
                             this.close_tab(this.active, window, cx);
                         })),
-                )
+                ))
             });
 
         // The field, and what drops down from it.
         div()
             .relative()
+            // It takes what room the strip has, to a width past which an
+            // address is no easier to read.
             .flex_1()
-            .min_w(px(160.0))
-            .max_w(px(520.0))
+            .min_w(px(220.0))
+            .max_w(px(720.0))
             .child(field)
             .children(info)
             .children(self.render_suggestions(look, cx))
@@ -2451,6 +2725,7 @@ impl Render for Browser {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         self.in_use = window.is_window_active();
+        self.follow_page_colour(window, cx);
         div()
             .flex()
             .flex_col()
@@ -4569,6 +4844,39 @@ mod tests {
         let corner = point(px(5.0), px(45.0));
         assert_eq!(tools_size(Dock::Left, corner, within), Some(px(120.0)));
         assert_eq!(tools_size(Dock::Bottom, corner, within), Some(px(580.0)));
+    }
+
+    #[gpui::test]
+    fn a_pinned_tab_goes_to_the_start_and_outlives_closing_the_others(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.cx.dispatch_action(NewTab);
+        harness.cx.dispatch_action(NewTab);
+        let ids = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>()
+        });
+        // The last tab is showing. Pinning it puts it first, still showing.
+        harness.browser.update(harness.cx, |browser, cx| {
+            browser.pin_tab(ids[2], true, cx);
+        });
+        let (order, active) = harness.browser.read_with(harness.cx, |browser, _| {
+            (
+                browser.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+                browser.active,
+            )
+        });
+        assert_eq!(order, [ids[2], ids[0], ids[1]]);
+        assert_eq!(active, 0);
+
+        // Closing the others of an unpinned tab leaves it and the pinned one.
+        harness
+            .browser
+            .update_in(harness.cx, |browser, window, cx| {
+                browser.close_other_tabs(ids[0], window, cx);
+            });
+        let order = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>()
+        });
+        assert_eq!(order, [ids[2], ids[0]]);
     }
 
     #[test]

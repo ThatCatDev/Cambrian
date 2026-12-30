@@ -15,8 +15,8 @@ pub mod theme;
 
 pub use icon::{Assets, Glyph, Icon};
 pub use parts::{
-    Button, Chip, Field, Fit, IconButton, MenuRow, Meter, Notice, Tab, TabMark, Tip, Tone, Trust,
-    TrustMark, Weight, panel, rule,
+    Button, Chip, Field, Fit, IconButton, MenuRow, Meter, Notice, Sound, Tab, TabMark, Tip, Tone,
+    Trust, TrustMark, Weight, panel, rule,
 };
 pub use scale::{EDGE, motion, radius, size, space, text};
 pub use theme::Theme;

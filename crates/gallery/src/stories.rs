@@ -988,6 +988,64 @@ fn tabs(look: Theme, frame: Theme) -> Vec<AnyElement> {
                 ),
             ]),
         ),
+        specimen(
+            frame,
+            "What a tab can say",
+            "A speaker while the page makes a sound, crossed out when it has been silenced. A warning in place of the picture when the page has stopped working. A pinned tab is its picture alone, at the start of the strip.",
+            on_bar(look, frame).children([
+                state(
+                    look,
+                    "playing",
+                    Tab::new("playing", "Radio", look)
+                        .sound(Some(design::Sound::Playing))
+                        .close(close("playing-x", look)),
+                ),
+                state(
+                    look,
+                    "silenced",
+                    Tab::new("muted", "Radio", look)
+                        .sound(Some(design::Sound::Muted))
+                        .close(close("muted-x", look)),
+                ),
+                state(
+                    look,
+                    "stopped working",
+                    Tab::new("fault", "example.org", look)
+                        .mark(TabMark::Fault)
+                        .close(close("fault-x", look)),
+                ),
+                state(
+                    look,
+                    "pinned",
+                    Tab::new("pinned", "Mail", look).pinned(true),
+                ),
+            ]),
+        ),
+        specimen(
+            frame,
+            "Too many to fit",
+            "Tabs give way to each other, each down to its picture alone, before the strip has to scroll. The close button shows under the pointer, so a narrow tab keeps its title.",
+            on_bar(look, frame).child(
+                div().flex().gap(space::TIGHT).w(px(420.0)).children(
+                    [
+                        "Wikipedia",
+                        "Counter",
+                        "A long title that will not fit",
+                        "Docs",
+                        "Mail",
+                        "News",
+                        "Maps",
+                        "Music",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, name)| {
+                        Tab::new(("many", at), name, look)
+                            .close(IconButton::new(("many-x", at), Icon::Close, look).fit(Fit::Tab))
+                    }),
+                ),
+            ),
+        ),
     ]
 }
 

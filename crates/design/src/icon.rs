@@ -67,6 +67,10 @@ icons! {
     Download => "download",
     ChevronDown => "chevron-down",
     Tools => "tools",
+    Sound => "sound",
+    SoundOff => "sound-off",
+    Pin => "pin",
+    Globe => "globe",
 }
 
 /// Where GPUI finds the icons.

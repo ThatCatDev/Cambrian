@@ -526,6 +526,16 @@ pub enum TabMark {
     Picture(AnyElement),
     /// The site gave none.
     Blank,
+    /// The page stopped working.
+    Fault,
+}
+
+/// What a tab is doing that can be heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sound {
+    Playing,
+    /// It would be playing, and has been silenced.
+    Muted,
 }
 
 /// A tab that is not the one being looked at. The one being looked at is
@@ -537,11 +547,16 @@ pub struct Tab {
     theme: Theme,
     mark: TabMark,
     hovered: bool,
+    pinned: bool,
+    sound: Option<Sound>,
     close: Option<AnyElement>,
     on_click: Option<OnClick>,
 }
 
 impl Tab {
+    /// The narrowest a tab gets: its picture and nothing else.
+    pub const NARROWEST: Pixels = gpui::px(34.0);
+
     /// The widest a tab gets before its title is cut short.
     pub const WIDEST: Pixels = gpui::px(150.0);
 
@@ -552,6 +567,8 @@ impl Tab {
             theme,
             mark: TabMark::Blank,
             hovered: false,
+            pinned: false,
+            sound: None,
             close: None,
             on_click: None,
         }
@@ -559,6 +576,19 @@ impl Tab {
 
     pub fn mark(mut self, mark: TabMark) -> Self {
         self.mark = mark;
+        self
+    }
+
+    /// A pinned tab keeps its place at the start of the strip and shows
+    /// only its picture.
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
+        self
+    }
+
+    /// A speaker after the title while the page makes a sound.
+    pub fn sound(mut self, sound: Option<Sound>) -> Self {
+        self.sound = sound;
         self
     }
 
@@ -593,19 +623,28 @@ impl Tab {
                 .bg(theme.accent)
                 .into_any_element(),
             TabMark::Picture(picture) => picture,
-            TabMark::Blank => div()
-                .flex_none()
-                .size(gpui::px(14.0))
-                .rounded(radius::MARK)
-                .bg(theme.edge)
-                .into_any_element(),
+            TabMark::Blank => Glyph::new(Icon::Globe, theme.dim).into_any_element(),
+            TabMark::Fault => Glyph::new(Icon::Warning, theme.warning).into_any_element(),
         };
+        let pinned = self.pinned;
+        let label = self.label.clone();
         div()
             .id(self.id)
+            .group("tab")
+            .relative()
             .flex()
-            .flex_none()
             .items_center()
-            .max_w(Self::WIDEST)
+            // Tabs give way to each other: each shrinks, down to its
+            // picture alone, before any is pushed off the bar.
+            .when(pinned, |tab| {
+                tab.flex_none().justify_center().w(Self::NARROWEST)
+            })
+            .when(!pinned, |tab| {
+                tab.flex_shrink(1.0)
+                    .min_w(Self::NARROWEST)
+                    .max_w(Self::WIDEST)
+            })
+            .overflow_hidden()
             .h(size::CONTROL)
             .px(space::BASE)
             .gap(space::BASE)
@@ -614,9 +653,42 @@ impl Tab {
             .text_color(theme.dim)
             .when(self.hovered, |tab| tab.bg(theme.pill))
             .hover(|style| style.bg(theme.pill))
-            .child(mark)
-            .child(div().min_w_0().truncate().child(self.label))
-            .children(self.close)
+            .child(div().flex_none().child(mark))
+            .when(!pinned, |tab| {
+                // Cut off, not ended with dots: in a narrow tab the dots
+                // would be all there was.
+                tab.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(self.label),
+                )
+            })
+            .when_some(self.sound, |tab, sound| {
+                let icon = match sound {
+                    Sound::Playing => Icon::Sound,
+                    Sound::Muted => Icon::SoundOff,
+                };
+                tab.child(Glyph::new(icon, theme.dim).small())
+            })
+            // The close button waits for the pointer and then lies over the
+            // end of the title, so it takes no room from a narrow tab.
+            .when(!pinned, |tab| {
+                tab.children(self.close.map(|close| {
+                    div()
+                        .absolute()
+                        .top(space::HAIR)
+                        .right(space::HAIR)
+                        .rounded(radius::MARK)
+                        .bg(theme.pill)
+                        .when(!self.hovered, |close| close.opacity(0.0))
+                        .group_hover("tab", |style| style.opacity(1.0))
+                        .child(close)
+                }))
+            })
+            .aria_label(label)
             .when_some(self.on_click, |tab, on_click| tab.on_click(on_click))
             .focusable()
             .tab_stop(true)
