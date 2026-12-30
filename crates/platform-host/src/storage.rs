@@ -35,6 +35,18 @@ impl Storage {
         self.values.remove(key).is_some()
     }
 
+    /// Removes everything.
+    pub fn clear(&mut self) {
+        self.values.clear();
+    }
+
+    /// Every key and its value, in the keys' order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_slice()))
+    }
+
     /// Bytes used, counting keys and values.
     pub fn size(&self) -> usize {
         self.values

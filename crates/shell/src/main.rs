@@ -110,12 +110,14 @@ const RECONNECT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(30
 fn start_apps_in_processes(
     break_everywhere: Vec<String>,
     profile: Option<Option<std::time::Duration>>,
+    faults: Vec<String>,
 ) -> AppStarter {
     let processes = Rc::new(RefCell::new(app_process::AppProcesses::new(
         broker::default_storage_directory(),
     )));
     processes.borrow_mut().break_everywhere = break_everywhere;
     processes.borrow_mut().profile_from_start = profile;
+    processes.borrow_mut().fault_everywhere = faults;
     Box::new(move |source, url, program, network, cx| {
         match processes.borrow_mut().start(source, &url, program, network) {
             Ok((app, updates)) => {
@@ -126,6 +128,7 @@ fn start_apps_in_processes(
                     Box::new(move |node, event| events.send_event(node, event)),
                     cx,
                 );
+                view.set_origin_tools(app.origin_tools());
                 // Only an app has anything to debug: a document runs nothing.
                 match program {
                     Program::Document(_) => {}
@@ -3003,7 +3006,14 @@ fn open_window(first: bool, cx: &mut App) {
                         None => rest.is_empty().then_some(None),
                     }
                 });
-                let start_app = start_apps_in_processes(breaks, profile);
+                // `--fault="api/ 503"`, `--fault=storage-full` and the
+                // like make things go wrong for every origin from the start.
+                let faults = flags
+                    .iter()
+                    .filter_map(|flag| flag.strip_prefix("--fault="))
+                    .map(str::to_owned)
+                    .collect();
+                let start_app = start_apps_in_processes(breaks, profile, faults);
                 let mut browser =
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
                 browser.visited = visited;

@@ -66,6 +66,8 @@ struct Host {
     instance: InstanceId,
     browser: Arc<Mutex<UnixStream>>,
     storage: Arc<Mutex<Storage>>,
+    /// Set by the developer tools: the store takes nothing more.
+    full: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Host {
@@ -96,6 +98,12 @@ impl AppHost for Host {
     }
 
     fn storage_set(&self, key: String, value: Vec<u8>) -> Result<(), String> {
+        if self.full.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(format!(
+                "the store is full ({} MiB)",
+                crate::storage::QUOTA >> 20
+            ));
+        }
         // This process has no files. Its copy answers reads; the browser
         // keeps what is written.
         lock(&self.storage).set(key.clone(), value.clone())?;
@@ -478,6 +486,10 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     let mut reader = socket.try_clone()?;
     let browser = Arc::new(Mutex::new(socket));
     let storage = Arc::new(Mutex::new(Storage::default()));
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Apps that are about to be started with a clock and random numbers
+    // that are the same every time.
+    let mut repeatable: std::collections::HashSet<InstanceId> = std::collections::HashSet::new();
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
     // Documents that are still arriving, or waiting for their app.
     let mut documents: HashMap<InstanceId, Document> = HashMap::new();
@@ -513,6 +525,7 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     instance,
                     browser: browser.clone(),
                     storage: storage.clone(),
+                    full: full.clone(),
                 };
                 let session = sessions.remove(&instance);
                 let breakpoints = breakpoints.remove(&instance).unwrap_or_default();
@@ -523,6 +536,7 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                             debug: program == Program::AppDebugged,
                             breakpoints,
                             profile: profiled.remove(&instance),
+                            repeatable: repeatable.remove(&instance),
                         };
                         apps.insert(instance, crate::start_as(payload, url, host, starting));
                     }
@@ -661,6 +675,24 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                 // as any app does.
                 if let Ok(session) = crate::replay::Session::from_file(&payload) {
                     sessions.insert(instance, session);
+                }
+            }
+            ToApp::StorageEdit { key, set } => {
+                let mut storage = lock(&storage);
+                match (key, set) {
+                    // The browser has checked it against the limits, and
+                    // this copy checks again.
+                    (Some(key), true) => drop(storage.set(key, payload)),
+                    (Some(key), false) => drop(storage.remove(&key)),
+                    (None, _) => storage.clear(),
+                }
+            }
+            ToApp::StorageFull { full: now } => {
+                full.store(now, std::sync::atomic::Ordering::Relaxed);
+            }
+            ToApp::Repeatable { instance } => {
+                if repeatable.len() < 64 {
+                    repeatable.insert(instance);
                 }
             }
             ToApp::Profile { instance, on } => match apps.get(&instance) {

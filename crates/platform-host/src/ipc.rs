@@ -40,6 +40,10 @@ pub enum ToApp {
         url: String,
         program: Program,
     },
+    /// The app about to be started as `instance` is given a clock and
+    /// random numbers that are the same every time
+    /// ([`crate::Starting::repeatable`]).
+    Repeatable { instance: InstanceId },
     /// The next piece of a document. The payload is the piece.
     More { instance: InstanceId },
     /// A document has ended. `complete` is false if it stopped arriving
@@ -73,6 +77,13 @@ pub enum ToApp {
         instance: InstanceId,
         command: crate::DebugCommand,
     },
+    /// The developer tools changed the origin's store: the process's copy
+    /// is to follow. With a `key`, the payload is its new value, or it is
+    /// taken out if `set` is false; with none, everything is taken out.
+    StorageEdit { key: Option<String>, set: bool },
+    /// The developer tools have the store refuse whatever is written to
+    /// it as if it were full, or no longer.
+    StorageFull { full: bool },
     /// Starts or stops profiling an app ([`crate::AppHandle::profile`]).
     /// Sent before an app is started, it is profiled from its start.
     Profile { instance: InstanceId, on: bool },

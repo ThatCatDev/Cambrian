@@ -195,6 +195,10 @@ pub(crate) enum Inputs {
     Live { clock_ahead: u64 },
     /// From the machine, and written down.
     Recording(Recording),
+    /// The same every time, for the developer tools: random numbers from
+    /// a fixed start, and a clock that counts its readings, each one a
+    /// millisecond after the last.
+    Repeatable { random: u64, readings: u64 },
     Replaying {
         recording: Recording,
         random_at: usize,
@@ -229,7 +233,14 @@ impl Inputs {
     pub fn clock_ahead(&self) -> u64 {
         match self {
             Self::Live { clock_ahead } | Self::Replaying { clock_ahead, .. } => *clock_ahead,
-            Self::Recording(_) => 0,
+            Self::Recording(_) | Self::Repeatable { .. } => 0,
+        }
+    }
+
+    pub fn repeatable() -> Self {
+        Self::Repeatable {
+            random: 0x9e37_79b9_7f4a_7c15,
+            readings: 0,
         }
     }
 
@@ -237,6 +248,16 @@ impl Inputs {
     pub fn random(&mut self, bytes: &mut [u8]) -> Result<(), getrandom::Error> {
         match self {
             Self::Live { .. } => getrandom::fill(bytes),
+            Self::Repeatable { random, .. } => {
+                for byte in bytes {
+                    // xorshift: nothing is kept secret by these.
+                    *random ^= *random << 13;
+                    *random ^= *random >> 7;
+                    *random ^= *random << 17;
+                    *byte = (*random >> 32) as u8;
+                }
+                Ok(())
+            }
             Self::Recording(recording) => {
                 getrandom::fill(bytes)?;
                 // Past what a recording may hold, the rest is not kept, and
@@ -265,6 +286,10 @@ impl Inputs {
     pub fn clock(&mut self, now: u64) -> u64 {
         match self {
             Self::Live { clock_ahead } => now + *clock_ahead,
+            Self::Repeatable { readings, .. } => {
+                *readings += 1;
+                *readings * 1_000_000
+            }
             Self::Recording(recording) => {
                 if recording.clock.len() < MAX_CLOCK {
                     recording.clock.push(now);
@@ -314,7 +339,8 @@ impl Inputs {
                 clock_ahead, given, ..
             } => (*clock_ahead, given.iter().filter(|given| **given).count()),
             Self::Live { clock_ahead } => (*clock_ahead, 0),
-            Self::Recording(_) => return 0,
+            // What is the same every time stays so.
+            Self::Recording(_) | Self::Repeatable { .. } => return 0,
         };
         *self = Self::Live { clock_ahead };
         answered
@@ -325,6 +351,26 @@ impl Inputs {
 mod tests {
     use super::*;
     use crate::Method;
+
+    #[test]
+    fn repeatable_answers_are_the_same_every_time_and_the_clock_counts_its_readings() {
+        let run = || {
+            let mut inputs = Inputs::repeatable();
+            let mut bytes = [0; 24];
+            inputs.random(&mut bytes).unwrap();
+            let clock = [inputs.clock(77_000_000), inputs.clock(5), inputs.clock(900)];
+            // Going live, as an app does once it has started, changes nothing.
+            assert_eq!(inputs.go_live(), 0);
+            (bytes, clock, inputs.clock(123_456_789))
+        };
+        let (bytes, clock, later) = run();
+        assert_eq!(run(), (bytes, clock, later));
+        assert_eq!(clock, [1_000_000, 2_000_000, 3_000_000]);
+        assert_eq!(later, 4_000_000);
+        // Not all one byte, nor a count.
+        assert!(bytes.windows(2).any(|pair| pair[0] != pair[1]));
+        assert!(bytes.iter().collect::<std::collections::HashSet<_>>().len() > 12);
+    }
 
     fn request(url: &str) -> Request {
         Request {

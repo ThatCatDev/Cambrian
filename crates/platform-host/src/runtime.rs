@@ -204,6 +204,11 @@ pub struct Starting {
     pub breakpoints: Vec<String>,
     /// Profiled from the first thing it does.
     pub profile: bool,
+    /// Given random numbers and a clock that are the same every time it
+    /// is started: the numbers from a fixed start, and a clock that reads
+    /// a millisecond later each time it is looked at, however long that
+    /// took. For finding what differs between two runs.
+    pub repeatable: bool,
 }
 
 /// Starts an app in whichever way `starting` says.
@@ -213,8 +218,16 @@ pub fn start_as(bytes: Vec<u8>, url: String, host: impl AppHost, starting: Start
         debug,
         breakpoints,
         profile,
+        repeatable,
     } = starting;
-    let app = start_with(bytes, url, host, None, session, debug, profile);
+    let app = start_with(
+        bytes,
+        url,
+        host,
+        None,
+        session,
+        (debug, profile, repeatable),
+    );
     // The app's thread hears these before it first calls into the app.
     for asked in breakpoints {
         let _ = app.debug.send(DebugCommand::Break(asked));
@@ -432,7 +445,7 @@ pub fn start_replaying(
     host: impl AppHost,
     recording: Option<Recording>,
 ) -> AppHandle {
-    start_with(bytes, url, host, recording, None, false, false)
+    start_with(bytes, url, host, recording, None, (false, false, false))
 }
 
 /// Starts an app and tells it, in order, everything in `session`: what it
@@ -447,7 +460,7 @@ pub fn start_from_session(
     session: Session,
     debug: bool,
 ) -> AppHandle {
-    start_with(bytes, url, host, None, Some(session), debug, false)
+    start_with(bytes, url, host, None, Some(session), (debug, false, false))
 }
 
 /// Starts an app as [`start`] does, to be debugged: it is compiled so that
@@ -455,7 +468,7 @@ pub fn start_from_session(
 /// goes wrong it is paused where it is ([`AppUpdate::Paused`]) instead of
 /// being stopped at once.
 pub fn start_debugging(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
-    start_with(bytes, url, host, None, None, true, false)
+    start_with(bytes, url, host, None, None, (true, false, false))
 }
 
 /// As [`start_debugging`], with breakpoints that are in place before the
@@ -471,7 +484,7 @@ pub fn start_debugging_with(
         session,
         debug: true,
         breakpoints,
-        profile: false,
+        ..Starting::default()
     };
     start_as(bytes, url, host, starting)
 }
@@ -482,14 +495,17 @@ fn start_with(
     host: impl AppHost,
     recording: Option<Recording>,
     session: Option<Session>,
-    debug: bool,
-    profile: bool,
+    (debug, profile, repeatable): (bool, bool, bool),
 ) -> AppHandle {
     let (inputs, queue) = channel();
     let (commands, told) = channel();
     let run = move || {
         let host: Host = Box::new(host);
-        let answers = recording.map_or_else(Inputs::live, Inputs::replaying);
+        let answers = match (recording, repeatable) {
+            (Some(recording), _) => Inputs::replaying(recording),
+            (None, true) => Inputs::repeatable(),
+            (None, false) => Inputs::live(),
+        };
         let debugger = debug.then(|| crate::debug::Debugger::new(told));
         let mut app = match RunningApp::load(&bytes, host, answers, debugger) {
             Ok(app) => app,

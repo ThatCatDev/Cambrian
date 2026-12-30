@@ -63,6 +63,19 @@ impl browser_ui::bindings::Guest for Hostile {
             "read-environment" => {
                 report(std::env::vars().next().is_some());
             }
+            // Shows a random number and how long two looks at the clock
+            // were apart, which differ from one start to the next unless
+            // the browser makes them the same.
+            "random-and-time" => {
+                use std::hash::{BuildHasher, Hasher};
+                let random = std::collections::hash_map::RandomState::new()
+                    .build_hasher()
+                    .finish();
+                let first = std::time::Instant::now();
+                let apart = first.elapsed().as_millis();
+                tree::set_text(1, &format!("random {random}, {apart} ms apart"));
+                tree::commit();
+            }
             "read-clock" => {
                 let _ = std::hint::black_box(std::time::SystemTime::now());
             }

@@ -319,6 +319,24 @@ impl OriginStorage {
         }
     }
 
+    /// As [`OriginStorage::set`], for the developer tools, which are told
+    /// why a value cannot be kept.
+    pub fn set_from_tools(&mut self, key: String, value: Vec<u8>) -> Result<(), String> {
+        self.storage.set(key, value)?;
+        self.save();
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.storage.clear();
+        self.save();
+    }
+
+    /// The store as it stands.
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
     fn save(&self) {
         let Some(file) = &self.file else {
             return;

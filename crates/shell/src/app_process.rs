@@ -20,6 +20,7 @@ use platform_host::{AppUpdate, Event, NodeId, code};
 use platform_render::network::{Asked, Initiator, NetworkLog};
 
 use crate::broker::{self, OriginStorage, origin};
+use platform_render::faults::{Action, OriginTools, Shared as Faults, StoreSnapshot, ToolAction};
 
 /// The most requests the browser makes at once for one origin's apps.
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
@@ -57,6 +58,10 @@ pub struct AppProcesses {
     /// Breakpoints every app is started with: `--break` on the command
     /// line.
     pub break_everywhere: Vec<String>,
+    /// What the developer tools make go wrong for each origin, and what
+    /// is made to go wrong for every origin: `--fault` on the command line.
+    faults: HashMap<String, Faults>,
+    pub fault_everywhere: Vec<String>,
     /// Whether every app is profiled from its start, and for how long
     /// (for good, if no time is given): `--profile`, `--profile=2`.
     pub profile_from_start: Option<Option<std::time::Duration>>,
@@ -89,6 +94,23 @@ struct Link {
     /// Apps the process was given with no compiled code, and has not yet
     /// handed its own back for.
     code_awaited: Mutex<Vec<code::Key>>,
+    /// The origin's store, as it is kept.
+    storage: Mutex<OriginStorage>,
+    /// What the developer tools make go wrong for the origin.
+    faults: Faults,
+    /// The documents that are still arriving, and what the developer
+    /// tools have asked be done to the connection of each.
+    streams: Mutex<HashMap<InstanceId, StreamFault>>,
+}
+
+/// What is made to happen to a document's connection.
+#[derive(Clone, Copy, PartialEq)]
+enum StreamFault {
+    Nothing,
+    /// It is given up on, as if it had broken off.
+    Drop,
+    /// What arrives is not looked at until then.
+    StallUntil(std::time::Instant),
 }
 
 /// One app or document, as the browser's end of the link knows it.
@@ -116,6 +138,8 @@ impl AppProcesses {
             breakpoints: HashMap::new(),
             break_everywhere: Vec::new(),
             profile_from_start: None,
+            faults: HashMap::new(),
+            fault_everywhere: Vec::new(),
         }
     }
 
@@ -154,6 +178,17 @@ impl AppProcesses {
             }
             _ => Vec::new(),
         };
+        let everywhere = &self.fault_everywhere;
+        let faults = self.faults.entry(origin.clone()).or_insert_with(|| {
+            let mut faults = platform_render::faults::Faults::default();
+            for given in everywhere {
+                if let Err(why) = faults.set(given) {
+                    eprintln!("--fault={given}: {why}");
+                }
+            }
+            Arc::new(Mutex::new(faults))
+        });
+        let faults = faults.clone();
         let running = self.by_origin.get(&origin).and_then(Weak::upgrade);
         let process = match running.filter(|process| process.link.alive.load(Ordering::Relaxed)) {
             Some(process) => process,
@@ -163,7 +198,7 @@ impl AppProcesses {
                     .storage_directory
                     .as_deref()
                     .and_then(|directory| broker::code_directory(directory, &origin));
-                let process = Arc::new(Process::spawn(origin.clone(), storage, code)?);
+                let process = Arc::new(Process::spawn(origin.clone(), storage, code, faults)?);
                 self.by_origin.insert(origin, Arc::downgrade(&process));
                 process
             }
@@ -190,6 +225,10 @@ impl AppProcesses {
         let is_document = matches!(program, Program::Document(_));
         // In place before the app runs anything, so that its start can
         // be held too.
+        let repeatable = !is_document && lock(&link.faults).repeatable;
+        if repeatable {
+            link.send(&ToApp::Repeatable { instance }, &[])?;
+        }
         let profiled = self.profile_from_start.filter(|_| program == Program::App);
         if profiled.is_some() {
             link.send(&ToApp::Profile { instance, on: true }, &[])?;
@@ -267,6 +306,17 @@ impl RunningApp {
     }
 
     /// Asks the app for everything it has been told since it started.
+    /// What the developer tools work on the app's origin with.
+    pub fn origin_tools(&self) -> OriginTools {
+        let (reading, acting) = (self.process.link.clone(), self.process.link.clone());
+        let instance = self.instance;
+        OriginTools {
+            faults: self.process.link.faults.clone(),
+            store: Box::new(move || reading.store_snapshot()),
+            act: Box::new(move |action| acting.act_for_tools(instance, action)),
+        }
+    }
+
     /// Starts or stops profiling the app.
     pub fn profile(&self, on: bool) {
         let instance = self.instance;
@@ -315,7 +365,12 @@ impl Drop for RunningApp {
 }
 
 impl Process {
-    fn spawn(origin: String, storage: OriginStorage, code: Option<PathBuf>) -> io::Result<Self> {
+    fn spawn(
+        origin: String,
+        storage: OriginStorage,
+        code: Option<PathBuf>,
+        faults: Faults,
+    ) -> io::Result<Self> {
         let (ours, theirs) = UnixStream::pair()?;
         let child = Command::new(app_binary())
             .stdin(Stdio::from(OwnedFd::from(theirs)))
@@ -330,15 +385,23 @@ impl Process {
                 alive: AtomicBool::new(true),
                 requests_in_flight: AtomicUsize::new(0),
                 code_awaited: Mutex::new(Vec::new()),
+                storage: Mutex::new(storage),
+                faults,
+                streams: Mutex::default(),
             }),
         };
         // The process cannot read files, so it is handed its origin's store.
-        process.link.send(&ToApp::Storage, &storage.encode())?;
+        let stored = lock(&process.link.storage).encode();
+        process.link.send(&ToApp::Storage, &stored)?;
+        let full = lock(&process.link.faults).storage_full;
+        if full {
+            process.link.send(&ToApp::StorageFull { full }, &[])?;
+        }
 
         let link = process.link.clone();
         std::thread::Builder::new()
             .name("app-process-reader".into())
-            .spawn(move || link.serve(ours, storage))?;
+            .spawn(move || link.serve(ours))?;
         Ok(process)
     }
 }
@@ -346,6 +409,82 @@ impl Process {
 impl Link {
     fn send(&self, message: &ToApp, payload: &[u8]) -> io::Result<()> {
         write_message(&mut *lock(&self.socket), message, payload)
+    }
+
+    /// The origin's store and kept code, for the developer tools.
+    fn store_snapshot(&self) -> StoreSnapshot {
+        let stored = lock(&self.storage);
+        let storage = stored.storage();
+        let kept = self
+            .code
+            .as_ref()
+            .and_then(|code| std::fs::read_dir(code).ok());
+        let sizes: Vec<u64> = kept
+            .into_iter()
+            .flatten()
+            .filter_map(|file| Some(file.ok()?.metadata().ok()?.len()))
+            .collect();
+        StoreSnapshot {
+            values: storage
+                .iter()
+                .map(|(key, value)| (key.to_owned(), value.to_vec()))
+                .collect(),
+            used: storage.size(),
+            quota: platform_host::storage::QUOTA,
+            code_files: sizes.len(),
+            code_bytes: sizes.iter().sum(),
+        }
+    }
+
+    /// Does what the developer tools ask for the origin. A change to the
+    /// store is made to what is kept and passed on to the process, whose
+    /// copy is what its apps read.
+    fn act_for_tools(&self, instance: InstanceId, action: ToolAction) -> Result<(), String> {
+        let edit = |key, set, value: &[u8]| {
+            let _ = self.send(&ToApp::StorageEdit { key, set }, value);
+        };
+        match action {
+            ToolAction::Set(key, value) => {
+                lock(&self.storage)
+                    .set_from_tools(key.clone(), value.clone())
+                    .map_err(|why| format!("It was not kept: {why}."))?;
+                edit(Some(key), true, &value);
+            }
+            ToolAction::Remove(key) => {
+                lock(&self.storage).remove(&key);
+                edit(Some(key), false, &[]);
+            }
+            ToolAction::Clear => {
+                lock(&self.storage).clear();
+                edit(None, false, &[]);
+            }
+            ToolAction::ClearCode => {
+                let kept = self
+                    .code
+                    .as_ref()
+                    .and_then(|code| std::fs::read_dir(code).ok());
+                for file in kept.into_iter().flatten().flatten() {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+            ToolAction::FaultsChanged => {
+                let full = lock(&self.faults).storage_full;
+                let _ = self.send(&ToApp::StorageFull { full }, &[]);
+            }
+            ToolAction::DropStream | ToolAction::StallStream(_) => {
+                let mut streams = lock(&self.streams);
+                let Some(stream) = streams.get_mut(&instance) else {
+                    return Err("This page has finished arriving: it has no connection.".into());
+                };
+                *stream = match action {
+                    ToolAction::StallStream(time) => {
+                        StreamFault::StallUntil(std::time::Instant::now() + time)
+                    }
+                    _ => StreamFault::Drop,
+                };
+            }
+        }
+        Ok(())
     }
 
     /// Where the compiled code of the app named `key` is kept.
@@ -358,6 +497,10 @@ impl Link {
     /// kept from the last time, if there is any, so that the app need not
     /// be compiled again.
     fn offer_code(&self, app: &[u8]) {
+        // The tools can have every app compiled afresh.
+        if lock(&self.faults).skip_code {
+            return;
+        }
         let key = code::key(app);
         let Some(file) = self.code_file(key) else {
             return;
@@ -423,23 +566,57 @@ impl Link {
                 }
             });
         let end = |complete| {
+            lock(&self.streams).remove(&instance);
             let _ = self.send(&ToApp::End { instance, complete }, &[]);
         };
         if reading.is_err() {
             return end(false);
         }
+        lock(&self.streams).insert(instance, StreamFault::Nothing);
+        // Looked in on this often, for what the tools ask of it.
+        let look = std::time::Duration::from_millis(100);
+        let mut silent = std::time::Duration::ZERO;
         loop {
-            let read = arriving.recv_timeout(SILENCE);
             if !lock(&self.apps).contains_key(&instance) {
+                lock(&self.streams).remove(&instance);
                 return;
             }
-            let sent = match read {
+            let asked = lock(&self.streams).get(&instance).copied();
+            match asked {
+                Some(StreamFault::Drop) => return end(false),
+                // What arrives waits unread, and its server with it.
+                Some(StreamFault::StallUntil(until)) if std::time::Instant::now() < until => {
+                    std::thread::sleep(look);
+                    continue;
+                }
+                _ => {}
+            }
+            let sent = match arriving.recv_timeout(look) {
                 Ok(Ok(piece)) if piece.is_empty() => return end(true),
-                Ok(Ok(piece)) => self.send(&ToApp::More { instance }, &piece),
-                // It broke off, or nothing has come for too long.
+                Ok(Ok(piece)) => {
+                    silent = std::time::Duration::ZERO;
+                    // Stalled while it was being waited for: it waits too.
+                    while matches!(
+                        lock(&self.streams).get(&instance),
+                        Some(StreamFault::StallUntil(until)) if std::time::Instant::now() < *until
+                    ) {
+                        std::thread::sleep(look);
+                    }
+                    self.send(&ToApp::More { instance }, &piece)
+                }
+                // Nothing yet: given up on when that has gone on too long.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    silent += look;
+                    if silent >= SILENCE {
+                        return end(false);
+                    }
+                    continue;
+                }
+                // It broke off.
                 Ok(Err(_)) | Err(_) => return end(false),
             };
             if sent.is_err() {
+                lock(&self.streams).remove(&instance);
                 return;
             }
         }
@@ -448,7 +625,7 @@ impl Link {
     /// Handles what the process sends until it goes. Everything read here
     /// comes from a process that runs code from the web: it is decoded
     /// strictly, and a process is taken at its word about nothing.
-    fn serve(self: Arc<Self>, mut reader: UnixStream, mut storage: OriginStorage) {
+    fn serve(self: Arc<Self>, mut reader: UnixStream) {
         while let Ok((message, payload)) = read_message::<FromApp>(&mut reader) {
             match message {
                 FromApp::Update { instance } => {
@@ -467,8 +644,8 @@ impl Link {
                 }
                 FromApp::WantsApp { instance, url } => self.clone().attach(instance, url, false),
                 FromApp::WantsIsland { instance, url } => self.clone().attach(instance, url, true),
-                FromApp::StorageSet { key } => storage.set(key, payload),
-                FromApp::StorageRemove { key } => storage.remove(&key),
+                FromApp::StorageSet { key } => lock(&self.storage).set(key, payload),
+                FromApp::StorageRemove { key } => lock(&self.storage).remove(&key),
                 FromApp::Compiled { key } => self.keep_code(key, &payload),
             }
         }
@@ -566,6 +743,35 @@ impl Link {
             );
             answer(link, Err(why.into()));
         };
+        // What the developer tools make of it, by the address it is for.
+        let address = broker::resolve(&self.origin, &request.url)
+            .map_or_else(|_| request.url.clone(), |uri| uri.to_string());
+        let fault = lock(&self.faults).for_request(&address);
+        let delay = match fault {
+            Some(Action::Fail) => {
+                return refuse(&self, &request, "made to fail by the developer tools");
+            }
+            Some(Action::Status(status)) => {
+                let by = ("x-answered-by".to_owned(), "the developer tools".to_owned());
+                let id = log.begin(Asked {
+                    initiator: Initiator::App,
+                    method: broker::method_name(request.method),
+                    url: &address,
+                    headers: request.headers.clone(),
+                    body: request.body.as_deref().unwrap_or_default(),
+                });
+                log.answered(id, status, vec![by.clone()]);
+                log.finished(id);
+                let response = platform_host::Response {
+                    status,
+                    headers: vec![by],
+                    body: Vec::new(),
+                };
+                return answer(&self, Ok(response));
+            }
+            Some(Action::Delay(time)) => std::time::Duration::from_millis(time),
+            None => std::time::Duration::ZERO,
+        };
         if self.requests_in_flight.fetch_add(1, Ordering::Relaxed) >= MAX_REQUESTS_IN_FLIGHT {
             self.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
             return refuse(&self, &request, "too many requests at once");
@@ -574,6 +780,8 @@ impl Link {
         let spawned = std::thread::Builder::new()
             .name("app-fetch".into())
             .spawn(move || {
+                // Held up here, before it is sent or shown as sent.
+                std::thread::sleep(delay);
                 let response = broker::fetch(&link.origin, request, &log);
                 link.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
                 answer(&link, response);
@@ -892,6 +1100,219 @@ mod tests {
             "None"
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_tools_change_an_origins_store_under_its_apps_and_can_have_it_full() {
+        let directory =
+            std::env::temp_dir().join(format!("browser-tools-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let any = |text: &str| text != "started";
+        let url = |query: &str| format!("https://one.example/a.wasm?{query}");
+        {
+            let mut processes = AppProcesses::new(Some(directory.clone()));
+            // One app stays, as the page whose tools these are.
+            let (app, mut updates) = processes
+                .start(
+                    Source::Whole(hostile()),
+                    &url("store=hello"),
+                    Program::App,
+                    NetworkLog::default(),
+                )
+                .unwrap();
+            while !matches!(next(&mut updates), AppUpdate::Commit(batch) if batch.len() == 1) {}
+            let tools = app.origin_tools();
+            let act = |action| (tools.act)(action);
+            let read = || (tools.store)();
+
+            let store = read();
+            assert_eq!(store.values, [("kept".to_owned(), b"hello".to_vec())]);
+            assert_eq!((store.used, store.quota), (9, 5 << 20));
+
+            // What the tools set is what the origin's apps then read.
+            act(ToolAction::Set("kept".into(), b"changed".to_vec())).unwrap();
+            act(ToolAction::Set("theme".into(), b"dark".to_vec())).unwrap();
+            assert_eq!(
+                shown(&mut processes, &url("stored"), any),
+                r#"Some("changed")"#
+            );
+            assert_eq!(read().values.len(), 2);
+            act(ToolAction::Remove("kept".into())).unwrap();
+            assert_eq!(shown(&mut processes, &url("stored"), any), "None");
+            // The limits hold for the tools too, and they are told why.
+            let refused = act(ToolAction::Set("big".into(), vec![0; 6 << 20])).unwrap_err();
+            assert!(refused.contains("the store is full"), "{refused}");
+            assert_eq!(read().values.len(), 1);
+
+            // Made full, it takes nothing from an app, which is told so.
+            lock(&tools.faults).storage_full = true;
+            act(ToolAction::FaultsChanged).unwrap();
+            let told = shown(&mut processes, &url("store=more"), any);
+            assert!(told.starts_with("Err(") && told.contains("full"), "{told}");
+            assert_eq!(shown(&mut processes, &url("stored"), any), "None");
+            lock(&tools.faults).storage_full = false;
+            act(ToolAction::FaultsChanged).unwrap();
+            assert_eq!(shown(&mut processes, &url("store=more"), any), "Ok(())");
+
+            // A page that has arrived has no connection to drop.
+            assert!(act(ToolAction::DropStream).is_err());
+
+            act(ToolAction::Clear).unwrap();
+            assert_eq!(shown(&mut processes, &url("stored"), any), "None");
+            assert_eq!(read().values, []);
+            act(ToolAction::Set("theme".into(), b"light".to_vec())).unwrap();
+        }
+        // And it is what is kept: a new browser finds the store as left.
+        let mut processes = AppProcesses::new(Some(directory.clone()));
+        let (app, _updates) = processes
+            .start(
+                Source::Whole(hostile()),
+                &url("stored"),
+                Program::App,
+                NetworkLog::default(),
+            )
+            .unwrap();
+        let store = (app.origin_tools().store)();
+        assert_eq!(store.values, [("theme".to_owned(), b"light".to_vec())]);
+        drop(app);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_tools_have_requests_fail_be_answered_or_be_late() {
+        let (own, own_saw) = serve("own data", String::new());
+        let mut processes = AppProcesses::new(None);
+        // From the command line, for every origin, before anything starts.
+        processes.fault_everywhere = vec!["/data 503".into(), "nonsense".into()];
+        let answered = |text: &str| text.starts_with("7: ");
+        let log = NetworkLog::default();
+        let (app, mut updates) = processes
+            .start(
+                Source::Whole(hostile()),
+                &format!("{own}/app.wasm?fetch=/data"),
+                Program::App,
+                log.clone(),
+            )
+            .unwrap();
+        let mut tree = platform_host::Tree::new();
+        let text = loop {
+            if let AppUpdate::Commit(batch) = next(&mut updates) {
+                tree.apply(batch).unwrap();
+            }
+            let text = tree.node(1).unwrap().text.clone();
+            if answered(&text) {
+                break text;
+            }
+        };
+        // Answered by the browser, and shown in the page's Network as such.
+        assert_eq!(text, "7: 503 ");
+        let exchanges = log.exchanges();
+        assert_eq!(exchanges.len(), 1);
+        let answer = exchanges[0].answer.as_ref().unwrap();
+        assert_eq!(answer.status, 503);
+        assert_eq!(answer.headers[0].1, "the developer tools");
+
+        let tools = app.origin_tools();
+        let run = |processes: &mut AppProcesses| {
+            shown(processes, &format!("{own}/app.wasm?fetch=/data"), answered)
+        };
+        lock(&tools.faults).set("/data fail").unwrap();
+        assert_eq!(
+            run(&mut processes),
+            "7: refused: made to fail by the developer tools"
+        );
+        assert_eq!(*lock(&own_saw), [] as [&str; 0], "nothing was sent");
+
+        lock(&tools.faults).set("* delay 400").unwrap();
+        lock(&tools.faults).rules.remove(0);
+        let began = std::time::Instant::now();
+        assert_eq!(run(&mut processes), "7: 200 own data");
+        assert!(began.elapsed() >= std::time::Duration::from_millis(400));
+
+        lock(&tools.faults).rules.clear();
+        assert_eq!(run(&mut processes), "7: 200 own data");
+        assert_eq!(lock(&own_saw).len(), 2);
+    }
+
+    #[test]
+    fn the_tools_have_apps_start_with_the_same_random_numbers_and_clock() {
+        let mut processes = AppProcesses::new(None);
+        let any = |text: &str| text != "started";
+        let url = "https://one.example/a.wasm?random-and-time";
+        // As a rule no two starts are given the same.
+        let usual = [(); 2].map(|()| shown(&mut processes, url, any));
+        assert_ne!(usual[0], usual[1]);
+
+        processes.fault_everywhere = vec!["repeatable".into()];
+        let url = "https://two.example/a.wasm?random-and-time";
+        let same = [(); 2].map(|()| shown(&mut processes, url, any));
+        assert_eq!(same[0], same[1]);
+        assert!(same[0].ends_with(", 1 ms apart"), "{}", same[0]);
+    }
+
+    #[test]
+    fn the_tools_stall_and_drop_a_live_pages_connection() {
+        use platform_host::document::Format;
+        /// A document that arrives a piece at a time, as it is sent here.
+        struct Arriving(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+        impl Read for Arriving {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(piece) => self.1 = piece,
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let length = self.1.len().min(buffer.len());
+                buffer[..length].copy_from_slice(&self.1[..length]);
+                self.1.drain(..length);
+                Ok(length)
+            }
+        }
+        let mut processes = AppProcesses::new(None);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (document, mut updates) = processes
+            .start(
+                Source::Arriving(Box::new(Arriving(receiver, Vec::new()))),
+                "http://localhost/page",
+                Program::Document(Format::Text),
+                NetworkLog::default(),
+            )
+            .unwrap();
+        let mut commit = || loop {
+            match next(&mut updates) {
+                AppUpdate::Commit(_) => break,
+                AppUpdate::Said(..) => {}
+                other => panic!("expected a commit, got {other:?}"),
+            }
+        };
+        sender
+            .send(b"document 1\n\"0\" name=count\n".to_vec())
+            .unwrap();
+        commit();
+        let tools = document.origin_tools();
+
+        // Stalled, what its server sends waits; it is shown when that ends.
+        let stall = std::time::Duration::from_millis(600);
+        (tools.act)(ToolAction::StallStream(stall)).unwrap();
+        let began = std::time::Instant::now();
+        sender.send(b"set count \"1\"\n".to_vec()).unwrap();
+        commit();
+        assert!(began.elapsed() >= stall, "{:?}", began.elapsed());
+
+        // Dropped, the page is told it lost its server, though the server
+        // has said nothing of the kind.
+        (tools.act)(ToolAction::DropStream).unwrap();
+        loop {
+            match next(&mut updates) {
+                AppUpdate::Lost => break,
+                AppUpdate::Said(..) | AppUpdate::Notice(_) | AppUpdate::Commit(_) => {}
+                other => panic!("expected the connection to be lost, got {other:?}"),
+            }
+        }
+        // After which there is no connection to do anything to.
+        assert!((tools.act)(ToolAction::DropStream).is_err());
+        drop(sender);
     }
 
     #[test]

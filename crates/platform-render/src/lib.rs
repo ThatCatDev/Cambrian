@@ -7,6 +7,7 @@
 mod console_pane;
 mod debugger_pane;
 mod devtools;
+pub mod faults;
 mod find;
 mod history;
 mod history_pane;
@@ -14,6 +15,7 @@ pub mod network;
 mod network_pane;
 mod performance_pane;
 mod select;
+mod storage_pane;
 mod surface;
 pub mod text_edit;
 
@@ -207,6 +209,8 @@ pub struct AppView {
     ask_session: Box<dyn Fn()>,
     /// Starts or stops profiling the app.
     send_profile: Box<dyn Fn(bool)>,
+    /// What the tools work on the page's origin with.
+    origin_tools: Option<std::rc::Rc<faults::OriginTools>>,
     /// What starting and running the app has cost.
     performance: performance_pane::Measures,
     /// What the session is wanted for, when it comes.
@@ -304,6 +308,7 @@ impl AppView {
             past: None,
             ask_session: Box::new(|| {}),
             send_profile: Box::new(|_| {}),
+            origin_tools: None,
             performance: Default::default(),
             session_for: Vec::new(),
             session: None,
@@ -341,6 +346,12 @@ impl AppView {
     pub fn set_debugger(&mut self, debugged: bool, send: Box<dyn Fn(platform_host::DebugCommand)>) {
         self.debugging = Some(debugged);
         self.send_debug = send;
+    }
+
+    /// Gives the tools what they work on the page's origin with: its
+    /// store, and what is made to go wrong for it.
+    pub fn set_origin_tools(&mut self, tools: faults::OriginTools) {
+        self.origin_tools = Some(std::rc::Rc::new(tools));
     }
 
     /// Says how the app is told to start or stop being profiled.
