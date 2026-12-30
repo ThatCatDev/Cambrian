@@ -215,31 +215,59 @@ A compiled stream can do the same: a frame says where events go, each later fram
 
 ## Easing a change
 
-A page changes by having a node's style set again, or by the pointer coming to a node that has a `hover:` style. Either way the node jumps to its new look unless it says how long it should take:
+A page changes by having a node's style set again, or by the pointer coming to a node that has a `hover:` style. Either way the node jumps to its new look unless it says how long it should take. And a node can change by itself, with nobody setting anything, if it has an animation.
 
 ```text
 row name=row-6 padding=12,16 corner-radius=10 hover:background=#f3f5f8
     transition=140 appear=260 { … }
+
+box width=12 height=12 corner-radius=6 background=#17692e
+    animation="1100 forever alternate; 100% opacity=0.25" { }
 ```
 
 | Style | What it does |
 | --- | --- |
-| `transition=MS` | When the node's background, border colour, text colour, opacity, corner radius or border width change, it is drawn part of the way there on each frame for that many milliseconds. |
+| `transition=MS` | When what can be eased (below) changes, the node is drawn part of the way there on each frame for that many milliseconds. At most ten seconds. |
 | `appear=MS` | The node fades in over that many milliseconds when it is first drawn. |
+| `animation="…"` | The node passes through a run of frames by itself: once, a number of times, or for as long as it is there. |
+| `offset-x=PX`, `offset-y=PX` | Draws the node that far right of, and below, where it is laid out. Nothing else moves. It is what a transition or an animation changes to move something. |
+
+**What can be eased or put in a frame:** `background`, `border-color`, `text-color`, `opacity`, `corner-radius`, `border-width`, `offset-x`, `offset-y`, and `width` and `height` when they are in pixels. The offsets move the node alone; a width or height moves what is around it, as setting one always does. A node cannot be turned or scaled: the browser cannot draw that yet.
 
 ![A node easing from one look to another](images/transition.svg)
 
-Nothing more is sent to make it happen. A server still sends `set status "Done" background=#efe6fb`, an app still sets a style and commits, and a compiled stream holds the same two properties among a node's styles; the frames in between are the browser's. That is also why it costs the page nothing while it runs: no code is called and no request is made.
+### Animations
+
+```text
+animation="DURATION [forever | xN] [alternate]; AT% name=value …; AT% name=value …"
+```
+
+- **`DURATION`** is how long one run takes, in milliseconds: at least 50, at most a minute.
+- **`forever`** runs for as long as the node is there; **`x3`** runs three times and comes to rest. With neither it runs once.
+- **`alternate`** has every second run go backwards, so that the end of one run is the start of the next.
+- Each **frame** says how far through a run it is and what the node looks like there. The node goes evenly from each frame to the next. What a frame does not say is as the node's own style has it, and so is the node before the first frame and after the last: `0%` and `100%` need writing only when they differ from that. At most 32 frames.
+
+```text
+// Three dots, each a little after the last.
+box … animation="900 forever; 0% offset-y=0; 25% offset-y=-8; 50% offset-y=0" { }
+box … animation="900 forever; 15% offset-y=0; 40% offset-y=-8; 65% offset-y=0" { }
+
+// A bar that fills, then fades.
+box width=0 … animation="4000 forever; 80% width=672; 100% width=672 opacity=0" { }
+```
+
+An animation starts when its node first shows, and afresh when another is set on it; a live page's server stops one by setting `animation` to one that has ended, or by replacing the node.
+
+Nothing more is sent to make any of this happen. A server still sends `set status "Done" background=#efe6fb`, an app still sets a style and commits, and a compiled stream holds the same properties among a node's styles; the frames in between are the browser's. No code is called and no request is made while something moves.
 
 What is promised:
 
-- **Only how a node is painted is eased**, never where it is or how big. Nothing is laid out again for a frame of a transition, so a page cannot make the browser slow by easing.
 - **A change part way through sets off from where the node has got to**, not from where it began.
-- **At most ten seconds**, whatever is asked for.
-- **A user who has asked their system for less motion sees none**: the node is drawn as it is to end up.
+- **A user who has asked their system for less motion sees none**: every node is drawn as its own style has it.
 - **The pressed look (`active:`) is not eased**: a press shows at once.
+- **A page that animates for ever is drawn for ever**, sixty times a second, while its tab is the one showing. That is the page's choice and its cost.
 
-`examples/live-go/tracker` uses both: a new row and a new comment fade in, a status badge eases to its new colours when somebody moves the issue, and buttons ease under the pointer.
+`/animations.page` on the example server shows each of these. `examples/live-go/tracker` uses the first two: a new row and a new comment fade in, a status badge eases to its new colours when somebody moves the issue, and buttons ease under the pointer.
 
 ## Finding what is wrong
 

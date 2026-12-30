@@ -1,10 +1,11 @@
 //! Easing a node from one look to another.
 //!
 //! A node with `transition` in its style does not jump when its colours,
-//! opacity, corner radius or border width change: it is drawn part of the
-//! way there on each frame until the time is up. One with `appear` fades
-//! in when it is first drawn. Nothing else about a node is eased, so
-//! nothing is ever laid out twice for the sake of this.
+//! opacity, corner radius, border width, offset or size in pixels change:
+//! it is drawn part of the way there on each frame until the time is up.
+//! One with `appear` fades in when it is first drawn. One with an
+//! `animation` passes through that animation's frames by itself, once, a
+//! number of times, or for as long as it is there.
 //!
 //! What is kept is what was last aimed for. A change is noticed by
 //! comparing that with what the node's style asks for now, which is why
@@ -14,10 +15,14 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use platform_host::{Color, Node, NodeId, StyleProp};
+use platform_host::{Animation, Color, Keyframe, Length, Node, NodeId, StyleProp};
 
-/// The longest a node may take over it, whatever was asked.
+/// The longest a node may take over a change, whatever was asked.
 const LONGEST: Duration = Duration::from_secs(10);
+/// The shortest and longest one run of an animation may be.
+const RUN: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(60));
+/// The most frames of an animation that are looked at.
+const FRAMES: usize = 32;
 
 /// The parts of a node's look that can be eased.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -28,6 +33,11 @@ pub struct Look {
     pub opacity: Option<f32>,
     pub corner_radius: Option<f32>,
     pub border_width: Option<f32>,
+    pub offset_x: Option<f32>,
+    pub offset_y: Option<f32>,
+    /// In pixels; a size said any other way is not eased.
+    pub width: Option<f32>,
+    pub height: Option<f32>,
 }
 
 /// Whether a property is one of those a [`Look`] holds.
@@ -40,11 +50,22 @@ pub fn eased(prop: &StyleProp) -> bool {
             | StyleProp::Opacity(_)
             | StyleProp::CornerRadius(_)
             | StyleProp::BorderWidth(_)
+            | StyleProp::OffsetX(_)
+            | StyleProp::OffsetY(_)
+            | StyleProp::Width(Length::Px(_))
+            | StyleProp::Height(Length::Px(_))
     )
 }
 
 fn channels(colour: Color) -> [f32; 4] {
     [colour.r, colour.g, colour.b, colour.a].map(|channel| f32::from(channel) / 255.0)
+}
+
+fn pixels(length: Length) -> Option<f32> {
+    match length {
+        Length::Px(pixels) => finite(pixels),
+        _ => None,
+    }
 }
 
 fn finite(value: f32) -> Option<f32> {
@@ -63,6 +84,10 @@ impl Look {
                 StyleProp::Opacity(opacity) => look.opacity = finite(opacity),
                 StyleProp::CornerRadius(radius) => look.corner_radius = finite(radius),
                 StyleProp::BorderWidth(width) => look.border_width = finite(width),
+                StyleProp::OffsetX(by) => look.offset_x = finite(by),
+                StyleProp::OffsetY(by) => look.offset_y = finite(by),
+                StyleProp::Width(width) => look.width = pixels(width),
+                StyleProp::Height(height) => look.height = pixels(height),
                 _ => {}
             }
         }
@@ -104,8 +129,86 @@ impl Look {
             opacity: number(self.opacity, to.opacity, 1.0),
             corner_radius: number(self.corner_radius, to.corner_radius, 0.0),
             border_width: number(self.border_width, to.border_width, 0.0),
+            offset_x: number(self.offset_x, to.offset_x, 0.0),
+            offset_y: number(self.offset_y, to.offset_y, 0.0),
+            // A size that is not in pixels at both ends cannot be gone
+            // between without laying the page out to find it.
+            width: match (self.width, to.width) {
+                (Some(_), Some(_)) => number(self.width, to.width, 0.0),
+                _ => to.width,
+            },
+            height: match (self.height, to.height) {
+                (Some(_), Some(_)) => number(self.height, to.height, 0.0),
+                _ => to.height,
+            },
         }
     }
+
+    /// The look with what a frame says laid over it.
+    fn with(mut self, frame: &Keyframe) -> Self {
+        let over = |own: &mut Option<f32>, said: Option<f32>| {
+            if let Some(said) = said.and_then(finite) {
+                *own = Some(said);
+            }
+        };
+        let colour = |own: &mut Option<[f32; 4]>, said: Option<Color>| {
+            if let Some(said) = said {
+                *own = Some(channels(said));
+            }
+        };
+        colour(&mut self.background, frame.background);
+        colour(&mut self.border_color, frame.border_color);
+        colour(&mut self.text_color, frame.text_color);
+        over(&mut self.opacity, frame.opacity);
+        over(&mut self.corner_radius, frame.corner_radius);
+        over(&mut self.border_width, frame.border_width);
+        over(&mut self.offset_x, frame.offset_x);
+        over(&mut self.offset_y, frame.offset_y);
+        over(&mut self.width, frame.width);
+        over(&mut self.height, frame.height);
+        self
+    }
+}
+
+/// How a node whose own look is `own` is drawn `passed` into `animation`,
+/// and whether the animation has more to do.
+fn animated(own: Look, animation: &Animation, passed: Duration) -> (Look, bool) {
+    let run = Duration::from_millis(u64::from(animation.duration)).clamp(RUN.0, RUN.1);
+    let runs = passed.as_secs_f64() / run.as_secs_f64();
+    if animation.repeat != 0 && runs >= f64::from(animation.repeat) {
+        return (own, false);
+    }
+    // How far through this run, turned round on every second one if the
+    // animation goes there and back.
+    let mut along = runs.fract() as f32;
+    if animation.alternate && (runs as u64) % 2 == 1 {
+        along = 1.0 - along;
+    }
+    // The frames in order, between the node's own look at either end.
+    let mut frames: Vec<&Keyframe> = animation
+        .frames
+        .iter()
+        .take(FRAMES)
+        .filter(|frame| (0.0..=1.0).contains(&frame.at))
+        .collect();
+    frames.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let (mut before, mut after) = ((0.0, own), (1.0, own));
+    for frame in frames {
+        let stop = (frame.at, own.with(frame));
+        match frame.at <= along {
+            true => before = stop,
+            false => {
+                after = stop;
+                break;
+            }
+        }
+    }
+    let span = after.0 - before.0;
+    let between = match span > 0.0 {
+        true => (along - before.0) / span,
+        false => 0.0,
+    };
+    (before.1.towards(after.1, between), true)
 }
 
 /// Fast at first and settling: the same curve the browser's own bar uses.
@@ -118,6 +221,8 @@ struct Moving {
     to: Look,
     since: Instant,
     lasts: Duration,
+    /// The animation the node was last seen to have, and when it began.
+    animation: Option<(Animation, Instant)>,
 }
 
 impl Moving {
@@ -147,9 +252,12 @@ pub struct Motion {
 impl Motion {
     /// Whether `node` eases at all. One that does not is drawn as ever.
     pub fn concerns(node: &Node) -> bool {
-        node.style
-            .iter()
-            .any(|prop| matches!(prop, StyleProp::Transition(_) | StyleProp::Appear(_)))
+        node.style.iter().any(|prop| {
+            matches!(
+                prop,
+                StyleProp::Transition(_) | StyleProp::Appear(_) | StyleProp::Animation(_)
+            )
+        })
     }
 
     /// Notes the pointer coming to a node or leaving it.
@@ -187,19 +295,35 @@ impl Motion {
                 to,
                 since: now,
                 lasts: appear,
+                animation: None,
             }
         });
         if moving.to != to {
-            *moving = Moving {
-                from: moving.at(now).0,
-                to,
-                since: now,
-                lasts: transition,
-            };
+            moving.from = moving.at(now).0;
+            moving.to = to;
+            moving.since = now;
+            moving.lasts = transition;
         }
-        match still {
-            true => (to, false),
-            false => moving.at(now),
+        // An animation begins when it is first seen, and afresh when it
+        // is another.
+        let wanted = node.style.iter().rev().find_map(|prop| match prop {
+            StyleProp::Animation(animation) => Some(animation),
+            _ => None,
+        });
+        if moving.animation.as_ref().map(|(running, _)| running) != wanted {
+            moving.animation = wanted.map(|animation| (animation.clone(), now));
+        }
+        if still {
+            return (to, false);
+        }
+        let (look, easing) = moving.at(now);
+        match &moving.animation {
+            Some((animation, began)) => {
+                let (look, running) =
+                    animated(look, animation, now.saturating_duration_since(*began));
+                (look, easing || running)
+            }
+            None => (look, easing),
         }
     }
 
@@ -325,6 +449,106 @@ mod tests {
             Look::of([[StyleProp::Opacity(f32::NAN)].as_slice()])
                 .opacity
                 .is_none()
+        );
+    }
+
+    fn frame(at: f32, opacity: f32) -> Keyframe {
+        Keyframe {
+            at,
+            background: None,
+            border_color: None,
+            text_color: None,
+            opacity: Some(opacity),
+            corner_radius: None,
+            border_width: None,
+            offset_x: None,
+            offset_y: None,
+            width: None,
+            height: None,
+        }
+    }
+
+    #[test]
+    fn an_animation_passes_through_its_frames_and_can_go_on_for_ever() {
+        let mut motion = Motion::default();
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let pulse = |repeat, alternate| {
+            node(vec![
+                StyleProp::Opacity(1.0),
+                StyleProp::OffsetX(10.0),
+                StyleProp::Animation(Animation {
+                    duration: 1000,
+                    repeat,
+                    alternate,
+                    frames: vec![frame(0.5, 0.0)],
+                }),
+            ])
+        };
+        let opacity = |motion: &mut Motion, node: &Node, at| {
+            let (look, moving) = motion.look(1, node, false, at);
+            (look.opacity.unwrap(), moving)
+        };
+
+        // Its own look at either end of a run, the frame's in the middle,
+        // and evenly between; what the frame does not say stays put.
+        let for_ever = pulse(0, false);
+        assert_eq!(opacity(&mut motion, &for_ever, start), (1.0, true));
+        assert_eq!(opacity(&mut motion, &for_ever, after(250)), (0.5, true));
+        assert_eq!(opacity(&mut motion, &for_ever, after(500)), (0.0, true));
+        assert_eq!(opacity(&mut motion, &for_ever, after(750)), (0.5, true));
+        assert_eq!(
+            motion.look(1, &for_ever, false, after(750)).0.offset_x,
+            Some(10.0)
+        );
+        // An hour on it is still going.
+        assert!(opacity(&mut motion, &for_ever, after(3_600_250)).1);
+
+        // Another animation starts afresh; a counted one comes to rest.
+        let twice = pulse(2, false);
+        assert_eq!(opacity(&mut motion, &twice, after(4_000_000)), (1.0, true));
+        assert_eq!(opacity(&mut motion, &twice, after(4_001_250)), (0.5, true));
+        assert_eq!(opacity(&mut motion, &twice, after(4_002_000)), (1.0, false));
+
+        // Asked for less motion, the node is as its own style has it.
+        let (look, moving) = motion.look(1, &for_ever, true, after(4_002_500));
+        assert!(!moving && look.opacity == Some(1.0));
+    }
+
+    #[test]
+    fn every_second_run_can_go_backwards_and_sizes_are_gone_between() {
+        let own = Look {
+            width: Some(100.0),
+            ..Look::default()
+        };
+        let grow = Animation {
+            duration: 1000,
+            repeat: 0,
+            alternate: true,
+            frames: vec![Keyframe {
+                width: Some(200.0),
+                opacity: None,
+                ..frame(1.0, 0.0)
+            }],
+        };
+        let width = |millis| {
+            animated(own, &grow, Duration::from_millis(millis))
+                .0
+                .width
+                .unwrap()
+        };
+        assert_eq!(width(500), 150.0);
+        // The second run comes back the way the first went.
+        assert_eq!(width(1250), 175.0);
+        assert_eq!(width(1750), 125.0);
+        // A run is never shorter than the least, whatever was asked.
+        let frantic = Animation {
+            duration: 0,
+            ..grow.clone()
+        };
+        assert_eq!(
+            animated(own, &frantic, Duration::from_millis(25)).0.width,
+            Some(150.0)
         );
     }
 }

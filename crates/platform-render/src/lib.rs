@@ -1674,6 +1674,15 @@ fn pixels(value: f32) -> gpui::Pixels {
     })
 }
 
+/// A distance that may be either way, and is never not a number.
+fn signed(value: f32) -> gpui::Pixels {
+    px(if value.is_finite() {
+        value.clamp(-1_000_000.0, 1_000_000.0)
+    } else {
+        0.0
+    })
+}
+
 fn unit(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
@@ -1708,6 +1717,18 @@ fn eased<S: Styled>(mut target: S, look: motion::Look, zoom: f32) -> S {
     }
     if let Some(radius) = look.corner_radius {
         target = target.rounded(pixels(radius) * zoom);
+    }
+    if let Some(by) = look.offset_x {
+        target = target.left(signed(by) * zoom);
+    }
+    if let Some(by) = look.offset_y {
+        target = target.top(signed(by) * zoom);
+    }
+    if let Some(width) = look.width {
+        target = target.w(pixels(width) * zoom);
+    }
+    if let Some(height) = look.height {
+        target = target.h(pixels(height) * zoom);
     }
     if let Some(width) = look.border_width {
         let width = pixels(width) * zoom;
@@ -1781,7 +1802,10 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
             StyleProp::CornerRadius(radius) => target.rounded(scaled(radius)),
             StyleProp::Opacity(opacity) => target.opacity(unit(opacity)),
             // How long a change takes is not itself a look: see `motion`.
-            StyleProp::Transition(_) | StyleProp::Appear(_) => target,
+            StyleProp::Transition(_) | StyleProp::Appear(_) | StyleProp::Animation(_) => target,
+            // Drawn away from where it is laid out, which moves nothing else.
+            StyleProp::OffsetX(by) => target.left(signed(by) * zoom),
+            StyleProp::OffsetY(by) => target.top(signed(by) * zoom),
             StyleProp::Cursor(Cursor::Default) => target.cursor_default(),
             StyleProp::Cursor(Cursor::Pointer) => target.cursor_pointer(),
             StyleProp::Cursor(Cursor::Text) => target.cursor_text(),

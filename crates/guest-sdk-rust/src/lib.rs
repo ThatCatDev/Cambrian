@@ -55,13 +55,14 @@ pub mod bindings {
 
 pub use bindings::browser::ui::http::{Method, Request, Response};
 pub use bindings::browser::ui::types::{
-    Align, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
-    InteractionState, Justify, Length, NodeKind, PathSegment, Point, Rectangle, Role, Semantics,
-    Size, StrokedPath, StyleProp, TextAlign, TextLine,
+    Align, Animation, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
+    InteractionState, Justify, Keyframe, Length, NodeKind, PathSegment, Point, Rectangle, Role,
+    Semantics, Size, StrokedPath, StyleProp, TextAlign, TextLine,
 };
 pub use draw::{Drawing, Path, Pointer, pt};
 pub use element::{
-    Element, Style, Styled, auto, div, fraction, rgb, rgba, scroll, surface, text, text_input,
+    Animate, Element, Frame, Style, Styled, animation, auto, div, fraction, rgb, rgba, scroll,
+    surface, text, text_input,
 };
 pub use reconcile::{Context, Render};
 
@@ -154,7 +155,7 @@ pub mod console {
 pub mod prelude {
     pub use crate::{
         Context, Drawing, Element, Path, Point, Pointer, Render, Request, Response, Role, Size,
-        Styled, auto, div, fraction, pt, rgb, rgba, scroll, surface, text, text_input,
+        Styled, animation, auto, div, fraction, pt, rgb, rgba, scroll, surface, text, text_input,
     };
 }
 

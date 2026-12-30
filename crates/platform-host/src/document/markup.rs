@@ -125,8 +125,8 @@ use std::collections::HashMap;
 use super::{AppLine, Island, Start};
 use crate::tree::{Mutation, NodeId, ROOT};
 use crate::{
-    Align, Color, Cursor, Direction, Edges, EventKind, InteractionState, Justify, Length, NodeKind,
-    Role, Semantics, StyleProp, TextAlign,
+    Align, Animation, Color, Cursor, Direction, Edges, EventKind, InteractionState, Justify,
+    Keyframe, Length, NodeKind, Role, Semantics, StyleProp, TextAlign,
 };
 
 /// The most nodes in a document.
@@ -1210,6 +1210,9 @@ pub fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
         "text-weight" => StyleProp::TextWeight(value.parse().ok()?),
         "transition" => StyleProp::Transition(value.parse().ok()?),
         "appear" => StyleProp::Appear(value.parse().ok()?),
+        "offset-x" => StyleProp::OffsetX(number(value)?),
+        "offset-y" => StyleProp::OffsetY(number(value)?),
+        "animation" => StyleProp::Animation(animation(value)?),
         "text-align" => StyleProp::TextAlign(match value {
             "start" => TextAlign::Start,
             "center" => TextAlign::Center,
@@ -1295,6 +1298,9 @@ pub fn style_text(prop: &StyleProp) -> (&'static str, String) {
         StyleProp::Opacity(opacity) => ("opacity", opacity.to_string()),
         StyleProp::Transition(lasts) => ("transition", lasts.to_string()),
         StyleProp::Appear(lasts) => ("appear", lasts.to_string()),
+        StyleProp::OffsetX(by) => ("offset-x", by.to_string()),
+        StyleProp::OffsetY(by) => ("offset-y", by.to_string()),
+        StyleProp::Animation(animation) => ("animation", animation_text(animation)),
         StyleProp::Cursor(cursor) => (
             "cursor",
             word(match cursor {
@@ -1315,6 +1321,121 @@ pub fn style_text(prop: &StyleProp) -> (&'static str, String) {
             }),
         ),
     }
+}
+
+/// Reads an animation as markup writes one: how long a run takes, in
+/// milliseconds, then `forever` or `x3` for how many runs (one, if neither)
+/// and `alternate` if every second run goes backwards; then a frame after
+/// each `;`, which is how far through a run it is and what the node looks
+/// like there.
+///
+/// ```text
+/// animation="1200 forever alternate; 0% opacity=1; 100% opacity=0.3 offset-y=-4"
+/// ```
+fn animation(value: &str) -> Option<Animation> {
+    let mut parts = value.split(';').map(str::trim);
+    let mut head = parts.next()?.split_whitespace();
+    let mut animation = Animation {
+        duration: head.next()?.parse().ok()?,
+        repeat: 1,
+        alternate: false,
+        frames: Vec::new(),
+    };
+    for word in head {
+        match word {
+            "forever" => animation.repeat = 0,
+            "alternate" => animation.alternate = true,
+            times => {
+                animation.repeat = times.strip_prefix('x')?.parse().ok()?;
+                // Nought is how `forever` is kept, not something to write.
+                if animation.repeat == 0 {
+                    return None;
+                }
+            }
+        }
+    }
+    for part in parts {
+        let mut words = part.split_whitespace();
+        let at = number(words.next()?.strip_suffix('%')?)? / 100.0;
+        if !(0.0..=1.0).contains(&at) {
+            return None;
+        }
+        let mut frame = Keyframe {
+            at,
+            background: None,
+            border_color: None,
+            text_color: None,
+            opacity: None,
+            corner_radius: None,
+            border_width: None,
+            offset_x: None,
+            offset_y: None,
+            width: None,
+            height: None,
+        };
+        for said in words {
+            let (name, value) = said.split_once('=')?;
+            match name {
+                "background" => frame.background = Some(color(value)?),
+                "border-color" => frame.border_color = Some(color(value)?),
+                "text-color" => frame.text_color = Some(color(value)?),
+                "opacity" => frame.opacity = Some(number(value)?),
+                "corner-radius" => frame.corner_radius = Some(number(value)?),
+                "border-width" => frame.border_width = Some(number(value)?),
+                "offset-x" => frame.offset_x = Some(number(value)?),
+                "offset-y" => frame.offset_y = Some(number(value)?),
+                "width" => frame.width = Some(number(value)?),
+                "height" => frame.height = Some(number(value)?),
+                _ => return None,
+            }
+        }
+        animation.frames.push(frame);
+    }
+    (!animation.frames.is_empty()).then_some(animation)
+}
+
+fn animation_text(animation: &Animation) -> String {
+    let colour = |colour: &Color| match colour.a {
+        255 => format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b),
+        alpha => format!(
+            "#{:02x}{:02x}{:02x}{alpha:02x}",
+            colour.r, colour.g, colour.b
+        ),
+    };
+    let mut text = animation.duration.to_string();
+    match animation.repeat {
+        0 => text.push_str(" forever"),
+        1 => {}
+        times => text.push_str(&format!(" x{times}")),
+    }
+    if animation.alternate {
+        text.push_str(" alternate");
+    }
+    for frame in &animation.frames {
+        text.push_str(&format!("; {}%", frame.at * 100.0));
+        let mut say = |name: &str, value: Option<String>| {
+            if let Some(value) = value {
+                text.push_str(&format!(" {name}={value}"));
+            }
+        };
+        say("background", frame.background.as_ref().map(colour));
+        say("border-color", frame.border_color.as_ref().map(colour));
+        say("text-color", frame.text_color.as_ref().map(colour));
+        say("opacity", frame.opacity.map(|value| value.to_string()));
+        say(
+            "corner-radius",
+            frame.corner_radius.map(|value| value.to_string()),
+        );
+        say(
+            "border-width",
+            frame.border_width.map(|value| value.to_string()),
+        );
+        say("offset-x", frame.offset_x.map(|value| value.to_string()));
+        say("offset-y", frame.offset_y.map(|value| value.to_string()));
+        say("width", frame.width.map(|value| value.to_string()));
+        say("height", frame.height.map(|value| value.to_string()));
+    }
+    text
 }
 
 fn number(value: &str) -> Option<f32> {
@@ -1407,6 +1528,13 @@ mod tests {
             ("text-align", "center"),
             ("transition", "160"),
             ("appear", "240"),
+            ("offset-x", "-12"),
+            ("offset-y", "4.5"),
+            (
+                "animation",
+                "1200 forever alternate; 0% opacity=1; 50% background=#ff000080 offset-y=-4; 100% opacity=0.25",
+            ),
+            ("animation", "300 x3; 100% corner-radius=12"),
         ] {
             let prop = style_prop(name, value).unwrap();
             assert_eq!(style_text(&prop), (name, value.to_owned()));

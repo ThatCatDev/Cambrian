@@ -58,7 +58,7 @@ Five kinds of node:
 
 On each node an app can set: text, a style, styles for hover / active / focus, what it is for assistive technology (role and label), a link, and which events it wants to hear.
 
-A style can also say how long the node takes over a change: `transition` eases its colours, opacity, corner radius and border width whenever they are set again or the pointer comes or goes, and `appear` fades it in when it first shows. The app does nothing over time for either; it sets the style and the browser draws the frames between. In the Rust SDK they are `.transition(ms)` and `.appear(ms)`. [Documents](documents.md#easing-a-change) has the rules and a picture.
+A style can also say how the node changes over time: `transition` eases its colours, opacity, corners, border, offset and pixel size whenever they are set again or the pointer comes or goes; `appear` fades it in when it first shows; and `animation` has it pass through a run of frames by itself, once, a number of times or for ever. The app does nothing over time for any of them; it sets the style and the browser draws the frames between. In the Rust SDK they are `.transition(ms)`, `.appear(ms)` and `.animate(animation(1100).forever().alternate().frame(100.0, |at| at.opacity(0.25)))`, with `.offset_x()` and `.offset_y()` to draw a node away from where it is laid out. [Documents](documents.md#easing-a-change) has the rules and a picture.
 
 ## From a click to the screen
 

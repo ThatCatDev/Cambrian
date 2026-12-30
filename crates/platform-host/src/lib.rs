@@ -41,7 +41,7 @@ pub use runtime::bindings::browser::ui::http::{Method, Request, Response};
 
 /// The types of `wit/ui.wit`.
 pub use runtime::bindings::browser::ui::types::{
-    Align, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
-    InteractionState, Justify, Length, NodeKind, PathSegment, Point, Rectangle, Role, Semantics,
-    Size, StrokedPath, StyleProp, TextAlign, TextLine,
+    Align, Animation, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
+    InteractionState, Justify, Keyframe, Length, NodeKind, PathSegment, Point, Rectangle, Role,
+    Semantics, Size, StrokedPath, StyleProp, TextAlign, TextLine,
 };

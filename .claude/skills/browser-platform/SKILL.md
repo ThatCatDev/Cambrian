@@ -153,16 +153,35 @@ browser_ui::app!(Counter, |_url| Counter { count: 0 });
 
 ## Animation
 
-Two styles, the same in markup, streams, live pages and apps:
+Styles, the same in markup, streams, live pages and apps. Set them and the
+browser draws the frames; no code runs while something moves.
 
-- `transition=MS` eases background, border colour, text colour, opacity,
-  corner radius and border width whenever they change, by a new style or
-  under the pointer.
-- `appear=MS` fades the node in when it first shows.
+- `transition=MS` eases a change, by a new style or under the pointer.
+- `appear=MS` fades the node in when it first shows. Put it only on what
+  is new: a list sent again with `appear` on every row flashes.
+- `animation="DURATION [forever|xN] [alternate]; AT% name=value ...; ..."`
+  passes through frames by itself. Before the first frame and after the
+  last the node is as its own style has it.
+- `offset-x`, `offset-y` draw a node away from where it is laid out; they
+  are how something is moved.
 
-Set the style and the browser draws the frames. Only paint is eased, never
-size or place; ten seconds at most; none at all under "Reduce motion"; the
-pressed look and a removed node are immediate. The code is
+What can be eased or put in a frame: `background`, `border-color`,
+`text-color`, `opacity`, `corner-radius`, `border-width`, `offset-x`,
+`offset-y`, and `width`/`height` in pixels. No turning or scaling. None of
+it moves under "Reduce motion". A pressed look and a removed node are
+immediate.
+
+```text
+box width=12 height=12 corner-radius=6 background=#17692e
+    animation="1100 forever alternate; 100% opacity=0.25" { }
+```
+
+Rust: `.transition(140)`, `.appear(260)`, `.offset_y(-6.0)`,
+`.animate(animation(1100).forever().alternate().frame(100.0, |at| at.opacity(0.25)))`.
+Go markup: `Transition`, `Appear`, `OffsetX`, `OffsetY`,
+`Animation(1100, Forever, Alternate).At(100, Opacity(0.25)).Attr()`.
+
+`examples/docs/animations.page` shows every kind. The code is
 `crates/platform-render/src/motion.rs`.
 
 ## Run it and look

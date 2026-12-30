@@ -5,8 +5,8 @@ use std::rc::Rc;
 use crate::draw::{Drawing, Pointer};
 use crate::reconcile::Context;
 use crate::{
-    Align, Color, Cursor, Direction, DrawCommand, Edges, Justify, Length, NodeKind, Role,
-    Semantics, Size, StyleProp, TextAlign,
+    Align, Animation, Color, Cursor, Direction, DrawCommand, Edges, Justify, Keyframe, Length,
+    NodeKind, Role, Semantics, Size, StyleProp, TextAlign,
 };
 
 pub(crate) type ClickHandler<V> = Rc<dyn Fn(&mut V, &mut Context)>;
@@ -205,6 +205,114 @@ pub fn auto() -> Length {
     Length::Auto
 }
 
+/// A look that changes over time by itself, for [`Styled::animate`]. One
+/// run takes `millis`; the node passes through the frames given, going
+/// evenly from each to the next, and is as its own style has it before
+/// the first and after the last.
+///
+/// ```ignore
+/// div().animate(animation(1200).forever().alternate().frame(100.0, |at| at.opacity(0.3)))
+/// ```
+pub fn animation(millis: u32) -> Animate {
+    Animate(Animation {
+        duration: millis,
+        repeat: 1,
+        alternate: false,
+        frames: Vec::new(),
+    })
+}
+
+/// An animation being described.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Animate(Animation);
+
+impl Animate {
+    /// Runs for as long as the node is there.
+    pub fn forever(mut self) -> Self {
+        self.0.repeat = 0;
+        self
+    }
+
+    /// Runs so many times and comes to rest.
+    pub fn times(mut self, runs: u32) -> Self {
+        self.0.repeat = runs.max(1);
+        self
+    }
+
+    /// Every second run goes backwards.
+    pub fn alternate(mut self) -> Self {
+        self.0.alternate = true;
+        self
+    }
+
+    /// How the node looks `percent` of the way through a run.
+    pub fn frame(mut self, percent: f32, look: impl FnOnce(Frame) -> Frame) -> Self {
+        let frame = look(Frame(Keyframe {
+            at: (percent / 100.0).clamp(0.0, 1.0),
+            background: None,
+            border_color: None,
+            text_color: None,
+            opacity: None,
+            corner_radius: None,
+            border_width: None,
+            offset_x: None,
+            offset_y: None,
+            width: None,
+            height: None,
+        }));
+        self.0.frames.push(frame.0);
+        self
+    }
+}
+
+/// One moment of an animation. What it does not say is as the node's own
+/// style has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame(Keyframe);
+
+impl Frame {
+    pub fn bg(mut self, color: Color) -> Self {
+        self.0.background = Some(color);
+        self
+    }
+    pub fn border_color(mut self, color: Color) -> Self {
+        self.0.border_color = Some(color);
+        self
+    }
+    pub fn text_color(mut self, color: Color) -> Self {
+        self.0.text_color = Some(color);
+        self
+    }
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.0.opacity = Some(opacity);
+        self
+    }
+    pub fn rounded(mut self, radius: f32) -> Self {
+        self.0.corner_radius = Some(radius);
+        self
+    }
+    pub fn border(mut self, width: f32) -> Self {
+        self.0.border_width = Some(width);
+        self
+    }
+    pub fn offset_x(mut self, pixels: f32) -> Self {
+        self.0.offset_x = Some(pixels);
+        self
+    }
+    pub fn offset_y(mut self, pixels: f32) -> Self {
+        self.0.offset_y = Some(pixels);
+        self
+    }
+    pub fn w(mut self, pixels: f32) -> Self {
+        self.0.width = Some(pixels);
+        self
+    }
+    pub fn h(mut self, pixels: f32) -> Self {
+        self.0.height = Some(pixels);
+        self
+    }
+}
+
 /// An opaque colour from `0xRRGGBB`.
 pub fn rgb(hex: u32) -> Color {
     Color {
@@ -377,6 +485,22 @@ pub trait Styled: Sized {
     /// Fades the node in, over this many milliseconds, when it first shows.
     fn appear(self, millis: u32) -> Self {
         self.style(StyleProp::Appear(millis))
+    }
+
+    /// Draws the node this many pixels to the right of where it is laid
+    /// out, moving nothing else.
+    fn offset_x(self, pixels: f32) -> Self {
+        self.style(StyleProp::OffsetX(pixels))
+    }
+
+    /// Draws the node this many pixels below where it is laid out.
+    fn offset_y(self, pixels: f32) -> Self {
+        self.style(StyleProp::OffsetY(pixels))
+    }
+
+    /// Has the node's look change over time by itself: see [`animation`].
+    fn animate(self, animation: Animate) -> Self {
+        self.style(StyleProp::Animation(animation.0))
     }
     fn cursor_pointer(self) -> Self {
         self.style(StyleProp::Cursor(Cursor::Pointer))

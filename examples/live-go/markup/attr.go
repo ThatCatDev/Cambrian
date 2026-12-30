@@ -83,6 +83,53 @@ func Transition(millis int) Attr { return Attr{"transition", number(float64(mill
 // shows.
 func Appear(millis int) Attr { return Attr{"appear", number(float64(millis))} }
 
+// OffsetX draws the node so many pixels to the right of where it is laid
+// out, and OffsetY so many below. Nothing else moves.
+func OffsetX(pixels float64) Attr { return Attr{"offset-x", number(pixels)} }
+func OffsetY(pixels float64) Attr { return Attr{"offset-y", number(pixels)} }
+
+// Animation has the node's look change over time by itself. One run takes
+// so many milliseconds; the node passes through the frames in order.
+//
+//	markup.Animation(1200, markup.Forever, markup.Alternate).
+//	    At(100, markup.Opacity(0.3)).Attr()
+type Animated struct {
+	head   string
+	frames []string
+}
+
+// How an animation runs, for Animation.
+const (
+	Forever   = "forever"
+	Alternate = "alternate"
+)
+
+// Times is an animation that runs so many times and comes to rest.
+func Times(runs int) string { return "x" + number(float64(runs)) }
+
+func Animation(millis int, how ...string) *Animated {
+	return &Animated{head: strings.Join(append([]string{number(float64(millis))}, how...), " ")}
+}
+
+// At says how the node looks so many percent of the way through a run:
+// its background, border-color, text-color, opacity, corner-radius,
+// border-width, offset-x, offset-y, and width or height in pixels.
+func (a *Animated) At(percent float64, look ...Attr) *Animated {
+	frame := number(percent) + "%"
+	for _, attr := range look {
+		frame += " " + attr.key + "=" + attr.value
+	}
+	a.frames = append(a.frames, frame)
+	return a
+}
+
+// Attr is the animation as something to say about a node.
+func (a *Animated) Attr() Attr {
+	return Attr{"animation", strings.Join(append([]string{a.head}, a.frames...), "; ")}
+}
+
+func Opacity(opacity float64) Attr { return Attr{"opacity", number(opacity)} }
+
 // Padding is the room inside a node: one number for every side, two for
 // top-and-bottom then sides, or four from the top going right.
 func Padding(pixels ...float64) Attr { return Attr{"padding", edges(pixels)} }

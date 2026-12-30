@@ -155,6 +155,41 @@ interface types {
     enum text-align { start, center, end }
     enum cursor { default, pointer, text }
 
+    /// How a node looks at one moment of an animation. What a frame does
+    /// not say is as the node's own style has it.
+    record keyframe {
+        /// How far through one run of the animation this is, 0 to 1.
+        at: f32,
+        background: option<color>,
+        border-color: option<color>,
+        text-color: option<color>,
+        opacity: option<f32>,
+        corner-radius: option<f32>,
+        border-width: option<f32>,
+        /// Pixels to the right of, and below, where the node is laid out.
+        offset-x: option<f32>,
+        offset-y: option<f32>,
+        /// In pixels. Unlike the rest, these move what is around the node.
+        width: option<f32>,
+        height: option<f32>,
+    }
+
+    /// A look that changes over time by itself: the node passes through
+    /// its frames in order, going evenly from each to the next.
+    record animation {
+        /// How long one run takes, in milliseconds. At least 50, at most
+        /// a minute.
+        duration: u32,
+        /// How many runs, or 0 for as long as the node is there.
+        repeat: u32,
+        /// Whether every second run goes backwards, so that the end of
+        /// one is the start of the next.
+        alternate: bool,
+        /// At most 32. Before the first and after the last the node is
+        /// as its own style has it.
+        frames: list<keyframe>,
+    }
+
     variant style-prop {
         direction(direction),
         wrap(bool),
@@ -184,15 +219,27 @@ interface types {
         text-weight(u16),
         text-align(text-align),
         /// How long, in milliseconds, the node takes to go from one look to
-        /// another when its colours, opacity, corner radius or border width
-        /// change: because its style was set again, or because the pointer
+        /// another when its colours, opacity, corner radius, border width,
+        /// offset, or a width or height given in pixels change: because its style was set again, or because the pointer
         /// came or went and it has a style for that. Nothing else about a
-        /// node is eased. At most ten seconds; nothing moves for a user who
+        /// node is eased, and neither is turning or scaling it, which the
+        /// browser cannot yet draw. At most ten seconds; nothing moves for a user who
         /// has asked their system for less motion.
         transition(u32),
         /// How long, in milliseconds, the node takes to fade in when it
         /// first shows. The same limits apply.
         appear(u32),
+        /// Draws the node this many pixels to the right of where it is
+        /// laid out (to the left, if negative). Nothing else moves to make
+        /// room or to fill the gap.
+        offset-x(f32),
+        /// The same, downwards.
+        offset-y(f32),
+        /// Has the node's look change over time by itself. It starts when
+        /// the node first shows, and afresh when another animation is set.
+        /// A user who has asked their system for less motion sees the node
+        /// as its own style has it.
+        animation(animation),
     }
 
     /// A state the browser tracks for a node without the app's help.
