@@ -1,0 +1,16 @@
+[package]
+name = "gallery"
+description = "A window that shows the design system's colours, icons and parts, over any page colour."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "browser-gallery"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+design.workspace = true

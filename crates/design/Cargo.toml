@@ -1,0 +1,13 @@
+[package]
+name = "design"
+description = "The browser's design system: its colours, sizes, icons and the parts its own interface is built from."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

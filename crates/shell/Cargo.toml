@@ -26,6 +26,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 engine-ipc.workspace = true
 platform-render.workspace = true
+design.workspace = true
 platform-host.workspace = true
 ureq.workspace = true
 futures.workspace = true

@@ -21,6 +21,8 @@ How it works is explained, with diagrams, in [`docs/`](docs/README.md): the proc
 | `wit/ui.wit` | The app platform's interface: what an app can ask of the browser. |
 | `crates/platform-host` | Runs an app's WebAssembly component (Wasmtime), holds its UI tree, and is the body of the app process. |
 | `crates/platform-render` | Draws an app's UI tree with GPUI and sends its events back. |
+| `crates/design` | The design system: the browser's colours, sizes, icons and the parts its own interface is built from. Described in `DESIGN.md`. |
+| `crates/gallery` | `browser-gallery`: a window that shows the design system. |
 | `crates/guest-sdk-rust` | `browser-ui`: write apps in Rust in the style of GPUI. |
 | `examples/counter-rs`, `examples/counter-go` | The same counter app in Rust (with the SDK) and Go (raw interface). |
 | `examples/console-rs` | An app that prints, logs and crashes on request, to try the developer tools on. |
@@ -230,6 +232,20 @@ Shortcuts: `cmd-t` new tab, `cmd-n` new window, `cmd-w` close tab, `cmd-shift-t`
 
 Started with no address, the browser opens the tabs that were open last time. Started on one, it opens that and leaves last time's tabs written down for another start. What the shell keeps (history, settings and bookmarks, the open tabs) is described in [`docs/around-the-page.md`](docs/around-the-page.md).
 
+### The design system
+
+The browser's own interface is built from the `design` crate: a `Theme` worked out from the colour of the page under the bar, a short list of sizes, a set of icons, and parts such as `IconButton`, `Button`, `Field`, `Tab`, `MenuRow` and `Notice`. `DESIGN.md` says what each is for.
+
+```sh
+cargo run -p gallery                                   # every colour, size, icon and part, in every state
+cargo run -p gallery -- --story=buttons --page=e8552d  # one story, over one page colour
+cargo run -p design --example tokens ffffff            # the colours over a page, as text
+```
+
+The gallery lists its stories down the side, and the row along the top chooses the page colour the parts are shown over. `--size=WIDTHxHEIGHT` sets the window's size.
+
+So far the bar, the menu's rows and the permission question are built from these parts. The developer tools, the history, bookmarks and settings pages, the find bar and the downloads list still draw themselves with colours of their own.
+
 ### Developer tools
 
 `cmd-alt-i`, or `--devtools` on the command line, opens a panel under the page (`--devtools=network` opens it on the requests, `--devtools=console` on what the app says, `--devtools=debugger` on the debugger, `--devtools=history` on the commits, `--devtools=performance` on what the app costs, `--devtools=storage` on the origin's store, `--devtools=faults` on what is made to go wrong, `--devtools=accessibility` on the page as it is said, `--devtools=security` on what holds the page in). Tree, Console, Debugger, History, Performance, Storage, Faults, Accessibility and Security are for the app or document the tab shows; Network works for web pages too:
@@ -377,7 +393,7 @@ Zoom covers both engines and is kept for each site, in any tab and between runs:
 ## Tests
 
 ```sh
-cargo test --workspace              # protocol, shell, app host and process, sandbox, renderer, Rust SDK
+cargo test --workspace              # protocol, shell, app host and process, sandbox, renderer, Rust SDK, design system
 cargo test -p platform-host -- --ignored   # the Go counter; needs TinyGo and wasm-tools
 (cd engines/chromium && ./bundle.sh && cargo test)   # drives the real engine process against local test pages
 ```

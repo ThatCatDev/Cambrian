@@ -8,6 +8,8 @@ members = [
     "crates/guest-sdk-rust",
     "crates/platform-render",
     "crates/sandbox",
+    "crates/design",
+    "crates/gallery",
 ]
 # The web engine lives in its own workspace (engines/chromium) and runs as a
 # separate process: it builds against Chromium, which the rest need not.
@@ -28,6 +30,7 @@ engine-ipc = { path = "crates/engine-ipc" }
 platform-host = { path = "crates/platform-host" }
 platform-render = { path = "crates/platform-render" }
 sandbox = { path = "crates/sandbox" }
+design = { path = "crates/design" }
 ureq = "3"
 futures = "0.3"
 image = { version = "0.25", default-features = false }

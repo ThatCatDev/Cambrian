@@ -294,8 +294,8 @@ impl Browser {
             .flex_col()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(look.edge))
-            .bg(rgb(look.sheet))
+            .border_color(look.edge)
+            .bg(look.sheet)
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.page_menu = None;
@@ -303,11 +303,7 @@ impl Browser {
             }))
             .children(rows.into_iter().enumerate().map(|(at, row)| {
                 match row {
-                    None => div()
-                        .my_1()
-                        .h(px(1.0))
-                        .bg(rgb(look.line))
-                        .into_any_element(),
+                    None => div().my_1().h(px(1.0)).bg(look.line).into_any_element(),
                     Some((act, name, usable)) => div()
                         .id(("page-menu-row", at))
                         .debug_selector(move || format!("page-menu-{act:?}"))
@@ -319,9 +315,9 @@ impl Browser {
                         .rounded_md()
                         .text_sm()
                         .truncate()
-                        .text_color(rgb(if usable { look.text } else { look.off }))
+                        .text_color(if usable { look.text } else { look.off })
                         .when(usable, |row| {
-                            row.hover(|style| style.bg(rgb(look.hover)))
+                            row.hover(|style| style.bg(look.hover))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.do_menu(act, window, cx);
@@ -350,10 +346,10 @@ impl Browser {
                 .rounded_tr_md()
                 .border_t_1()
                 .border_r_1()
-                .border_color(rgb(look.edge))
-                .bg(rgb(look.sheet))
+                .border_color(look.edge)
+                .bg(look.sheet)
                 .text_xs()
-                .text_color(rgb(look.dim))
+                .text_color(look.dim)
                 .truncate()
                 .child(link),
         )
@@ -386,21 +382,15 @@ impl Browser {
                 .px_2p5()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(look.pill))
-                .hover(|style| style.bg(rgb(look.hover)))
+                .bg(look.pill)
+                .hover(|style| style.bg(look.hover))
                 // A press shows the file where it was saved.
                 .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
-                .child(
-                    div()
-                        .text_sm()
-                        .truncate()
-                        .text_color(rgb(look.text))
-                        .child(name),
-                )
+                .child(div().text_sm().truncate().text_color(look.text).child(name))
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(if failed { look.warning } else { look.dim }))
+                        .text_color(if failed { look.warning } else { look.dim })
                         .child(progress(download)),
                 )
         });
@@ -414,9 +404,9 @@ impl Browser {
                 .gap_2()
                 .px_3()
                 .py_1p5()
-                .bg(rgb(look.bar))
+                .bg(look.bar)
                 .border_t_1()
-                .border_color(rgb(look.line))
+                .border_color(look.line)
                 .children(files)
                 .child(div().flex_1())
                 .child(
@@ -428,8 +418,8 @@ impl Browser {
                         .justify_center()
                         .size_5()
                         .rounded_sm()
-                        .text_color(rgb(look.dim))
-                        .hover(|style| style.bg(rgb(look.edge)).text_color(rgb(look.text)))
+                        .text_color(look.dim)
+                        .hover(|style| style.bg(look.edge).text_color(look.text))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.downloads_shown = false;
                             cx.notify();

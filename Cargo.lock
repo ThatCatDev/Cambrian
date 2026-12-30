@@ -1308,6 +1308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "design"
+version = "0.0.1"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1883,6 +1890,15 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+]
+
+[[package]]
+name = "gallery"
+version = "0.0.1"
+dependencies = [
+ "design",
+ "gpui",
+ "gpui_platform",
 ]
 
 [[package]]
@@ -5069,6 +5085,7 @@ dependencies = [
 name = "shell"
 version = "0.0.1"
 dependencies = [
+ "design",
  "engine-ipc",
  "futures",
  "gpui",
