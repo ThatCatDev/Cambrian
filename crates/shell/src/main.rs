@@ -6,6 +6,7 @@ mod debug_port;
 mod engine;
 mod fetch;
 mod history;
+mod lldb_port;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod page_ui;
@@ -275,6 +276,8 @@ struct Browser {
     debug_apps: bool,
     /// The debugging port, if it was asked for.
     debug_port: Option<debug_port::DebugPort>,
+    /// Whether a port is open for LLDB, or LLDB is connected to it.
+    lldb_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Whether Chromium's tools are to be opened on the first web page
     /// that finishes loading, as `--web-tools` asks.
     web_tools_wanted: bool,
@@ -326,6 +329,7 @@ impl Browser {
             debug_apps: false,
             debug_port: None,
             web_tools_wanted: false,
+            lldb_busy: Default::default(),
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -571,12 +575,64 @@ impl Browser {
     /// Answers a line from the debugging port: it is for the app in the
     /// tab in front.
     fn answer_debug_port(&mut self, line: &str, cx: &mut Context<Self>) -> String {
+        if line.trim() == "lldb" {
+            return match self.open_lldb_port(cx) {
+                Ok(port) => format!(
+                    "{{\"ok\":true,\"port\":{port},\"lldb\":\"process connect --plugin wasm connect://127.0.0.1:{port}\",\"said\":\"Give LLDB that command within two minutes. The port takes one connection and is then shut.\"}}"
+                ),
+                Err(why) => platform_render::remote::refusal(&why),
+            };
+        }
         match self.active_tab().app().cloned() {
             Some(view) => view.update(cx, |view, cx| view.remote(line, cx)),
             None => platform_render::remote::refusal(
                 "The tab in front shows no app or document: it is a web page, or empty.",
             ),
         }
+    }
+
+    /// Opens a port for LLDB to look into the app in the tab in front,
+    /// which has to be held: LLDB attaches to something that is stopped.
+    fn open_lldb_port(&mut self, cx: &mut Context<Self>) -> Result<u16, String> {
+        use std::sync::atomic::Ordering;
+        let Some(view) = self.active_tab().app().cloned() else {
+            return Err("The tab in front shows no app: it is a web page, or empty.".into());
+        };
+        let held = match view.read(cx).held_for_outside()? {
+            Some(fault) => Some(fault),
+            None => {
+                return Err(
+                    "The app is not held anywhere, and LLDB attaches to something that is. Hold it first: `pause`, or a breakpoint.".into(),
+                );
+            }
+        };
+        if self.lldb_busy.swap(true, Ordering::SeqCst) {
+            return Err("LLDB is connected already, or a port is open waiting for it.".into());
+        }
+        let (to_view, mut from_lldb) = futures::channel::mpsc::unbounded();
+        let (happens, happened) = std::sync::mpsc::channel();
+        view.update(cx, |view, _| view.watch_from_outside(happens));
+        let app = view.downgrade();
+        cx.spawn(async move |_, cx| {
+            while let Some(wanted) = from_lldb.next().await {
+                let passed = app.update(cx, |view, cx| match wanted {
+                    FromLldb::Ask(question, answer) => view.ask_from_outside(question, answer),
+                    FromLldb::Tell(command) => view.tell_from_outside(command, cx),
+                });
+                if passed.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let busy = self.lldb_busy.clone();
+        let bridge = LldbBridge { to_view, happened };
+        lldb_port::open(bridge, held, move || busy.store(false, Ordering::SeqCst)).map_err(
+            |error| {
+                self.lldb_busy.store(false, Ordering::SeqCst);
+                format!("No port could be opened for LLDB: {error}")
+            },
+        )
     }
 
     /// Tells the debugging port, if it is open, that the app in the tab
@@ -2423,6 +2479,49 @@ impl Browser {
     }
 }
 
+/// What LLDB's side wants of an app's view, which lives on the main thread.
+enum FromLldb {
+    Ask(
+        platform_host::Question,
+        std::sync::mpsc::Sender<platform_host::Answer>,
+    ),
+    Tell(platform_host::DebugCommand),
+}
+
+/// The app as LLDB's side reaches it: through its view.
+struct LldbBridge {
+    to_view: futures::channel::mpsc::UnboundedSender<FromLldb>,
+    happened: std::sync::mpsc::Receiver<platform_render::remote::Happened>,
+}
+
+impl lldb_port::Target for LldbBridge {
+    fn ask(&mut self, question: platform_host::Question) -> platform_host::Answer {
+        let (answer, answered) = std::sync::mpsc::channel();
+        let asked = self.to_view.unbounded_send(FromLldb::Ask(question, answer));
+        // An app that does not answer in this long is not going to.
+        let waited = answered.recv_timeout(std::time::Duration::from_secs(5));
+        match (asked, waited) {
+            (Ok(()), Ok(answer)) => answer,
+            _ => platform_host::Answer::No,
+        }
+    }
+
+    fn tell(&mut self, command: platform_host::DebugCommand) {
+        let _ = self.to_view.unbounded_send(FromLldb::Tell(command));
+    }
+
+    fn happened(&mut self, wait: std::time::Duration) -> Option<platform_render::remote::Happened> {
+        match self.happened.recv_timeout(wait) {
+            Ok(happened) => Some(happened),
+            // The view has gone, and the app with it.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Some(platform_render::remote::Happened::Stopped)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+        }
+    }
+}
+
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_devtools(cx);
@@ -3564,6 +3663,15 @@ mod tests {
         // The tab in front shows a web page: there is nothing to debug.
         assert!(answer.contains("\"ok\":false"), "{answer}");
         assert!(answer.contains("web page"), "{answer}");
+        // Nor anything for LLDB to look into, and no port is opened for it.
+        let answer = harness.browser.update(harness.cx, |browser, cx| {
+            browser.answer_debug_port("lldb", cx)
+        });
+        assert!(answer.contains("\"ok\":false"), "{answer}");
+        let busy = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.lldb_busy.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        assert!(!busy);
     }
 
     #[test]

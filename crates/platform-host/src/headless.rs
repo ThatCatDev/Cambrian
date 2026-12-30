@@ -300,7 +300,7 @@ fn in_order(tree: &Tree) -> Vec<NodeId> {
 /// The node a step is for: the one numbered, or the first that says the
 /// words, or is around something that says them, and listens for `kind`.
 /// As in the browser, an event goes only to a node that asked for it.
-fn find(tree: &Tree, target: &Target, kind: EventKind) -> Result<NodeId, String> {
+pub fn find(tree: &Tree, target: &Target, kind: EventKind) -> Result<NodeId, String> {
     let name = match kind {
         EventKind::Click => "clicks",
         EventKind::TextChanged => "typing",

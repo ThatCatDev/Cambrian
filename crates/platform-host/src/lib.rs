@@ -27,10 +27,10 @@ mod tree;
 pub use debug::MEMORY_SHOWN;
 pub use profile::{Profile, ProfileFrame};
 pub use runtime::{
-    AppHandle, AppHost, AppUpdate, Breakpoint, CallCost, DebugCommand, FUEL_PER_CALL, Frame,
-    MAX_COMPONENT_SIZE, MAX_MEMORY, MemoryPart, Pause, Rendered, Starting, Startup, StepKind,
-    TIME_PER_CALL, Voice, render, start, start_as, start_debugging, start_debugging_with,
-    start_from_session, start_replaying,
+    Answer, AppHandle, AppHost, AppUpdate, Breakpoint, CallCost, DebugCommand, FUEL_PER_CALL,
+    Frame, MAX_COMPONENT_SIZE, MAX_MEMORY, MemoryPart, Pause, Question, Rendered, Starting,
+    Startup, StepKind, TIME_PER_CALL, Voice, render, start, start_as, start_debugging,
+    start_debugging_with, start_from_session, start_replaying,
 };
 pub use tree::{
     MAX_DRAW_COMMANDS, MAX_NODES, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError,

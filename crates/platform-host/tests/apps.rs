@@ -1297,3 +1297,120 @@ fn a_run_with_no_window_answers_requests_from_its_script_or_not_at_all() {
     );
     assert_eq!(ended, Ok(()), "{printed}");
 }
+
+#[test]
+fn a_held_app_answers_a_debugger_outside_the_browser() {
+    use platform_host::{Answer, DebugCommand, Question, StepKind};
+
+    let app = Debugged::start("http://localhost/console-rs.wasm?panic", &["share"]);
+    let ask = |question| {
+        app.app.send_debug(DebugCommand::Ask(question));
+        match app.next() {
+            AppUpdate::Answered(answer) => answer,
+            other => panic!("expected an answer, got {other:?}"),
+        }
+    };
+    let bytes = |answer| match answer {
+        Answer::Bytes(bytes) => bytes,
+        other => panic!("expected bytes, got {other:?}"),
+    };
+    assert!(matches!(app.next(), AppUpdate::Breakpoints(_)));
+    let pause = app.paused();
+    assert_eq!(pause.frames[0].function, "console_rs::share");
+
+    // Where it is: a place in a module for each call, innermost first.
+    let Answer::Stack(stack) = ask(Question::Stack) else {
+        panic!("expected the stack");
+    };
+    assert_eq!(stack.len(), pause.frames.len());
+    let (module, pc) = stack[0];
+    // What it was given, as the bytes of the values: share(7, 0).
+    let local = |index| bytes(ask(Question::Local { frame: 0, index }));
+    assert_eq!((local(0), local(1)), (vec![7, 0, 0, 0], vec![0, 0, 0, 0]));
+    assert_eq!(
+        ask(Question::Local {
+            frame: 0,
+            index: 999
+        }),
+        Answer::No
+    );
+    assert_eq!(
+        ask(Question::Local {
+            frame: 999,
+            index: 0
+        }),
+        Answer::No
+    );
+    // The first global is where its own stack is, which is in its memory.
+    let top = bytes(ask(Question::Global { frame: 0, index: 0 }));
+    let top = u32::from_le_bytes(top.try_into().unwrap());
+    let memory = |address, length| bytes(ask(Question::Memory { address, length }));
+    assert_eq!(memory(top, 16).len(), 16);
+    assert_eq!(memory(u32::MAX, 16), [0u8; 0]);
+    // No answer is longer than an answer may be.
+    assert_eq!(memory(0, u32::MAX).len(), 1 << 16);
+
+    // Its code is what its author built, debug information and all, and
+    // where it is held is inside it.
+    let Answer::Modules(sizes) = ask(Question::Modules) else {
+        panic!("expected the modules");
+    };
+    assert!(pc < sizes[module as usize]);
+    let code = |offset, length| {
+        bytes(ask(Question::Code {
+            module,
+            offset,
+            length,
+        }))
+    };
+    assert_eq!(code(0, 8), b"\0asm\x01\0\0\0");
+    assert_eq!(code(sizes[module as usize], 8), [0u8; 0]);
+    assert_eq!(
+        ask(Question::Code {
+            module: 99,
+            offset: 0,
+            length: 8
+        }),
+        Answer::No
+    );
+
+    // A break asked for where there is no code is not one, and harms
+    // nothing.
+    for (module, pc) in [(module, u32::MAX), (module, 3), (99, 0)] {
+        app.app.send_debug(DebugCommand::BreakAt {
+            module,
+            pc,
+            on: true,
+        });
+    }
+    assert_eq!(ask(Question::Stack), Answer::Stack(stack.clone()));
+
+    // One instruction on is somewhere else in the same function.
+    app.go(DebugCommand::Step(StepKind::Instruction));
+    let pause = app.paused();
+    assert_eq!(pause.reason, "Stepped.");
+    assert_eq!(pause.frames[0].function, "console_rs::share");
+    let Answer::Stack(after) = ask(Question::Stack) else {
+        panic!("expected the stack");
+    };
+    assert_eq!(after[0].0, module);
+    assert_ne!(after[0].1, pc);
+    assert_eq!(after[1..], stack[1..]);
+
+    // A break at a place found from outside holds it there: here, where
+    // the call that is waiting on this one takes up again.
+    let (module, pc) = stack[1];
+    let at = |on| DebugCommand::BreakAt { module, pc, on };
+    app.app.send_debug(at(true));
+    app.go(DebugCommand::Continue);
+    // (`share(7, 0)` panics before it returns, which is where it is held.)
+    let pause = app.paused();
+    assert!(pause.fault, "{}", pause.reason);
+    app.app.send_debug(at(false));
+
+    // An app that is not held has nothing to say, and says so.
+    let idle = Debugged::start("http://localhost/console-rs.wasm", &[]);
+    assert!(matches!(idle.next(), AppUpdate::Commit(_)));
+    idle.app.send_debug(DebugCommand::Ask(Question::Stack));
+    assert_eq!(idle.next(), AppUpdate::Answered(Answer::No));
+}

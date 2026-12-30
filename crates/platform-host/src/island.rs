@@ -679,6 +679,7 @@ impl<H: AppHost> AppHost for IslandHost<H> {
             | AppUpdate::Paused(_)
             | AppUpdate::Memory(_)
             | AppUpdate::Resumed
+            | AppUpdate::Answered(_)
             | AppUpdate::Breakpoints(_)
             | AppUpdate::Started(_)
             | AppUpdate::Called(_)

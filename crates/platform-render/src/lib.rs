@@ -259,6 +259,11 @@ pub struct AppView {
     /// Whether the app was held, and how many times it had been, when
     /// the debugging port was last told.
     remote_told: (bool, u64),
+    /// Where the answers go to what a debugger outside the browser has
+    /// asked and not yet been told, in the order asked.
+    asked_outside: std::collections::VecDeque<std::sync::mpsc::Sender<platform_host::Answer>>,
+    /// Who is told when the app is held, let go or stopped.
+    watching_outside: Option<std::sync::mpsc::Sender<remote::Happened>>,
 }
 
 /// The least and most an app's page can be zoomed.
@@ -353,6 +358,8 @@ impl AppView {
             tab_order: false,
             tab_numbers: HashMap::new(),
             remote_told: (false, 0),
+            asked_outside: Default::default(),
+            watching_outside: None,
         }
     }
 
@@ -741,8 +748,14 @@ impl AppView {
                     )));
                 }
                 self.memory = pause.memory.clone();
+                self.tell_outside(remote::Happened::Held { fault: pause.fault });
                 self.pause = Some(*pause);
                 self.pauses += 1;
+            }
+            AppUpdate::Answered(answer) => {
+                if let Some(asker) = self.asked_outside.pop_front() {
+                    let _ = asker.send(answer);
+                }
             }
             AppUpdate::Memory(part) => self.memory = Some(part),
             AppUpdate::Breakpoints(list) => self.breakpoints = list,
@@ -762,6 +775,7 @@ impl AppView {
                 self.performance.profile = Some(std::sync::Arc::new(*profile));
             }
             AppUpdate::Resumed => {
+                self.tell_outside(remote::Happened::LetGo);
                 self.pause = None;
                 self.memory = None;
                 if self.pause_noted {
@@ -829,6 +843,11 @@ impl AppView {
 
     fn stop(&mut self, reason: String) {
         self.note(devtools::Entry::stopped(&reason));
+        // Nothing asked of it from outside will be answered now.
+        for asker in self.asked_outside.drain(..) {
+            let _ = asker.send(platform_host::Answer::No);
+        }
+        self.tell_outside(remote::Happened::Stopped);
         self.inspected = None;
         self.inspected_bounds = None;
         self.picking = false;

@@ -85,6 +85,8 @@ pub enum AppUpdate {
     Memory(MemoryPart),
     /// A paused app goes on.
     Resumed,
+    /// What a debugger outside the browser asked ([`DebugCommand::Ask`]).
+    Answered(Answer),
     /// Where an app being debugged is to be held, after that changed.
     Breakpoints(Vec<Breakpoint>),
     /// The app's code is ready and its start-up code has run: what that
@@ -162,6 +164,53 @@ pub enum DebugCommand {
     Unbreak(String),
     /// Show the memory from `address` on ([`AppUpdate::Memory`]).
     Memory { address: u64 },
+    /// Be held, or no longer, whenever it comes to this place in the code
+    /// of one of its modules: what a debugger outside the browser asks
+    /// for, which finds places itself.
+    BreakAt { module: u32, pc: u32, on: bool },
+    /// Something a debugger outside the browser wants to know of it.
+    /// Always answered ([`AppUpdate::Answered`]), with [`Answer::No`] if
+    /// the app is not held.
+    Ask(Question),
+}
+
+/// What a debugger outside the browser asks of an app that is held. It
+/// works in what the app's own debug information is written in: places
+/// in a module's code, and values as bytes.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Question {
+    /// How many bytes each of its modules' code is.
+    Modules,
+    /// Where each call it is in the middle of is: innermost first, the
+    /// module and where in it. For a call that is waiting on another,
+    /// where it takes up again.
+    Stack,
+    /// A local variable of a call, counted from the innermost.
+    Local { frame: u32, index: u32 },
+    /// A value a call was working with, the oldest first.
+    Operand { frame: u32, index: u32 },
+    /// A global of the module a call is in.
+    Global { frame: u32, index: u32 },
+    /// Some of the memory of the module the innermost call is in.
+    Memory { address: u32, length: u32 },
+    /// Some of a module's code, as the app's author built it, with the
+    /// debug information it carries.
+    Code {
+        module: u32,
+        offset: u32,
+        length: u32,
+    },
+}
+
+/// The answer to a [`Question`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Answer {
+    /// It is not held, or there is no such thing.
+    No,
+    Modules(Vec<u32>),
+    Stack(Vec<(u32, u32)>),
+    /// A value, or memory, or code: the low byte first.
+    Bytes(Vec<u8>),
 }
 
 /// What getting an app ready to run took.
@@ -298,6 +347,8 @@ pub enum StepKind {
     Over,
     /// Until the function it is in returns.
     Out,
+    /// One instruction, for a debugger that knows the lines itself.
+    Instruction,
 }
 
 /// Somewhere an app being debugged is to be held.

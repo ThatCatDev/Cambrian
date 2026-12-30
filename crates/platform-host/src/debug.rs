@@ -21,7 +21,9 @@ use wasmtime::{
 
 use crate::runtime::{State, TICK, frame_names};
 use crate::symbols::{Line, Symbols};
-use crate::{AppUpdate, Breakpoint, DebugCommand, Frame, MemoryPart, Pause, StepKind};
+use crate::{
+    Answer, AppUpdate, Breakpoint, DebugCommand, Frame, MemoryPart, Pause, Question, StepKind,
+};
 
 /// The most calls of a paused app that are passed on.
 const MAX_FRAMES: usize = 64;
@@ -36,6 +38,8 @@ const MAX_PLACES: usize = 256;
 const GAVE_UP: &str = "It stopped responding. This is where it was.";
 /// How much memory is passed on at a time.
 pub const MEMORY_SHOWN: usize = 256;
+/// The most bytes one answer to a debugger outside the browser carries.
+pub const MAX_ANSWER: usize = 1 << 16;
 
 /// The engine that compiles apps to be debugged.
 pub(crate) fn engine() -> &'static Engine {
@@ -80,6 +84,8 @@ enum Going {
     Free,
     /// To be stopped at the next instruction, wherever that is.
     ToPause,
+    /// The same, as a step of one instruction.
+    One,
     /// Until it is on another line, in whatever function.
     Into(Place),
     /// Until it is on another line of the function it is in, or out of it.
@@ -103,6 +109,8 @@ struct Inner {
     modules: Option<Vec<Loaded>>,
     /// What was asked to break on, and where that turned out to be.
     breakpoints: Vec<(Breakpoint, Vec<(usize, u32)>)>,
+    /// Places a debugger outside the browser asked to break at.
+    outside: Vec<(usize, u32)>,
     going: Going,
     /// Where the app runs to while a call is run through: just after it.
     landing: Option<(usize, u32)>,
@@ -237,8 +245,99 @@ impl Inner {
         };
         let (_, places) = self.breakpoints.remove(at);
         for place in places {
+            if !self.broken_at(place) {
+                self.patch(store, place, false);
+            }
+        }
+    }
+
+    /// Whether anything still asks for a break at `place`.
+    fn broken_at(&self, place: (usize, u32)) -> bool {
+        let named = self.breakpoints.iter();
+        self.outside.contains(&place) || named.flat_map(|(_, places)| places).any(|at| *at == place)
+    }
+
+    /// Breaks, or no longer, at a place a debugger outside found itself.
+    fn break_at(&mut self, store: &mut StoreContextMut<'_, State>, place: (usize, u32), on: bool) {
+        self.outside.retain(|at| *at != place);
+        if on && self.outside.len() < MAX_PLACES && self.modules(store).len() > place.0 {
+            self.outside.push(place);
+            self.patch(store, place, true);
+        } else if !self.broken_at(place) && self.landing != Some(place) {
             self.patch(store, place, false);
         }
+    }
+
+    /// Answers a debugger outside the browser about an app that is held.
+    fn answer(&mut self, store: &mut StoreContextMut<'_, State>, question: Question) -> Answer {
+        let frames = Self::frames(store, MAX_DEPTH);
+        let bytes = |value: Val| match value {
+            Val::I32(value) => value.to_le_bytes().to_vec(),
+            Val::I64(value) => value.to_le_bytes().to_vec(),
+            Val::F32(bits) => bits.to_le_bytes().to_vec(),
+            Val::F64(bits) => bits.to_le_bytes().to_vec(),
+            Val::V128(value) => value.as_u128().to_le_bytes().to_vec(),
+            // A reference is nothing a debugger can follow.
+            _ => 0u32.to_le_bytes().to_vec(),
+        };
+        let part = |all: &[u8], start: u32, length: u32| {
+            let start = (start as usize).min(all.len());
+            let end = start.saturating_add((length as usize).min(MAX_ANSWER));
+            Answer::Bytes(all[start..end.min(all.len())].to_vec())
+        };
+        // Whoever asks is outside the browser, and may ask for anything:
+        // each thing asked for is checked to be there first.
+        let frame = |index: u32| frames.get(index as usize);
+        let answer = match question {
+            Question::Modules => {
+                let sizes = self.modules(store).iter().map(|loaded| {
+                    loaded
+                        .module
+                        .debug_bytecode()
+                        .map_or(0, |code| code.len() as u32)
+                });
+                Some(Answer::Modules(sizes.collect()))
+            }
+            Question::Stack => {
+                let mut stack = Vec::new();
+                for (depth, frame) in frames.iter().enumerate() {
+                    let Some((module, pc)) = self.at(store, frame) else {
+                        break;
+                    };
+                    // A call waiting on another takes up again after it.
+                    let pc = pc.saturating_add(u32::from(depth > 0));
+                    stack.push((module as u32, pc));
+                }
+                Some(Answer::Stack(stack))
+            }
+            Question::Local { frame: at, index } => frame(at)
+                .filter(|frame| frame.num_locals(&*store).is_ok_and(|count| index < count))
+                .and_then(|frame| frame.local(&*store, index).ok())
+                .map(|value| Answer::Bytes(bytes(value))),
+            Question::Operand { frame: at, index } => frame(at)
+                .filter(|frame| frame.num_stacks(&*store).is_ok_and(|count| index < count))
+                .and_then(|frame| frame.stack(&*store, index).ok())
+                .map(|value| Answer::Bytes(bytes(value))),
+            Question::Global { frame: at, index } => frame(at)
+                .and_then(|frame| frame.instance(&*store).ok())
+                .and_then(|instance| instance.debug_global(&*store, index))
+                .map(|global| Answer::Bytes(bytes(global.get(&mut *store)))),
+            Question::Memory { address, length } => frames
+                .first()
+                .and_then(|frame| frame.instance(&*store).ok())
+                .and_then(|instance| instance.debug_memory(&*store, 0))
+                .map(|memory| part(memory.data(&*store), address, length)),
+            Question::Code {
+                module,
+                offset,
+                length,
+            } => self
+                .modules(store)
+                .get(module as usize)
+                .and_then(|loaded| loaded.module.debug_bytecode())
+                .map(|code| part(code, offset, length)),
+        };
+        answer.unwrap_or(Answer::No)
     }
 
     fn tell_breakpoints(&self, store: &StoreContextMut<'_, State>) {
@@ -267,6 +366,13 @@ impl Inner {
                     self.leave_landing(store);
                     self.going = Going::ToPause;
                     Self::single_step(store, true);
+                }
+                DebugCommand::BreakAt { module, pc, on } => {
+                    self.break_at(store, (module as usize, pc), on);
+                }
+                // It is not held, so there is nothing to say of it.
+                DebugCommand::Ask(_) => {
+                    store.data().host.update(AppUpdate::Answered(Answer::No));
                 }
                 // For an app that is held, which this one is not.
                 DebugCommand::Continue | DebugCommand::Step(_) | DebugCommand::Memory { .. } => {}
@@ -344,16 +450,23 @@ impl Inner {
         let frames = Self::frames(store, MAX_DEPTH);
         let here = frames.first().and_then(|frame| self.at(store, frame));
         let broken = here.and_then(|here| {
-            let (set, _) = self
+            let named = self
                 .breakpoints
                 .iter()
-                .find(|(_, places)| places.contains(&here))?;
-            Some(format!("At the breakpoint on {}.", set.asked))
+                .find(|(_, places)| places.contains(&here));
+            match named {
+                Some((set, _)) => Some(format!("At the breakpoint on {}.", set.asked)),
+                None => self
+                    .outside
+                    .contains(&here)
+                    .then(|| "At a breakpoint set from outside the browser.".to_owned()),
+            }
         });
         let depth = frames.len();
         let reason = match self.going {
             Going::Free => broken,
             Going::ToPause => Some("Paused.".to_owned()),
+            Going::One => Some("Stepped.".to_owned()),
             Going::Into(from) => {
                 let now = self.place(store, &frames);
                 // Code that says no line is passed through, unless none
@@ -435,6 +548,13 @@ impl Inner {
                     let part = MemoryPart { address, bytes };
                     store.data().host.update(AppUpdate::Memory(part));
                 }
+                DebugCommand::BreakAt { module, pc, on } => {
+                    self.break_at(store, (module as usize, pc), on);
+                }
+                DebugCommand::Ask(question) => {
+                    let answer = self.answer(store, question);
+                    store.data().host.update(AppUpdate::Answered(answer));
+                }
             }
         }
         if let Some(kind) = step {
@@ -447,6 +567,10 @@ impl Inner {
                 }
                 StepKind::Over => {
                     self.going = Going::Over(from);
+                    Self::single_step(store, true);
+                }
+                StepKind::Instruction => {
+                    self.going = Going::One;
                     Self::single_step(store, true);
                 }
                 // Out of the outermost call is the end of what the app
@@ -470,6 +594,7 @@ impl Debugger {
             commands,
             modules: None,
             breakpoints: Vec::new(),
+            outside: Vec::new(),
             going: Going::Free,
             landing: None,
             gave_up: false,

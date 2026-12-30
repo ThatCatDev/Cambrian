@@ -15,7 +15,7 @@ use crate::AppView;
 const MAX_LINES: usize = 500;
 
 /// What the port can be asked, for `help` and for a line not understood.
-pub const COMMANDS: &str = "status; stack; pause; continue; step over|into|out; break PLACE; unbreak PLACE; breakpoints; memory [ADDRESS]; console [LINES]; tree; help";
+pub const COMMANDS: &str = "status; stack; pause; continue; step over|into|out; click NODE; break PLACE; unbreak PLACE; breakpoints; memory [ADDRESS]; console [LINES]; tree; lldb; help";
 
 /// Something asked of a page.
 #[derive(Debug, PartialEq)]
@@ -29,6 +29,8 @@ pub(crate) enum Asked {
     Memory,
     Console(usize),
     Tree,
+    /// A click on a node, by its number or by what it says.
+    Click(platform_host::headless::Target),
     Help,
 }
 
@@ -81,9 +83,40 @@ pub(crate) fn asked(line: &str) -> Result<Asked, String> {
             Ok(Asked::Console(lines.clamp(1, MAX_LINES)))
         }
         "tree" => alone(Asked::Tree),
+        "click" => {
+            use platform_host::headless::Target;
+            let quoted = rest
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'));
+            let numbered = rest
+                .strip_prefix('#')
+                .and_then(|number| number.parse().ok());
+            match (numbered, quoted) {
+                (Some(number), _) => Ok(Asked::Click(Target::Number(number))),
+                (_, Some(text)) if !text.is_empty() => {
+                    Ok(Asked::Click(Target::Saying(text.to_owned())))
+                }
+                _ => Err(
+                    "`click` needs a node: its number as `#12`, or what it says in quotes"
+                        .to_owned(),
+                ),
+            }
+        }
         "help" => alone(Asked::Help),
         _ => Err(format!("`{verb}` is not understood. There is: {COMMANDS}")),
     }
+}
+
+/// What a debugger outside the browser is told of an app unasked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Happened {
+    /// It is held; `fault` if that is where it went wrong.
+    Held {
+        fault: bool,
+    },
+    LetGo,
+    /// It has stopped for good.
+    Stopped,
 }
 
 /// An answer that something could not be done.
@@ -201,10 +234,76 @@ impl AppView {
                 json!({ "lines": list })
             }
             Asked::Tree => json!({ "tree": platform_host::headless::page_text(&self.tree) }),
+            Asked::Click(target) => {
+                if self.stopped.is_some() || self.past.is_some() {
+                    return refusal(
+                        "The page is not one that can be clicked: it has stopped, or is shown as it was.",
+                    );
+                }
+                let kind = platform_host::EventKind::Click;
+                match platform_host::headless::find(&self.tree, &target, kind) {
+                    Ok(node) => {
+                        self.send(node, platform_host::Event::Click);
+                        cx.notify();
+                        json!({ "clicked": node })
+                    }
+                    Err(why) => return refusal(&why),
+                }
+            }
             Asked::Help => json!({ "commands": COMMANDS }),
         };
         answer["ok"] = json!(true);
         answer.to_string()
+    }
+
+    pub(crate) fn tell_outside(&mut self, happened: Happened) {
+        if let Some(watching) = &self.watching_outside
+            && watching.send(happened).is_err()
+        {
+            self.watching_outside = None;
+        }
+    }
+
+    /// Whether the app can be debugged from outside: it was started to
+    /// be debugged and has not stopped. If it is held, whether at a fault.
+    pub fn held_for_outside(&self) -> Result<Option<bool>, &'static str> {
+        match (self.debugging, &self.stopped) {
+            (None, _) => Err("The tab shows a document, which runs nothing."),
+            (Some(false), _) => Err(
+                "The app was not started to be debugged. Start the browser with --debug, or turn debugging on in the Debugger pane.",
+            ),
+            (_, Some(_)) => Err("The app has stopped."),
+            _ => Ok(self.pause.as_ref().map(|pause| pause.fault)),
+        }
+    }
+
+    /// Has a debugger outside the browser told when the app is held, let
+    /// go or stopped, in place of whoever was.
+    pub fn watch_from_outside(&mut self, watching: std::sync::mpsc::Sender<Happened>) {
+        self.watching_outside = Some(watching);
+    }
+
+    /// Asks the app something for a debugger outside the browser. The
+    /// answer goes to `answer`; it is `No` at once if the app cannot say.
+    pub fn ask_from_outside(
+        &mut self,
+        question: platform_host::Question,
+        answer: std::sync::mpsc::Sender<platform_host::Answer>,
+    ) {
+        if self.held_for_outside().is_err() {
+            let _ = answer.send(platform_host::Answer::No);
+            return;
+        }
+        self.asked_outside.push_back(answer);
+        (self.send_debug)(DebugCommand::Ask(question));
+    }
+
+    /// Passes on what a debugger outside the browser tells the app.
+    pub fn tell_from_outside(&mut self, command: DebugCommand, cx: &mut Context<Self>) {
+        if self.held_for_outside().is_ok() {
+            (self.send_debug)(command);
+            cx.notify();
+        }
     }
 
     /// What the port should be told unasked, if the app has been held or
@@ -255,6 +354,9 @@ mod tests {
             tell(DebugCommand::Memory { address: 16 }, "memory")
         );
         assert_eq!(asked("memory"), Ok(Asked::Memory));
+        let saying = platform_host::headless::Target::Saying("Add one".into());
+        assert_eq!(asked("click \"Add one\""), Ok(Asked::Click(saying)));
+        assert!(asked("click Add").is_err());
         assert_eq!(asked("console"), Ok(Asked::Console(50)));
         assert_eq!(asked("console 100000"), Ok(Asked::Console(MAX_LINES)));
         for wrong in [

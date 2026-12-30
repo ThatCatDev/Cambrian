@@ -16,9 +16,11 @@ crate-type = ["cdylib"]
 [dependencies]
 browser-ui = { path = "../../crates/guest-sdk-rust" }
 
-# Function names and line numbers are left in, so that the stack the
-# developer tools show for a crash says where in this file it happened.
+# All of the debug information is left in: function names and line numbers,
+# so that the stack the developer tools show for a crash says where in this
+# file it happened, and variables with their types, for a debugger outside
+# the browser (LLDB) to show by name.
 [profile.release]
 opt-level = "s"
-debug = "line-tables-only"
+debug = true
 strip = false

@@ -344,6 +344,32 @@ Four things reach outside the window:
   nc 127.0.0.1 9229      # then type: token <the token printed>, stack, step, continue
   ```
 
+**Variables by name, in LLDB.** The Debugger pane shows a held app's variables as WebAssembly has them: numbered, and as numbers. To see them as the language has them (`number = 3`, a struct's fields, a string), hand the held app to LLDB, which reads the debug information the app was built with. LLDB does all of that itself; the browser only tells it where the app is and gives it the app's code and memory.
+
+```sh
+browser http://localhost:8765/console-rs.wasm --debug --break=console_rs::is_prime --debug-port=9229
+# Over the debugging port (after `token …`): bring the app to the breakpoint, then ask for LLDB's port.
+#   click "Work hard"      → {"clicked":16,"ok":true}
+#   lldb                   → {"ok":true,"port":51650,"lldb":"process connect --plugin wasm connect://127.0.0.1:51650",…}
+lldb
+(lldb) process connect --plugin wasm connect://127.0.0.1:51650
+(lldb) bt
+(lldb) frame variable
+(unsigned int) number = 3
+(unsigned int) divisor = 2
+(lldb) breakpoint set --file lib.rs --line 78
+(lldb) continue
+(lldb) next
+(lldb) finish
+(lldb) detach
+```
+
+- The app has to be held when `lldb` is asked for (a breakpoint, or `pause`), since LLDB attaches to something stopped. The port it gives is on this computer only, takes one connection, and is shut again if nothing connects within two minutes. It is opened only from the debugging port, so only by a program that has the token.
+- The app has to carry its debug information: for Rust, `debug = true` in the profile it is built with (`examples/console-rs` is built so), not `line-tables-only`, which gives LLDB lines and no variables. Optimised code keeps fewer of its variables anywhere a debugger can find them; LLDB says `<variable not available>` for those, and a build with `opt-level = 0` or `1` keeps more.
+- Source lines, the stack with inlined calls, breakpoints by function and by `file:line`, `continue`, `next`, `step`, `finish`, `thread step-inst`, `frame variable`, `memory read` and `detach` were tried with the LLDB that comes with Xcode (lldb-2103). Two things there do not work: a breakpoint with a condition (`--condition`) makes that LLDB crash when it is reached, because it tries to compile the condition and cannot for WebAssembly, and a watchpoint is refused. That LLDB has no Rust plugin, so Rust values are shown the way C's would be (an enum as its parts, a `&str` as a pointer and a length).
+- While LLDB is connected the Debugger pane goes on showing where the app is, and its own buttons still work; LLDB is not told what they did, so use one or the other to move the app. When LLDB detaches or goes away its breakpoints are taken out and the app goes on. An app held where it crashed can be looked at in LLDB and not stepped.
+- `click NODE` on the debugging port (`click #16`, `click "Work hard"`) sends a click as the Tree pane does, to bring an app to a breakpoint without the mouse.
+
 The tools read what the browser already holds. The app cannot tell it is being looked at, except that one being debugged runs slower: it is asked nothing, its session is written down by the browser as it is told things, whether the tools are open or not, and events sent from the Tree pane arrive as any event does. What Faults does to it is nothing it could not meet anyway (a request that fails, a full store, a quiet server), and it is not told the tools did it.
 
 Zoom covers both engines and is kept for each site, in any tab and between runs: Chromium is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help. In a web page Chromium does the searching and reports the count.
@@ -383,7 +409,7 @@ The sandbox tests run a probe program under each profile and check what it could
 App platform:
 
 - A run with no window lays nothing out and draws nothing: it knows the tree, not where anything is, so a script cannot press on a point of the page, only on a node, and nothing is ever hovered. Documents and live pages are not run this way, only apps.
-- The debugging port speaks for the tab in front only, to at most four programs at once, and what it says of a held app is what the Debugger pane shows: numbers as WebAssembly has them, not the language's named values. Anything on this computer that learns the token can use it.
+- The debugging port speaks for the tab in front only, to at most four programs at once, and what it says of a held app is what the Debugger pane shows: numbers as WebAssembly has them. The language's named values are LLDB's to show, not the browser's own tools': the Debugger pane has no named variables, watchpoints or conditional breakpoints of its own (nor does LLDB give them here: see above). Anything on this computer that learns the token can use the port.
 - Chromium's tools are a window of the engine's, not a pane of the browser's: they do not dock, and the browser's own Network pane still shows nothing of what came back for a web page's requests.
 - An app or document cannot set its tab's title; the tab shows its file name. Images and lists that only build what is visible are not there yet.
 - A surface's drawing is replaced whole each time it changes, and is drawn again from its commands every frame it is on screen. There are no images, gradients, dashes, transforms or clipping shapes in a drawing, and text in it is one line at a time, unmeasured: an app cannot ask how wide a line will be. Surfaces hear the main pointer button only: no wheel, keys, touch or hover leaving. Raw GPU surfaces, the second stage, are not built.
