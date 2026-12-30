@@ -5,19 +5,14 @@
 //! compiles it differently and makes it slower, so the pane first offers
 //! to start it again that way.
 
-use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div, prelude::*, px,
-    rgb,
-};
+use design::{Button, Fit, Icon, IconButton, Weight, space};
+use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, div, prelude::*, px};
 use platform_host::{Breakpoint, DebugCommand, Frame, MemoryPart, StepKind};
 
 use crate::DebugWanted;
 use crate::devtools::DevTools;
+use crate::tool_parts::{faint, field, heading, mono, remove_button, token, toolbar};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const BLUE: u32 = 0x4a90d9;
-const YELLOW: u32 = 0xd7ba7d;
 /// How many bytes of memory are on a line.
 const ACROSS: usize = 16;
 
@@ -94,18 +89,6 @@ fn in_the_app(frame: &Frame) -> bool {
         .is_some_and(|place| !place.starts_with("rust/") && !place.starts_with("libc/"))
 }
 
-fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .pt_1()
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(text.into())
-}
-
-fn faint(text: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(DIM)).child(text.into())
-}
-
 impl DevTools {
     fn on_address_key(
         &mut self,
@@ -161,46 +144,25 @@ impl DevTools {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let focused = self.debugger.breakpoint_focus.is_focused(window);
-        let typed = self.debugger.breakpoint.clone();
-        let field = div()
-            .id("debug-breakpoint")
-            .track_focus(&self.debugger.breakpoint_focus)
-            .on_key_down(cx.listener(Self::on_breakpoint_key))
-            .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.debugger.breakpoint_focus, cx);
-            }))
-            .w(px(330.0))
-            .flex_none()
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .bg(rgb(0x1a1a1a))
-            .border_1()
-            .border_color(rgb(if focused { BLUE } else { LINE }))
-            .when(typed.is_empty() && !focused, |field| {
-                field
-                    .text_color(rgb(DIM))
-                    .child("a function, or file.rs:line, then enter")
-            })
-            .when(!typed.is_empty() || focused, |field| {
-                field.child(SharedString::from(typed))
-            })
-            .when(focused, |field| {
-                field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
-            });
-        div()
-            .flex()
-            .flex_none()
+        let theme = self.theme;
+        let field = field(
+            "debug-breakpoint",
+            &self.debugger.breakpoint,
+            "a function, or file.rs:line, then enter",
+            &self.debugger.breakpoint_focus,
+            window,
+            theme,
+        )
+        .on_key_down(cx.listener(Self::on_breakpoint_key))
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.debugger.breakpoint_focus, cx);
+        }))
+        .w(px(330.0))
+        .flex_none();
+        toolbar(theme)
             .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(faint("Hold it at"))
+            .gap(space::BASE)
+            .child(faint("Hold it at", theme))
             .children(breakpoints.into_iter().enumerate().map(|(index, set)| {
                 let asked = set.asked.clone();
                 let found = set.places > 0;
@@ -208,27 +170,16 @@ impl DevTools {
                     true => set.asked.clone(),
                     false => format!("{} ({})", set.asked, set.at),
                 };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .rounded_sm()
-                    .bg(rgb(0x2a2a2a))
+                token(theme)
                     // One that was not found holds nothing.
-                    .when(!found, |chip| chip.text_color(rgb(DIM)))
-                    .child(label)
+                    .when(!found, |chip| chip.text_color(theme.dim))
+                    .child(mono(div()).child(label))
                     .child(
-                        div()
-                            .id(("unbreak", index))
-                            .px_1()
-                            .cursor_pointer()
-                            .text_color(rgb(DIM))
-                            .hover(|cross| cross.text_color(rgb(0xffffff)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        remove_button(("unbreak", index), theme).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 this.tell(DebugCommand::Unbreak(asked.clone()), cx);
-                            }))
-                            .child("×"),
+                            },
+                        )),
                     )
             }))
             .child(field)
@@ -256,31 +207,31 @@ impl DevTools {
         button: Option<(&'static str, bool)>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let theme = self.theme;
         div()
             .flex()
             .flex_col()
             .flex_1()
             .items_center()
             .justify_center()
-            .gap_2()
-            .children(lines.iter().map(|line| faint(*line)))
+            .gap(space::TIGHT)
+            .text_size(design::text::BODY)
+            .line_height(gpui::relative(design::text::LINE))
+            .children(lines.iter().map(|line| faint(*line, theme)))
             .children(button.map(|(label, wanted)| {
-                div()
-                    .id("debug-toggle")
-                    .mt_2()
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(BLUE))
-                    .text_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.want_debugging(wanted, cx)))
-                    .child(label)
+                div().pt(space::PANEL).child(
+                    Button::new("debug-toggle", label, theme)
+                        .weight(Weight::Main)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.want_debugging(wanted, cx)),
+                        ),
+                )
             }))
     }
 
     /// The Debugger pane.
     pub(crate) fn render_debugger(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -289,23 +240,15 @@ impl DevTools {
         let Some(pause) = app.pause.clone() else {
             if app.debugging == Some(true) && app.stopped.is_none() {
                 // Running, and able to be held: by hand, or at a breakpoint.
-                let bar = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        self.button("debug-pause", "Pause", false, cx, |this, cx| {
-                            this.tell(DebugCommand::Pause, cx);
-                        })
-                        .bg(rgb(BLUE))
-                        .text_color(rgb(0xffffff)),
-                    )
-                    .child(faint("Running. Pause holds it at the next thing it does."))
+                let bar = toolbar(theme)
+                    .gap(space::BASE)
+                    .child(self.main_button("debug-pause", "Pause", cx, |this, cx| {
+                        this.tell(DebugCommand::Pause, cx);
+                    }))
+                    .child(faint(
+                        "Running. Pause holds it at the next thing it does.",
+                        theme,
+                    ))
                     .child(div().flex_1())
                     .child(self.button(
                         "debug-toggle",
@@ -381,38 +324,24 @@ impl DevTools {
             .unwrap_or(own)
             .min(pause.frames.len().saturating_sub(1));
 
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .id("debug-continue")
-                    .px_2()
-                    .rounded_sm()
-                    .bg(rgb(BLUE))
-                    .text_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.debugger.frame = None;
-                        this.tell(DebugCommand::Continue, cx);
-                    }))
-                    // After a fault there is only its end to go on to.
-                    .child(if pause.fault { "Let it go" } else { "Go on" }),
-            )
+        let bar = toolbar(theme)
+            .gap(space::BASE)
+            .child(self.main_button(
+                "debug-continue",
+                // After a fault there is only its end to go on to.
+                if pause.fault { "Let it go" } else { "Go on" },
+                cx,
+                |this, cx| {
+                    this.debugger.frame = None;
+                    this.tell(DebugCommand::Continue, cx);
+                },
+            ))
             .when(!pause.fault, |bar| {
                 let step = |id, label, kind, cx: &mut Context<Self>| {
-                    self.button(id, label, false, cx, move |this, cx| {
+                    self.plain_button(id, label, false, cx, move |this, cx| {
                         this.debugger.frame = None;
                         this.tell(DebugCommand::Step(kind), cx);
                     })
-                    .border_1()
-                    .border_color(rgb(LINE))
                 };
                 bar.child(step("debug-over", "Step over", StepKind::Over, cx))
                     .child(step("debug-into", "Step into", StepKind::Into, cx))
@@ -420,7 +349,7 @@ impl DevTools {
             })
             .child(
                 div()
-                    .text_color(rgb(YELLOW))
+                    .text_color(theme.warning)
                     .child(format!("Held. {}", pause.reason)),
             );
 
@@ -432,28 +361,41 @@ impl DevTools {
             .min_w(px(240.0))
             .h_full()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .p_2()
-            .child(heading("Calls, innermost first"))
+            .border_r(design::EDGE)
+            .border_color(theme.line)
+            .p(space::BASE)
+            .child(heading("Calls, innermost first", theme))
             .children(pause.frames.iter().enumerate().map(|(index, frame)| {
-                let colour = if in_the_app(frame) { 0xe6e6e6 } else { DIM };
+                let colour = if in_the_app(frame) {
+                    theme.text
+                } else {
+                    theme.dim
+                };
                 div()
                     .id(("call", index))
-                    .px_1()
+                    .px(space::TIGHT)
+                    .rounded(design::radius::MARK)
                     .cursor_pointer()
-                    .when(index == chosen, |line| line.bg(rgb(0x264f78)))
-                    .hover(|line| line.bg(rgb(0x333333)))
+                    .when(index == chosen, |line| line.bg(theme.selection))
+                    .when(index != chosen, |line| {
+                        line.hover(|line| line.bg(theme.hover))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.debugger.frame = Some(index);
                         cx.notify();
                     }))
+                    // The names of functions and where they are in the code.
                     .child(
-                        div()
-                            .text_color(rgb(colour))
+                        mono(div())
+                            .text_color(colour)
                             .child(format!("{index}: {}", frame.function)),
                     )
-                    .children(frame.place.clone().map(|place| faint(place).pl_4()))
+                    .children(
+                        frame
+                            .place
+                            .clone()
+                            .map(|place| mono(faint(place, theme)).pl(space::WIDE)),
+                    )
             }));
 
         // What the chosen call holds.
@@ -465,13 +407,17 @@ impl DevTools {
                     div()
                         .flex()
                         .gap_2()
-                        .child(faint(format!("{name} {index}")).w(px(72.0)).flex_none())
-                        .child(div().child(value.clone()))
+                        .child(
+                            faint(format!("{name} {index}"), theme)
+                                .w(px(72.0))
+                                .flex_none(),
+                        )
+                        .child(mono(div()).child(value.clone()))
                 })
                 .collect();
             div()
-                .child(heading(title))
-                .when(lines.is_empty(), |list| list.child(faint("none")))
+                .child(heading(title, theme))
+                .when(lines.is_empty(), |list| list.child(faint("none", theme)))
                 .children(lines)
         };
         let frame = pause.frames.get(chosen).cloned().unwrap_or_default();
@@ -481,56 +427,43 @@ impl DevTools {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .p_2()
+            .border_r(design::EDGE)
+            .border_color(theme.line)
+            .p(space::BASE)
             .child(values("Variables", &frame.locals, "local"))
             .child(values("Working values", &frame.stack, "value"))
             .child(values("Globals", &pause.globals, "global"));
 
         // Its memory, a part at a time.
-        let focused = self.debugger.address_focus.is_focused(window);
-        let typed = self.debugger.address.clone();
-        let field = div()
-            .id("debug-address")
-            .track_focus(&self.debugger.address_focus)
-            .on_key_down(cx.listener(Self::on_address_key))
-            .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.debugger.address_focus, cx);
-            }))
-            .w(px(150.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .bg(rgb(0x1a1a1a))
-            .border_1()
-            .border_color(rgb(if focused { BLUE } else { LINE }))
-            .when(typed.is_empty() && !focused, |field| {
-                field.text_color(rgb(DIM)).child("address, then enter")
-            })
-            .when(!typed.is_empty() || focused, |field| {
-                field.child(SharedString::from(typed))
-            })
-            .when(focused, |field| {
-                field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
-            });
+        let field = field(
+            "debug-address",
+            &self.debugger.address,
+            "address, then enter",
+            &self.debugger.address_focus,
+            window,
+            theme,
+        )
+        .on_key_down(cx.listener(Self::on_address_key))
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.debugger.address_focus, cx);
+        }))
+        .w(px(150.0))
+        .flex_none();
         let at = memory.as_ref().map(|part| part.address);
-        let step =
-            |id: &'static str, label: &'static str, to: Option<u64>, cx: &mut Context<Self>| {
-                div()
-                    .id(id)
-                    .px_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|button| button.bg(rgb(0x3a3a3a)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(to) = to {
-                            this.show_memory(to, cx);
-                        }
-                    }))
-                    .child(label)
-            };
+        let step = |id: &'static str,
+                    icon: Icon,
+                    label: &'static str,
+                    to: Option<u64>,
+                    cx: &mut Context<Self>| {
+            IconButton::new(id, icon, theme)
+                .fit(Fit::Step)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(to) = to {
+                        this.show_memory(to, cx);
+                    }
+                }))
+        };
         let shown = platform_host::MEMORY_SHOWN as u64;
         let lines = memory.as_ref().map(hex_lines).unwrap_or_default();
         let memory_pane = div()
@@ -539,42 +472,45 @@ impl DevTools {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .p_2()
+            .p(space::BASE)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(heading(format!("Memory, {} bytes", pause.memory_size)).pt_0())
+                    .gap(space::TIGHT)
+                    .pb(space::TIGHT)
+                    .child(heading(format!("Memory, {} bytes", pause.memory_size), theme).pt_0())
                     .child(div().flex_1())
                     .child(step(
                         "debug-back",
-                        "◀",
+                        Icon::Back,
+                        "The memory before this",
                         at.map(|at| at.saturating_sub(shown)),
                         cx,
                     ))
                     .child(field)
                     .child(step(
                         "debug-on",
-                        "▶",
+                        Icon::Forward,
+                        "The memory after this",
                         at.map(|at| at.saturating_add(shown)),
                         cx,
                     )),
             )
             .when(memory.is_none(), |pane| {
-                pane.child(faint("Type an address to see what is there."))
+                pane.child(faint("Type an address to see what is there.", theme))
             })
             .when(memory.is_some() && lines.is_empty(), |pane| {
-                pane.child(faint("There is no memory at that address."))
+                pane.child(faint("There is no memory at that address.", theme))
             })
             .when(
                 at.is_some() && at == pause.memory.as_ref().map(|part| part.address),
-                |pane| pane.child(faint("The top of the app's own stack:")),
+                |pane| pane.child(faint("The top of the app's own stack:", theme)),
             )
             .children(
                 lines
                     .into_iter()
-                    .map(|line| div().whitespace_nowrap().child(line)),
+                    .map(|line| mono(div()).whitespace_nowrap().child(line)),
             );
 
         let strip = self.breakpoint_strip(breakpoints, window, cx);

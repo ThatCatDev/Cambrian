@@ -22,6 +22,7 @@ mod select;
 mod storage_pane;
 mod surface;
 pub mod text_edit;
+mod tool_parts;
 mod tree_pane;
 
 pub use devtools::DevTools;
@@ -1400,7 +1401,8 @@ impl AppView {
             .filter_map(|child| self.render_node(child, depth + 1, window, cx))
             .collect();
         let element = element.children(children);
-        // Where the tab key stops here, if the tools are showing that.
+        // Where the tab key stops here, if the tools are showing that. The
+        // mark is the tools' and not the page's, so it is in their colours.
         let element = match self.tab_numbers.get(&id) {
             Some(number) => element.child(
                 div()
@@ -1409,8 +1411,8 @@ impl AppView {
                     .left_0()
                     .px(px(5.0))
                     .rounded(px(8.0))
-                    .bg(gpui::rgb(0x1d4ed8))
-                    .text_color(gpui::white())
+                    .bg(tool_parts::theme_of(window).accent)
+                    .text_color(tool_parts::theme_of(window).on_accent)
                     .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(16.0))
@@ -1518,6 +1520,9 @@ impl Render for AppView {
                     });
                 }),
             );
+        // What the tools lay over or around the page is in their colours,
+        // not the page's.
+        let tools = tool_parts::theme_of(window);
         // An earlier page is shown even of an app that has since stopped.
         let page = match self.stopped.as_ref().filter(|_| self.past.is_none()) {
             Some(reason) => page
@@ -1538,9 +1543,12 @@ impl Render for AppView {
                             .right_2()
                             .px_3()
                             .py_1()
-                            .rounded_md()
-                            .bg(gpui::rgb(0x264f78))
-                            .text_color(gpui::white())
+                            .rounded(design::radius::CONTROL)
+                            .bg(tools.sheet)
+                            .border(design::EDGE)
+                            .border_color(tools.edge)
+                            .shadow(tools.shadow())
+                            .text_color(tools.text)
                             .text_size(window.rem_size() * 0.8)
                             .child(format!(
                                 "The page as it was after commit {number}. Nothing done here is passed on."
@@ -1558,7 +1566,7 @@ impl Render for AppView {
                 .flex()
                 .flex_col()
                 .overflow_scroll()
-                .bg(gpui::rgb(0x3a3a3a))
+                .bg(tools.bar)
                 .child(page)
                 .into_any_element(),
         }

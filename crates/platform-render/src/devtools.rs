@@ -8,14 +8,16 @@
 
 use std::collections::HashSet;
 
+use design::{Button, Glyph, Icon, Notice, Theme, Tone, radius, size, space, text};
 use futures::StreamExt as _;
-use gpui::{Context, Entity, FontWeight, Subscription, Task, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Entity, Subscription, Task, Window, div, prelude::*, px};
 use platform_host::{Event, Mutation, Node, NodeId, NodeKind, ROOT, Tree, Voice};
 
 use crate::AppView;
 use crate::console_pane::ConsoleView;
 use crate::network::NetworkLog;
 use crate::network_pane::NetworkView;
+use crate::tool_parts::{mono, theme_of};
 
 /// The most lines of the console kept; older ones are dropped.
 pub(crate) const MAX_ENTRIES: usize = 2000;
@@ -325,6 +327,10 @@ pub struct DevTools {
     pub(crate) storage: crate::storage_pane::StorageView,
     pub(crate) tree_view: crate::tree_pane::TreeView,
     pub(crate) access: crate::access_pane::AccessView,
+    /// The colours the tools are drawn in. Worked out again from the
+    /// system's light or dark each time the tools are drawn, and kept only
+    /// so that every pane's parts need not be handed it one by one.
+    pub(crate) theme: Theme,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -350,6 +356,7 @@ impl DevTools {
             storage: crate::storage_pane::StorageView::new(cx),
             tree_view: crate::tree_pane::TreeView::new(cx),
             access: Default::default(),
+            theme: Theme::of_system(true),
         }
     }
 
@@ -435,14 +442,34 @@ impl DevTools {
 
     /// The row of names along the top that choose the pane.
     fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
         let tab = |label: &'static str, pane: Pane| {
+            let shown = self.pane == pane;
             div()
                 .id(label)
-                .px_3()
-                .py_1()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(size::CONTROL)
+                .px(space::ROOMY)
                 .cursor_pointer()
-                .when(self.pane == pane, |tab| {
-                    tab.bg(rgb(0x1a1a1a)).text_color(rgb(0xffffff))
+                .text_color(if shown { theme.text } else { theme.dim })
+                // The pane being looked at is underlined in the accent.
+                .when(shown, |tab| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left(space::BASE)
+                            .right(space::BASE)
+                            .bottom_0()
+                            .h(px(2.0))
+                            .rounded(radius::MARK)
+                            .bg(theme.accent),
+                    )
+                })
+                .when(!shown, |tab| {
+                    tab.hover(|tab| tab.bg(theme.hover).text_color(theme.text))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pane = pane;
@@ -459,9 +486,9 @@ impl DevTools {
             // Room at the end for the browser's buttons that say where the
             // tools sit, which it draws over this row.
             .pr(px(HEADER_ROOM))
-            .bg(rgb(0x2a2a2a))
-            .border_b_1()
-            .border_color(rgb(0x3a3a3a))
+            .bg(theme.sheet)
+            .border_b(design::EDGE)
+            .border_color(theme.line)
             .child(tab("Tree", Pane::Tree))
             .child(tab("Console", Pane::Console))
             .child(tab("Network", Pane::Network))
@@ -475,25 +502,23 @@ impl DevTools {
     }
 
     /// The tools' frame around a pane's header and body.
-    fn frame(header: gpui::Div, stopped: Option<String>, body: gpui::AnyElement) -> gpui::Div {
+    fn frame(
+        theme: Theme,
+        header: gpui::Div,
+        stopped: Option<String>,
+        body: gpui::AnyElement,
+    ) -> gpui::Div {
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xd0d0d0))
-            .text_xs()
-            .font_family("Menlo")
+            .bg(theme.bar)
+            .text_color(theme.text)
+            .text_size(text::SMALL)
+            // Figures here are mostly in columns, or change in place.
+            .font_features(text::numerals())
             .child(header)
-            .children(stopped.map(|reason| {
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_1()
-                    .bg(rgb(0x5a1d1d))
-                    .font_weight(FontWeight::BOLD)
-                    .child(reason)
-            }))
+            .children(stopped.map(|reason| Notice::new(reason, theme).tone(Tone::Danger)))
             .child(body)
     }
 
@@ -654,34 +679,35 @@ pub(crate) fn kinds_of(batch: &[Mutation]) -> String {
 impl Render for DevTools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle(cx);
+        let theme = theme_of(window);
+        self.theme = theme;
         if self.pane == Pane::Network {
             let body = self.render_network(window, cx);
-            return Self::frame(self.tabs(cx), None, body);
+            return Self::frame(theme, self.tabs(cx), None, body);
         }
         let Some(app) = self.app.clone() else {
             // Chromium has tools of its own for a web page, which the
             // browser can ask it to open.
-            let open = self
-                .button("web-tools", "Open Chromium's tools", false, cx, |_, cx| {
+            let open = Button::new("web-tools", "Open Chromium's tools", theme).on_click(
+                cx.listener(|_, _, _, cx| {
                     cx.emit(crate::WebToolsWanted);
-                })
-                .flex_none()
-                .border_1()
-                .border_color(rgb(0x3a3a3a))
-                .py_1();
+                    cx.notify();
+                }),
+            );
             let body = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .text_color(rgb(0x8a8a8a))
-                .child(div().min_w_0().px_4().child(
+                .gap(space::PANEL)
+                .text_size(text::BODY)
+                .text_color(theme.dim)
+                .child(div().min_w_0().max_w(px(560.0)).px(space::WIDE).child(
                     "A web page is Chromium's to take apart: its elements, console and scripts are in Chromium's own tools, which open in a window of their own. Network, here, lists its requests.",
                 ))
                 .child(open);
-            return Self::frame(self.tabs(cx), None, body.into_any_element());
+            return Self::frame(theme, self.tabs(cx), None, body.into_any_element());
         };
         // Everything is read out of the app first, then drawn.
         let app = app.read(cx);
@@ -723,29 +749,32 @@ impl Render for DevTools {
         let header = self
             .tabs(cx)
             .child(
-                div()
-                    .id("pick")
-                    .mx_2()
-                    .px_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(picking, |pick| {
-                        pick.bg(rgb(0x4a90d9)).text_color(rgb(0xffffff))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                self.button(
+                    "pick",
+                    if picking {
+                        "Click a node in the page…"
+                    } else {
+                        "Pick a node"
+                    },
+                    picking,
+                    cx,
+                    move |this, cx| {
                         this.pane = Pane::Tree;
                         if let Some(app) = &this.app {
                             app.update(cx, |app, cx| app.set_picking(!picking, cx));
                         }
-                    }))
-                    .child(if picking {
-                        "Click a node in the page…"
-                    } else {
-                        "Pick a node"
-                    }),
+                    },
+                )
+                .mx(space::BASE),
             )
             .child(div().flex_1())
-            .child(div().px_3().text_color(rgb(0x8a8a8a)).child(summary));
+            .child(
+                div()
+                    .px(space::PANEL)
+                    .text_color(theme.dim)
+                    .whitespace_nowrap()
+                    .child(summary),
+            );
 
         let body = match self.pane {
             Pane::Tree => {
@@ -761,18 +790,21 @@ impl Render for DevTools {
                         .children(rows.into_iter().map(|row| {
                             let id = row.id;
                             let arrow = match (row.has_children, row.collapsed) {
-                                (false, _) => " ",
-                                (true, true) => "▸",
-                                (true, false) => "▾",
+                                (false, _) => None,
+                                (true, true) => Some(Icon::ChevronRight),
+                                (true, false) => Some(Icon::ChevronDown),
                             };
                             div()
                                 .id(("row", id as usize))
                                 .flex()
-                                .gap_1()
+                                .items_center()
+                                .gap(space::TIGHT)
                                 .pl(px(8.0 + row.depth as f32 * 14.0))
                                 .cursor_pointer()
-                                .when(row.selected, |line| line.bg(rgb(0x264f78)))
-                                .hover(|line| line.bg(rgb(0x333333)))
+                                .when(row.selected, |line| line.bg(theme.selection))
+                                .when(!row.selected, |line| {
+                                    line.hover(|line| line.bg(theme.hover))
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(app) = &this.app {
                                         app.update(cx, |app, cx| app.inspect(Some(id), cx));
@@ -781,7 +813,7 @@ impl Render for DevTools {
                                 .child(
                                     div()
                                         .id(("fold", id as usize))
-                                        .w_3()
+                                        .size(size::ICON_SMALL)
                                         .flex_none()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !this.collapsed.remove(&id) {
@@ -790,17 +822,19 @@ impl Render for DevTools {
                                             cx.stop_propagation();
                                             cx.notify();
                                         }))
-                                        .child(arrow),
+                                        .children(
+                                            arrow.map(|arrow| Glyph::new(arrow, theme.dim).small()),
+                                        ),
                                 )
                                 .child(
-                                    div()
+                                    mono(div())
                                         .whitespace_nowrap()
-                                        .when(row.found, |label| label.text_color(rgb(0xe5c07b)))
+                                        .when(row.found, |label| label.text_color(theme.warning))
                                         .child(row.label),
                                 )
                         }))
                         .when(cut_short, |tree| {
-                            tree.child(div().px_3().text_color(rgb(0x8a8a8a)).child(
+                            tree.child(div().px(space::PANEL).text_color(theme.dim).child(
                                 "More nodes than are listed; fold some away to see the rest.",
                             ))
                         });
@@ -815,10 +849,13 @@ impl Render for DevTools {
                     .flex_none()
                     .h_full()
                     .overflow_y_scroll()
-                    .border_l_1()
-                    .border_color(rgb(0x3a3a3a))
-                    .p_2()
+                    .border_l(design::EDGE)
+                    .border_color(theme.line)
+                    .p(space::BASE)
                     .children(lines.into_iter().map(|(name, value)| {
+                        // A value is read letter by letter; the words that
+                        // stand in for one are not.
+                        let prose = name.is_empty();
                         div()
                             .flex()
                             .gap_2()
@@ -826,10 +863,18 @@ impl Render for DevTools {
                                 div()
                                     .w(px(96.0))
                                     .flex_none()
-                                    .text_color(rgb(0x8a8a8a))
+                                    .text_color(theme.dim)
                                     .child(name),
                             )
-                            .child(div().min_w_0().child(value))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .map(|value| match prose {
+                                        true => value.text_color(theme.dim),
+                                        false => mono(value),
+                                    })
+                                    .child(value),
+                            )
                     }))
                     .children(chosen.map(|chosen| {
                         div()
@@ -863,7 +908,7 @@ impl Render for DevTools {
             Pane::Security => self.render_security(cx),
         };
 
-        Self::frame(header, stopped, body.into_any_element())
+        Self::frame(theme, header, stopped, body.into_any_element())
     }
 }
 

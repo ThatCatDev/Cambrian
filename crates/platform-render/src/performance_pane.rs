@@ -7,16 +7,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{Context, Div, SharedString, div, prelude::*, px, relative, rgb};
+use design::{Meter, Theme, Tone, space};
+use gpui::{Context, Div, SharedString, div, prelude::*, px, relative};
 use platform_host::code::Compiled;
 use platform_host::{CallCost, FUEL_PER_CALL, MAX_MEMORY, Profile, Startup, TIME_PER_CALL};
 
 use crate::devtools::DevTools;
+use crate::tool_parts::{faint, heading, mono, toolbar};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const BLUE: u32 = 0x4a90d9;
-const YELLOW: u32 = 0xd7ba7d;
 /// How many calls are kept, and how many are listed.
 const MAX_CALLS: usize = 500;
 const MAX_LISTED: usize = 120;
@@ -244,8 +242,10 @@ pub(crate) fn heaviest(profile: &Profile) -> Vec<(String, u64)> {
     list
 }
 
-/// A colour for a function, the same each time for the same name.
-fn colour(name: &str) -> u32 {
+/// A colour for a function, the same each time for the same name. These
+/// tell the bars of the chart apart and mean nothing else, so they are
+/// made from the name and are not the design system's.
+fn colour(name: &str) -> gpui::Rgba {
     let hash = name.bytes().fold(2166136261u32, |hash, byte| {
         (hash ^ byte as u32).wrapping_mul(16777619)
     });
@@ -253,7 +253,7 @@ fn colour(name: &str) -> u32 {
     let red = 0x8a + (hash & 0x3f);
     let green = 0x48 + ((hash >> 8) & 0x3f);
     let blue = 0x30 + ((hash >> 16) & 0x1f);
-    (red << 16) | (green << 8) | blue
+    gpui::rgb((red << 16) | (green << 8) | blue)
 }
 
 /// How the profile is being looked at.
@@ -267,28 +267,16 @@ pub(crate) struct PerformanceView {
     pub(crate) of: Option<Arc<Profile>>,
 }
 
-fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .pt_2()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(text.into())
-}
-
-fn faint(text: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(DIM)).child(text.into())
-}
-
 /// A name and what is known of it, on one line.
-fn fact(name: &'static str, value: impl Into<SharedString>) -> Div {
+fn fact(name: &'static str, value: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .flex()
-        .gap_2()
+        .gap(space::BASE)
         .child(
             div()
                 .w(px(110.0))
                 .flex_none()
-                .text_color(rgb(DIM))
+                .text_color(theme.dim)
                 .child(name),
         )
         .child(div().flex_1().min_w_0().child(value.into()))
@@ -309,6 +297,7 @@ impl DevTools {
 
     /// What starting took, the memory, the commits and the calls.
     fn measures_column(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let theme = self.theme;
         let app = self.app.as_ref().expect("checked by the caller").read(cx);
         let measures = &app.performance;
         let download = self
@@ -322,14 +311,15 @@ impl DevTools {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .p_2()
-            .child(heading("Starting"));
+            .border_r(design::EDGE)
+            .border_color(theme.line)
+            .p(space::BASE)
+            .child(heading("Starting", theme));
         if let Some((name, took)) = download {
             column = column.child(fact(
                 "download",
                 format!("{} for {name}", span(took.as_micros() as u64)),
+                theme,
             ));
         }
         column = match &measures.startup {
@@ -342,30 +332,33 @@ impl DevTools {
                         compiled_how(startup.compiled),
                         span(startup.compile)
                     ),
+                    theme,
                 ))
                 .child(fact(
                     "start-up code",
                     format!("{}, before it was told to start", span(startup.start)),
+                    theme,
                 )),
-            None => column.child(faint("Not started yet.")),
+            None => column.child(faint("Not started yet.", theme)),
         };
         if let Some(first) = measures
             .calls
             .front()
             .filter(|_| measures.called as usize <= MAX_CALLS)
         {
-            column = column.child(fact("the start", span(first.micros)));
+            column = column.child(fact("the start", span(first.micros), theme));
         }
         if let Some(at) = measures.first_commit {
             column = column.child(fact(
                 "first commit",
                 format!("{} after the app arrived", span(at.as_micros() as u64)),
+                theme,
             ));
         }
 
         let part = measures.memory as f32 / MAX_MEMORY as f32;
         column = column
-            .child(heading("Memory"))
+            .child(heading("Memory", theme))
             .child(fact(
                 "now",
                 format!(
@@ -374,36 +367,34 @@ impl DevTools {
                     size(MAX_MEMORY as u64),
                     part * 100.0
                 ),
+                theme,
             ))
             .child(
                 div()
-                    .mt_1()
-                    .h(px(6.0))
-                    .rounded_sm()
-                    .bg(rgb(0x2a2a2a))
+                    .py(space::TIGHT)
                     .child(
-                        div()
-                            .h_full()
-                            .rounded_sm()
-                            .bg(rgb(if part >= 0.5 { YELLOW } else { BLUE }))
-                            .w(relative(part.clamp(0.004, 1.0))),
+                        Meter::new(Some(part.max(0.004)), theme).tone(if part >= 0.5 {
+                            Tone::Warning
+                        } else {
+                            Tone::Accent
+                        }),
                     ),
             )
             .child(faint(
                 "An app's memory only grows, so this is also its most.",
+                theme,
             ));
 
         let commits = app.commits;
         let rate = measures.commit_rate(app.opened.elapsed());
         column = column
-            .child(heading("Commits"))
+            .child(heading("Commits", theme))
             .child(fact(
                 "so far",
                 format!(
                     "{commits}, {:.1} a second lately, {} changes in all, {} in the largest",
                     rate, measures.changes, measures.largest_commit
-                ),
-            ))
+                ), theme))
             .when(measures.empty_commits > 0, |column| {
                 column.child(
                     fact(
@@ -411,14 +402,13 @@ impl DevTools {
                         format!(
                             "{} commits: the app was told something and committed, with no change to the page",
                             measures.empty_commits
-                        ),
-                    )
-                    .text_color(rgb(YELLOW)),
+                        ), theme)
+                    .text_color(theme.warning),
                 )
             });
 
         let mean = measures.busy.checked_div(measures.called).unwrap_or(0);
-        column = column.child(heading("Calls")).child(fact(
+        column = column.child(heading("Calls", theme)).child(fact(
             "so far",
             format!(
                 "{}, {} in all, {} each on average",
@@ -426,13 +416,14 @@ impl DevTools {
                 span(measures.busy),
                 span(mean)
             ),
+            theme,
         ));
         column = column.child(
             div()
                 .flex()
-                .gap_2()
-                .pt_1()
-                .text_color(rgb(DIM))
+                .gap(space::BASE)
+                .pt(space::TIGHT)
+                .text_color(theme.dim)
                 .child(div().w(px(80.0)).flex_none().child("time"))
                 .child(div().w(px(70.0)).flex_none().child("of 5 s"))
                 .child(div().w(px(70.0)).flex_none().child("of work"))
@@ -445,7 +436,7 @@ impl DevTools {
             div()
                 .flex()
                 .gap_2()
-                .when(close, |row| row.text_color(rgb(YELLOW)))
+                .when(close, |row| row.text_color(theme.warning))
                 .child(div().w(px(80.0)).flex_none().child(span(cost.micros)))
                 .child(
                     div()
@@ -473,6 +464,7 @@ impl DevTools {
     /// Where the time went: the chart, the chosen function and the
     /// functions most time was found in.
     fn profile_column(&mut self, profile: Arc<Profile>, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let view = &mut self.performance;
         if !view.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, &profile)) {
             view.of = Some(profile.clone());
@@ -493,7 +485,8 @@ impl DevTools {
             _ => micros as f32 * 100.0 / found as f32,
         };
 
-        let drawn = div()
+        // The names of functions, small enough that most bars hold theirs.
+        let drawn = mono(div())
             .relative()
             .w_full()
             .h(px(rows as f32 * ROW))
@@ -511,12 +504,15 @@ impl DevTools {
                     .px_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .border_r_1()
-                    .border_color(rgb(0x1e1e1e))
-                    .bg(rgb(colour(&frame.name)))
-                    .text_color(rgb(0xffffff))
+                    .border_r(design::EDGE)
+                    .border_color(theme.bar)
+                    .bg(colour(&frame.name))
+                    // White reads on every colour the bars are given.
+                    .text_color(gpui::white())
                     .cursor_pointer()
-                    .when(chosen == Some(index), |bar| bar.bg(rgb(BLUE)))
+                    .when(chosen == Some(index), |bar| {
+                        bar.bg(theme.accent).text_color(theme.on_accent)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.performance.chosen = Some(index);
                         cx.notify();
@@ -535,40 +531,42 @@ impl DevTools {
                         |parent| format!("called by {}", parent.name),
                     );
                 div()
-                    .child(div().text_color(rgb(0xffffff)).child(frame.name.clone()))
+                    .child(mono(div()).child(frame.name.clone()))
                     .child(faint(format!(
                         "{} in it and what it called ({:.1} %), {} in itself ({:.1} %), {caller}",
                         span(frame.total),
                         part_of(frame.total),
                         span(frame.own),
                         part_of(frame.own),
-                    )))
+                    ), theme))
             }
             None => div().child(faint(
                 "Each function is under the one that called it, as wide as the time found in it. \
                  Click one for its figures.",
+                theme,
             )),
         };
         let zoom = div()
             .flex()
-            .gap_2()
+            .gap(space::BASE)
+            .pt(space::HAIR)
             .when(chosen.is_some() && chosen != zoomed, |zoom| {
                 zoom.child(
-                    self.button("profile-zoom", "Zoom to it", false, cx, |this, _| {
+                    self.plain_button("profile-zoom", "Zoom to it", false, cx, |this, _| {
                         this.performance.zoomed = this.performance.chosen;
-                    })
-                    .border_1()
-                    .border_color(rgb(LINE)),
+                    }),
                 )
             })
             .when(zoomed.is_some(), |zoom| {
-                zoom.child(
-                    self.button("profile-whole", "Whole profile", false, cx, |this, _| {
+                zoom.child(self.plain_button(
+                    "profile-whole",
+                    "Whole profile",
+                    false,
+                    cx,
+                    |this, _| {
                         this.performance.zoomed = None;
-                    })
-                    .border_1()
-                    .border_color(rgb(LINE)),
-                )
+                    },
+                ))
             });
 
         let heavy = heaviest(&profile);
@@ -581,21 +579,24 @@ impl DevTools {
             .child(
                 div()
                     .flex_none()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(faint(format!(
-                        "Profiled for {}: found running {} times, {} in all.{}",
-                        span(profile.lasted),
-                        profile.samples,
-                        span(found),
-                        if profile.cut {
-                            " It ran for longer than is sampled; the rest is not here."
-                        } else {
-                            ""
-                        }
-                    )))
+                    .px(space::BASE)
+                    .py(space::TIGHT)
+                    .border_b(design::EDGE)
+                    .border_color(theme.line)
+                    .child(faint(
+                        format!(
+                            "Profiled for {}: found running {} times, {} in all.{}",
+                            span(profile.lasted),
+                            profile.samples,
+                            span(found),
+                            if profile.cut {
+                                " It ran for longer than is sampled; the rest is not here."
+                            } else {
+                                ""
+                            }
+                        ),
+                        theme,
+                    ))
                     .child(about)
                     .child(zoom),
             )
@@ -607,7 +608,7 @@ impl DevTools {
                     .overflow_y_scroll()
                     .p_2()
                     .child(drawn)
-                    .child(heading("Most time in the function itself"))
+                    .child(heading("Most time in the function itself", theme))
                     .children(heavy.into_iter().map(|(name, own)| {
                         div()
                             .flex()
@@ -617,11 +618,11 @@ impl DevTools {
                                 div()
                                     .w(px(60.0))
                                     .flex_none()
-                                    .text_color(rgb(DIM))
+                                    .text_color(theme.dim)
                                     .child(format!("{:.1} %", part_of(own))),
                             )
                             .child(
-                                div()
+                                mono(div())
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
@@ -634,6 +635,7 @@ impl DevTools {
 
     /// The Performance pane.
     pub(crate) fn render_performance(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -648,6 +650,7 @@ impl DevTools {
                 .justify_center()
                 .child(faint(
                     "This page is a document. Nothing in it runs, so there is nothing to measure.",
+                    theme,
                 )),
             Some(debugged) => {
                 let can_profile = !debugged && !stopped;
@@ -662,28 +665,23 @@ impl DevTools {
                     }
                     (false, false) => "Profile it to see where in its code the time goes.",
                 };
-                let bar = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .when(can_profile, |bar| {
-                        let label = if profiling { "Stop" } else { "Profile" };
-                        bar.child(
-                            self.button("profile-toggle", label, false, cx, move |this, cx| {
-                                if let Some(app) = &this.app {
-                                    (app.read(cx).send_profile)(!profiling);
-                                }
-                            })
-                            .bg(rgb(if profiling { 0xb5412f } else { BLUE }))
-                            .text_color(rgb(0xffffff)),
-                        )
+                let bar = toolbar(theme).gap(space::BASE).when(can_profile, |bar| {
+                    let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(app) = &this.app {
+                            (app.read(cx).send_profile)(!profiling);
+                        }
+                    };
+                    bar.child(match profiling {
+                        // Stopping ends something that is under way.
+                        true => self
+                            .plain_button("profile-toggle", "Stop", false, cx, toggle)
+                            .border_color(theme.danger)
+                            .text_color(theme.danger),
+                        false => self.main_button("profile-toggle", "Profile", cx, toggle),
                     })
-                    .child(faint(state))
+                });
+                let bar = bar
+                    .child(faint(state, theme))
                     .child(div().flex_1())
                     .when_some(saved, |bar, profile| {
                         bar.child(self.button(
@@ -697,13 +695,15 @@ impl DevTools {
                 let measures = self.measures_column(cx);
                 let right = match profile {
                     Some(profile) if !profile.frames.is_empty() => self.profile_column(profile, cx),
-                    Some(_) => div().flex_1().p_2().child(faint(
+                    Some(_) => div().flex_1().min_w_0().p(space::BASE).child(faint(
                         "The app's code was not found running while it was profiled: it was idle, \
                          or what it did took less than a millisecond.",
+                        theme,
                     )),
-                    None => div().flex_1().p_2().child(faint(
+                    None => div().flex_1().min_w_0().p(space::BASE).child(faint(
                         "No profile yet. Start one, use the page, and stop it: the chart of where \
                          the time went is drawn here, and can be saved for the Firefox Profiler.",
+                        theme,
                     )),
                 };
                 div()

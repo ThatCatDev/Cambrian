@@ -8,19 +8,16 @@
 //! refusals are the browser's own, and the amounts are what the browser
 //! counted.
 
-use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use design::{Glyph, Icon, Tone, space};
+use gpui::{Context, Div, div, prelude::*, px};
 use platform_host::{FUEL_PER_CALL, MAX_COMPONENT_SIZE, MAX_MEMORY, MAX_NODES, TIME_PER_CALL};
 
 use crate::devtools::{DevTools, shorten};
 use crate::faults::Confinement;
 use crate::network::Progress;
 use crate::performance_pane::{Measures, size, span};
+use crate::tool_parts::{faint, heading, meter, mono};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const RED: u32 = 0xe06c75;
-const AMBER: u32 = 0xe5c07b;
-const GREEN: u32 = 0x98c379;
 /// The most refusals listed, the newest.
 const MAX_REFUSALS: usize = 100;
 
@@ -199,21 +196,10 @@ pub(crate) fn confinement_said(confinement: &Confinement, is_app: bool) -> (bool
     }
 }
 
-fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .pt_2()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(text.into())
-}
-
-fn faint(text: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(DIM)).child(text.into())
-}
-
 impl DevTools {
     /// The Security pane.
     pub(crate) fn render_security(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -269,36 +255,33 @@ impl DevTools {
             .px_3()
             .pb_2();
 
-        pane = pane.child(heading("Origin"));
+        pane = pane.child(heading("Origin", theme));
         pane = match origin {
-            Some(origin) => pane.child(origin).child(faint(
-                "Everything the page asks for and keeps is counted against this, as the browser recorded it when the page was opened. The page cannot name another.",
-            )),
-            None => pane.child(faint("The browser recorded no origin for this page.")),
+            Some(origin) => pane.child(mono(div()).child(origin)).child(faint(
+                "Everything the page asks for and keeps is counted against this, as the browser recorded it when the page was opened. The page cannot name another.", theme)),
+            None => pane.child(faint("The browser recorded no origin for this page.", theme)),
         };
 
-        pane = pane.child(heading("Where it runs"));
+        pane = pane.child(heading("Where it runs", theme));
         pane = match &confinement {
             Some(confinement) => {
                 let (as_it_should_be, said) = confinement_said(confinement, is_app);
-                let colour = if as_it_should_be { GREEN } else { RED };
+                let mark = match as_it_should_be {
+                    true => Glyph::new(Icon::Check, theme.good),
+                    false => Glyph::new(Icon::Warning, theme.danger),
+                };
                 pane.child(
                     div()
                         .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(colour))
-                                .child(if as_it_should_be { "●" } else { "▲" }),
-                        )
+                        .gap(space::BASE)
+                        .child(div().flex_none().pt(space::HAIR).child(mark.small()))
                         .child(div().min_w_0().child(said)),
                 )
             }
-            None => pane.child(faint("The browser has no process for this page.")),
+            None => pane.child(faint("The browser has no process for this page.", theme)),
         };
 
-        pane = pane.child(heading("What it is allowed"));
+        pane = pane.child(heading("What it is allowed", theme));
         let rules: &[&str] = if is_app {
             &[
                 "To change the page: only the tree of nodes the browser gave it. A change that breaks the tree's rules stops the app.",
@@ -318,71 +301,64 @@ impl DevTools {
             pane = pane.child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(div().flex_none().text_color(rgb(DIM)).child("·"))
+                    .gap(space::BASE)
+                    .child(div().flex_none().text_color(theme.dim).child("·"))
                     .child(div().min_w_0().child(*rule)),
             );
         }
 
-        pane = pane.child(heading("What it was refused"));
+        pane = pane.child(heading("What it was refused", theme));
         if refused.is_empty() {
             pane = pane.child(faint(
                 "Nothing. The page has asked for nothing it may not have.",
+                theme,
             ));
         }
         for (at, what, why) in refused {
             pane = pane.child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(div().w(px(64.0)).flex_none().text_color(rgb(DIM)).child(at))
+                    .gap(space::BASE)
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_none()
+                            .text_color(theme.dim)
+                            .child(at),
+                    )
                     .child(
                         div()
                             .min_w_0()
-                            .child(what)
-                            .child(div().text_color(rgb(RED)).child(format!("✕ {why}"))),
+                            // What was asked for is an address.
+                            .child(mono(div()).child(what))
+                            .child(div().text_color(theme.danger).child(why)),
                     ),
             );
         }
 
-        pane = pane.child(heading("How near it is to what it may have"));
+        pane = pane.child(heading("How near it is to what it may have", theme));
         for limit in limits {
-            let colour = match limit.near() {
-                Near::Far => 0x4a90d9,
-                Near::Close => AMBER,
-                Near::AtIt => RED,
+            let (tone, colour) = match limit.near() {
+                Near::Far => (Tone::Accent, theme.dim),
+                Near::Close => (Tone::Warning, theme.warning),
+                Near::AtIt => (Tone::Danger, theme.danger),
             };
             let measure = div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(space::BASE)
                 .child(div().w(px(150.0)).flex_none().child(limit.name))
-                .child(
-                    div()
-                        .w(px(120.0))
-                        .h(px(8.0))
-                        .flex_none()
-                        .rounded_sm()
-                        .bg(rgb(LINE))
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_sm()
-                                .bg(rgb(colour))
-                                // A sliver even of nothing, to show that
-                                // it is a measure.
-                                .w(px((limit.part * 120.0).max(2.0))),
-                        ),
-                )
+                // A sliver even of nothing, to show that it is a measure.
+                .child(meter(limit.part.max(2.0 / 120.0), tone, 120.0, theme))
                 .child(
                     div()
                         .flex_none()
-                        .text_color(rgb(colour))
+                        .text_color(colour)
                         .child(format!("{:.0} %", limit.part * 100.0)),
                 );
             pane = pane
                 .child(measure)
-                .child(div().pl_4().pb_1().text_color(rgb(DIM)).child(limit.said));
+                .child(faint(limit.said, theme).pl(space::WIDE).pb(space::TIGHT));
         }
         div().flex().flex_col().flex_1().min_h_0().child(pane)
     }

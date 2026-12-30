@@ -4,18 +4,14 @@
 
 use std::time::Duration;
 
+use design::space;
 use gpui::{
     ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, ScrollHandle, SharedString, Window,
-    div, prelude::*, px, rgb,
+    div, prelude::*, px,
 };
 
 use crate::devtools::{DevTools, Entry, Kind};
-
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const BLUE: u32 = 0x4a90d9;
-const RED: u32 = 0xf48771;
-const YELLOW: u32 = 0xd7ba7d;
+use crate::tool_parts::{divider, faint, field, mono, toolbar, wash};
 
 /// Which lines the Console lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -198,57 +194,34 @@ impl DevTools {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let theme = self.theme;
         let view = &self.console;
-        let focused = view.filter_focus.is_focused(window);
         let show = |id, label: &'static str, show: Show, cx: &mut Context<Self>| {
             self.button(id, label, view.show == show, cx, move |this, _| {
                 this.console.show = show;
             })
         };
-        let filter = div()
-            .id("console-filter")
-            .track_focus(&view.filter_focus)
-            .on_key_down(cx.listener(Self::on_console_filter_key))
-            .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.console.filter_focus, cx);
-            }))
-            .w(px(220.0))
-            .flex_none()
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .bg(rgb(0x1a1a1a))
-            .border_1()
-            .border_color(rgb(if focused { BLUE } else { LINE }))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .when(view.filter.is_empty() && !focused, |field| {
-                field
-                    .text_color(rgb(DIM))
-                    .child("Filter: words in the line")
-            })
-            .when(!view.filter.is_empty() || focused, |field| {
-                field.child(SharedString::from(view.filter.clone()))
-            })
-            .when(focused, |field| {
-                field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
-            });
+        let filter = field(
+            "console-filter",
+            &view.filter,
+            "Filter: words in the line",
+            &view.filter_focus,
+            window,
+            theme,
+        )
+        .on_key_down(cx.listener(Self::on_console_filter_key))
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.console.filter_focus, cx);
+        }))
+        .w(px(220.0))
+        .flex_none();
         let (listed, all) = counts;
         let summary = match (&view.saved, listed == all) {
             (Some(saved), _) => saved.clone(),
             (None, true) => format!("{all} lines"),
             (None, false) => format!("{listed} of {all} lines"),
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
+        toolbar(theme)
             .child(
                 self.button("console-clear", "Clear", false, cx, |this, cx| {
                     this.console.saved = None;
@@ -265,23 +238,19 @@ impl DevTools {
             .child(self.button("console-save", "Save…", false, cx, |this, cx| {
                 this.save_console(cx);
             }))
-            .child(div().w(px(1.0)).h_3().mx_1().bg(rgb(LINE)))
+            .child(divider(theme))
             .child(show("console-all", "All", Show::All, cx))
             .child(show("console-said", "App", Show::Said, cx))
             .child(show("console-stream", "Stream", Show::Stream, cx))
             .child(show("console-problems", "Problems", Show::Problems, cx))
             .child(filter)
             .child(div().flex_1())
-            .child(
-                div()
-                    .text_color(rgb(DIM))
-                    .whitespace_nowrap()
-                    .child(summary),
-            )
+            .child(faint(summary, theme).whitespace_nowrap())
     }
 
     /// The Console's toolbar and lines.
     pub(crate) fn render_console(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -327,38 +296,41 @@ impl DevTools {
                     0 => "Nothing yet. What the app prints and logs is listed here.",
                     _ => "Nothing that is listed matches.",
                 };
-                list.child(div().px_2().text_color(rgb(DIM)).child(nothing))
+                list.child(faint(nothing, theme).px(space::BASE))
             })
             .children(lines.into_iter().map(|(at, text, kind, faint)| {
                 let colour = match kind {
-                    Kind::Frame if faint => 0x9a6a62,
-                    Kind::Err | Kind::Error | Kind::Frame | Kind::Stopped => RED,
-                    Kind::Warn => YELLOW,
-                    Kind::Change => 0x7fc8c8,
-                    Kind::Posted => 0xc8a0e0,
-                    Kind::Out | Kind::Info => 0xe6e6e6,
-                    Kind::Debug | Kind::Commit | Kind::Event | Kind::Notice => DIM,
+                    Kind::Frame if faint => theme.dim,
+                    Kind::Err | Kind::Error | Kind::Frame | Kind::Stopped => theme.danger,
+                    Kind::Warn => theme.warning,
+                    // What came from the server, and what went to it.
+                    Kind::Change => theme.good,
+                    Kind::Posted => theme.accent,
+                    Kind::Out | Kind::Info => theme.text,
+                    Kind::Debug | Kind::Commit | Kind::Event | Kind::Notice => theme.dim,
                 };
-                div()
+                // What an app printed is read letter by letter, and its
+                // columns line up only in a fixed-width face.
+                mono(div())
                     .flex()
-                    .gap_2()
-                    .px_2()
+                    .gap(space::BASE)
+                    .px(space::BASE)
                     .when(kind.is_problem() && kind != Kind::Warn, |line| {
-                        line.bg(rgb(0x2a1616))
+                        line.bg(wash(&theme, theme.danger))
                     })
                     .child(
                         div()
                             .w(px(64.0))
                             .flex_none()
-                            .text_color(rgb(0x6a6a6a))
+                            .text_color(theme.dim)
                             .child(at),
                     )
                     .child(
                         div()
                             .min_w_0()
-                            .text_color(rgb(colour))
+                            .text_color(colour)
                             // A frame of a stack sits under what it explains.
-                            .when(kind == Kind::Frame, |line| line.pl_4())
+                            .when(kind == Kind::Frame, |line| line.pl(space::WIDE))
                             .child(text),
                     )
             }));

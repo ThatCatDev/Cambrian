@@ -7,17 +7,14 @@
 //! the app itself back, it is started again and told what it was told
 //! ([`crate::ReplayWanted`]).
 
-use gpui::{
-    Context, Div, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*, px, rgb,
-};
+use design::space;
+use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, div, prelude::*, px};
 use platform_host::{Event, Node, NodeId};
 
 use crate::SessionFor;
 use crate::devtools::DevTools;
+use crate::tool_parts::{faint, field, subheading, toolbar};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const BLUE: u32 = 0x4a90d9;
 /// The most commits listed.
 const MAX_LISTED: usize = 400;
 /// The most of a node's changes listed beside it.
@@ -75,6 +72,7 @@ impl DevTools {
 
     /// The History pane.
     pub(crate) fn render_history(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -115,7 +113,8 @@ impl DevTools {
                         this.go_to(Some(to).filter(|to| !is_now(*to)), cx);
                     }
                 })
-                .when(to.is_none(), |button| button.text_color(rgb(0x5a5a5a)))
+                // With nowhere to go it does nothing, and says so.
+                .when(to.is_none(), |button| button.text_color(theme.off))
             };
         let state = match shown {
             Some(number) => {
@@ -127,25 +126,17 @@ impl DevTools {
             None if newest == 1 => "Showing the page as it is now, after its first commit.".into(),
             None => format!("Showing the page as it is now, after {newest} commits."),
         };
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(step("history-earlier", "◀ Earlier", earlier, cx))
-            .child(step("history-later", "Later ▶", later, cx))
+        let bar = toolbar(theme)
+            .child(step("history-earlier", "Earlier", earlier, cx))
+            .child(step("history-later", "Later", later, cx))
             .child(
                 self.button("history-now", "Now", shown.is_none(), cx, |this, cx| {
                     this.go_to(None, cx);
                 }),
             )
-            .child(div().px_2().text_color(rgb(DIM)).child(state))
+            .child(faint(state, theme).px(space::BASE))
             .child(div().flex_1())
-            .children(said.map(|said| div().px_2().text_color(rgb(DIM)).child(said)))
+            .children(said.map(|said| faint(said, theme).px(space::BASE)))
             .when(is_app, |bar| {
                 bar.child(
                     self.button("history-again", "Start it again", false, cx, |this, cx| {
@@ -170,12 +161,7 @@ impl DevTools {
             .overflow_y_scroll()
             .py_1()
             .when(rows.is_empty(), |list| {
-                list.child(
-                    div()
-                        .px_3()
-                        .text_color(rgb(DIM))
-                        .child("Nothing has been committed yet."),
-                )
+                list.child(faint("Nothing has been committed yet.", theme).px(space::PANEL))
             })
             .children(rows.into_iter().map(|(number, time, cause, summary)| {
                 let chosen = shown == Some(number) || (shown.is_none() && is_now(number));
@@ -185,8 +171,8 @@ impl DevTools {
                     .gap_3()
                     .px_3()
                     .cursor_pointer()
-                    .when(chosen, |line| line.bg(rgb(0x264f78)))
-                    .hover(|line| line.bg(rgb(0x333333)))
+                    .when(chosen, |line| line.bg(theme.selection))
+                    .when(!chosen, |line| line.hover(|line| line.bg(theme.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.go_to(Some(number).filter(|number| !is_now(*number)), cx);
                     }))
@@ -195,7 +181,7 @@ impl DevTools {
                         div()
                             .w(px(72.0))
                             .flex_none()
-                            .text_color(rgb(DIM))
+                            .text_color(theme.dim)
                             .child(time),
                     )
                     .child(
@@ -212,29 +198,32 @@ impl DevTools {
                             .flex_none()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(rgb(DIM))
+                            .text_color(theme.dim)
                             .child(summary),
                     )
                     .child(
                         div()
                             .w(px(32.0))
                             .flex_none()
-                            .text_color(rgb(DIM))
+                            .text_color(theme.dim)
                             .when(is_now(number), |tag| tag.child("now")),
                     )
             }))
             .when(total > MAX_LISTED, |list| {
-                list.child(div().px_3().text_color(rgb(DIM)).child(format!(
-                    "{} older commits are kept and not listed.",
-                    total - MAX_LISTED
-                )))
+                list.child(
+                    faint(
+                        format!(
+                            "{} older commits are kept and not listed.",
+                            total - MAX_LISTED
+                        ),
+                        theme,
+                    )
+                    .px(space::PANEL),
+                )
             })
             .when(span.is_some_and(|(oldest, _)| oldest > 1), |list| {
                 list.child(
-                    div()
-                        .px_3()
-                        .text_color(rgb(DIM))
-                        .child("Commits older than these are no longer kept."),
+                    faint("Commits older than these are no longer kept.", theme).px(space::PANEL),
                 )
             });
 
@@ -281,53 +270,43 @@ impl DevTools {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let heading = |text: &'static str| div().pt_2().text_color(rgb(DIM)).child(text);
-        let focused = self.history.text_focus.is_focused(window);
-        let typed = self.history.text.clone();
+        let theme = self.theme;
+        let heading = |text: &'static str| subheading(text, theme);
         let sendable = (node.listens_click || node.listens_text_changed) && !in_the_past;
         let send = div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(space::TIGHT)
+            .pt(space::HAIR)
             .when(node.listens_click, |send| {
-                send.child(
-                    self.button("send-click", "Click it", false, cx, move |this, cx| {
+                send.child(self.plain_button(
+                    "send-click",
+                    "Click it",
+                    false,
+                    cx,
+                    move |this, cx| {
                         if let Some(app) = &this.app {
                             app.update(cx, |app, cx| app.send_from_tools(id, Event::Click, cx));
                         }
-                    })
-                    .border_1()
-                    .border_color(rgb(LINE)),
-                )
+                    },
+                ))
             })
             .when(node.listens_text_changed, |send| {
                 send.child(
-                    div()
-                        .id("send-text")
-                        .track_focus(&self.history.text_focus)
-                        .on_key_down(cx.listener(move |this, event, window, cx| {
-                            this.on_send_text_key(id, event, window, cx);
-                        }))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            window.focus(&this.history.text_focus, cx);
-                        }))
-                        .flex_1()
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded_sm()
-                        .bg(rgb(0x1a1a1a))
-                        .border_1()
-                        .border_color(rgb(if focused { BLUE } else { LINE }))
-                        .when(typed.is_empty() && !focused, |field| {
-                            field.text_color(rgb(DIM)).child("text, then enter")
-                        })
-                        .when(!typed.is_empty() || focused, |field| {
-                            field.child(SharedString::from(typed))
-                        })
-                        .when(focused, |field| {
-                            field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
-                        }),
+                    field(
+                        "send-text",
+                        &self.history.text,
+                        "text, then enter",
+                        &self.history.text_focus,
+                        window,
+                        theme,
+                    )
+                    .on_key_down(cx.listener(move |this, event, window, cx| {
+                        this.on_send_text_key(id, event, window, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.history.text_focus, cx);
+                    })),
                 )
             });
         div()
@@ -341,12 +320,12 @@ impl DevTools {
                         div()
                             .id(("traced", number as usize))
                             .cursor_pointer()
-                            .hover(|line| line.bg(rgb(0x333333)))
+                            .hover(|line| line.bg(theme.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.go_to(Some(number), cx);
                             }))
                             .child(format!("commit {number}, after {}", change.cause))
-                            .child(div().pl_4().text_color(rgb(DIM)).child(change.what))
+                            .child(faint(change.what, theme).pl(space::WIDE))
                     }),
                 )
             })

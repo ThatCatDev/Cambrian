@@ -66,6 +66,7 @@ icons! {
     Search => "search",
     Download => "download",
     ChevronDown => "chevron-down",
+    ChevronRight => "chevron-right",
     Tools => "tools",
     Sound => "sound",
     SoundOff => "sound-off",

@@ -4,13 +4,15 @@
 use std::cmp::Ordering;
 use std::time::Duration;
 
+use design::{Button, Fit, Icon, IconButton, Theme, Weight, space};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString,
-    Window, div, prelude::*, px, relative, rgb,
+    AnyElement, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, SharedString, Window, div,
+    prelude::*, px, relative,
 };
 
 use crate::devtools::DevTools;
 use crate::network::{Exchange, ExchangeId, Initiator, Progress};
+use crate::tool_parts::{compact, divider, faint, field, heading, mono, toolbar};
 
 /// The most requests listed at once.
 const MAX_ROWS: usize = 500;
@@ -18,11 +20,6 @@ const MAX_ROWS: usize = 500;
 const MAX_LINES: usize = 2000;
 /// The most bytes of a body that is not text shown.
 const MAX_HEX: usize = 1024;
-
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const BLUE: u32 = 0x4a90d9;
-const RED: u32 = 0xf48771;
 
 /// Which requests are listed, by who made them or how they went.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -275,6 +272,21 @@ pub(crate) fn body_lines(bytes: &[u8], media_type: Option<&str>, whole: bool) ->
     }
 }
 
+/// A name and a figure for it, both in the tools' own words.
+fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .flex()
+        .gap(space::BASE)
+        .child(
+            div()
+                .w(px(170.0))
+                .flex_none()
+                .text_color(theme.dim)
+                .child(name.into()),
+        )
+        .child(div().min_w_0().child(value.into()))
+}
+
 /// One cell of the table: a fixed width, cut off if what it holds is longer.
 fn cell(text: impl Into<SharedString>, width: f32) -> Div {
     div()
@@ -285,32 +297,27 @@ fn cell(text: impl Into<SharedString>, width: f32) -> Div {
         .child(text.into())
 }
 
-/// A name and its value, as the detail pane lists them.
-fn pair(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+/// A name and its value, as the detail pane lists them. The value is read
+/// letter by letter; so is the name when it is a header's own name
+/// (`code`) and not the browser's word for something.
+fn pair(
+    name: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    code: bool,
+    theme: Theme,
+) -> Div {
     div()
         .flex()
-        .gap_2()
+        .gap(space::BASE)
         .child(
             div()
                 .w(px(170.0))
                 .flex_none()
-                .text_color(rgb(DIM))
+                .text_color(theme.dim)
+                .when(code, mono)
                 .child(name.into()),
         )
-        .child(div().min_w_0().child(value.into()))
-}
-
-fn heading(text: &'static str) -> Div {
-    div()
-        .pt_2()
-        .pb_1()
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(text)
-}
-
-fn note(text: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(DIM)).child(text.into())
+        .child(mono(div()).min_w_0().child(value.into()))
 }
 
 impl DevTools {
@@ -330,68 +337,86 @@ impl DevTools {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
-        div()
-            .id(id)
-            .px_2()
-            .rounded_sm()
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .hover(|button| button.bg(rgb(0x3a3a3a)))
-            .when(lit, |button| button.bg(rgb(BLUE)).text_color(rgb(0xffffff)))
+        self.weighted_button(
+            id,
+            label,
+            // One that is on is filled with the accent, as the thing to
+            // press is: either way it is what the eye should find.
+            if lit { Weight::Main } else { Weight::Quiet },
+            cx,
+            act,
+        )
+    }
+
+    /// A button in a toolbar that is the thing to press.
+    pub(crate) fn main_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<Div> {
+        self.weighted_button(id, label, Weight::Main, cx, act)
+    }
+
+    /// A button beside something in a pane, with an edge: any other thing
+    /// that can be done to it. Lit when on, as a word in a toolbar is.
+    pub(crate) fn plain_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        lit: bool,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<Div> {
+        let weight = if lit { Weight::Main } else { Weight::Plain };
+        self.weighted_button(id, label, weight, cx, act)
+    }
+
+    /// The design system's button, as small as the tools' rows are.
+    fn weighted_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        weight: Weight,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<Div> {
+        let button = Button::new(id, label, self.theme)
+            .weight(weight)
             .on_click(cx.listener(move |this, _, _, cx| {
                 act(this, cx);
                 cx.notify();
             }))
-            .child(label.into())
+            .element();
+        // A word that is switched on and off keeps its width.
+        compact(button).font_weight(gpui::FontWeight::NORMAL)
     }
 
     fn toolbar(&self, summary: String, window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let view = &self.requests;
-        let focused = view.filter_focus.is_focused(window);
         let preserves = self.network.preserves();
         let kind = |id, label: &'static str, kind: Kind, cx: &mut Context<Self>| {
             self.button(id, label, view.kind == kind, cx, move |this, _| {
                 this.requests.kind = kind;
             })
         };
-        let filter = div()
-            .id("filter")
-            .track_focus(&view.filter_focus)
-            .on_key_down(cx.listener(Self::on_filter_key))
-            .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.requests.filter_focus, cx);
-            }))
-            .w(px(220.0))
-            .flex_none()
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .bg(rgb(0x1a1a1a))
-            .border_1()
-            .border_color(rgb(if focused { BLUE } else { LINE }))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .when(view.filter.is_empty() && !focused, |field| {
-                field
-                    .text_color(rgb(DIM))
-                    .child("Filter: text, status:404 …")
-            })
-            .when(!view.filter.is_empty() || focused, |field| {
-                field.child(SharedString::from(view.filter.clone()))
-            })
-            .when(focused, |field| {
-                field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
-            });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
+        let filter = field(
+            "filter",
+            &view.filter,
+            "Filter: text, status:404 …",
+            &view.filter_focus,
+            window,
+            theme,
+        )
+        .on_key_down(cx.listener(Self::on_filter_key))
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.requests.filter_focus, cx);
+        }))
+        .w(px(220.0))
+        .flex_none();
+        toolbar(theme)
             .child(self.button("clear", "Clear", false, cx, |this, _| {
                 this.requests.saved = None;
                 this.network.clear();
@@ -407,7 +432,7 @@ impl DevTools {
                     this.save_har(cx);
                 }),
             )
-            .child(div().w(px(1.0)).h_3().mx_1().bg(rgb(LINE)))
+            .child(divider(theme))
             .child(kind("kind-all", "All", Kind::All, cx))
             .child(kind("kind-navigation", "Navigation", Kind::Navigation, cx))
             .child(kind("kind-app", "App", Kind::App, cx))
@@ -415,7 +440,7 @@ impl DevTools {
             .child(kind("kind-errors", "Errors", Kind::Errors, cx))
             .child(filter)
             .child(div().flex_1())
-            .child(note(view.saved.clone().unwrap_or(summary)).whitespace_nowrap())
+            .child(faint(view.saved.clone().unwrap_or(summary), theme).whitespace_nowrap())
     }
 
     /// Asks where to save every request as a HAR file, and writes it.
@@ -448,6 +473,7 @@ impl DevTools {
 
     /// The table's heading: each column's name sorts by it when clicked.
     fn columns(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let sort = self.requests.sort;
         let column = |id, label: &'static str, column: Column, width: Option<f32>| {
             let arrow = match sort {
@@ -478,11 +504,12 @@ impl DevTools {
         div()
             .flex()
             .flex_none()
-            .gap_2()
-            .px_2()
-            .text_color(rgb(DIM))
-            .border_b_1()
-            .border_color(rgb(LINE))
+            .gap(space::BASE)
+            .px(space::BASE)
+            .py(space::HAIR)
+            .text_color(theme.dim)
+            .border_b(design::EDGE)
+            .border_color(theme.line)
             .child(column("by-name", "Name", Column::Name, None))
             .when(!narrow, |row| {
                 row.child(column("by-method", "Method", Column::Method, Some(52.0)))
@@ -509,6 +536,7 @@ impl DevTools {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = self.theme;
         let id = exchange.id;
         let selected = self.requests.selected == Some(id);
         let time = match (exchange.took, &exchange.progress) {
@@ -545,7 +573,7 @@ impl DevTools {
                         .min_w(px(1.0))
                         .h(px(6.0))
                         .flex_none()
-                        .bg(rgb(0x6b6b6b)),
+                        .bg(theme.off),
                 )
                 .child(
                     div()
@@ -553,27 +581,28 @@ impl DevTools {
                         .min_w(px(1.0))
                         .h(px(6.0))
                         .flex_none()
-                        .bg(rgb(BLUE)),
+                        .bg(theme.accent),
                 )
             })
             .when(exchange.progress == Progress::Unobserved, |bar| {
-                bar.child(div().w(px(2.0)).h(px(6.0)).flex_none().bg(rgb(0x6b6b6b)))
+                bar.child(div().w(px(2.0)).h(px(6.0)).flex_none().bg(theme.off))
             });
         div()
             .id(("request", id as usize))
             .flex()
-            .gap_2()
-            .px_2()
+            .gap(space::BASE)
+            .px(space::BASE)
             .cursor_pointer()
-            .when(exchange.is_error(), |row| row.text_color(rgb(RED)))
-            .when(selected, |row| row.bg(rgb(0x264f78)))
-            .hover(|row| row.bg(rgb(0x333333)))
+            .when(exchange.is_error(), |row| row.text_color(theme.danger))
+            .when(selected, |row| row.bg(theme.selection))
+            .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.requests.selected = Some(id);
                 cx.notify();
             }))
             .child(
-                div()
+                // An address is read letter by letter.
+                mono(div())
                     .flex_1()
                     .min_w(px(120.0))
                     .overflow_hidden()
@@ -596,6 +625,7 @@ impl DevTools {
 
     /// One request in full, beside the table.
     fn detail(&self, exchange: &Exchange, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let shown = self.requests.part;
         let part = |id, label: &'static str, part: Part, cx: &mut Context<Self>| {
             self.button(id, label, shown == part, cx, move |this, _| {
@@ -607,18 +637,16 @@ impl DevTools {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             })
         };
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(self.button("close-detail", "✕", false, cx, |this, _| {
-                this.requests.selected = None;
-            }))
+        let bar = toolbar(theme)
+            .child(
+                IconButton::new("close-detail", Icon::Close, theme)
+                    .fit(Fit::Field)
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.requests.selected = None;
+                        cx.notify();
+                    })),
+            )
             .child(part("part-headers", "Headers", Part::Headers, cx))
             .when(exchange.request_size > 0, |bar| {
                 bar.child(part("part-request", "Request", Part::Request, cx))
@@ -634,105 +662,117 @@ impl DevTools {
             let lines = body_lines(bytes, media_type, whole);
             let cut = lines.len() >= MAX_LINES || !whole;
             div()
-                .children(lines.into_iter().map(|line| {
+                .child(mono(div()).children(lines.into_iter().map(|line| {
                     // An empty line still takes up a line.
                     div().whitespace_nowrap().child(if line.is_empty() {
                         " ".to_owned()
                     } else {
                         line
                     })
-                }))
+                })))
                 .when(cut, |body| {
-                    body.child(note(format!(
-                        "Only the start is shown: {} in all.",
-                        size_text(total)
-                    )))
+                    body.child(faint(
+                        format!("Only the start is shown: {} in all.", size_text(total)),
+                        theme,
+                    ))
                 })
         };
         let body = match shown {
             Part::Headers => {
                 let mut list = div()
-                    .child(heading("General"))
-                    .child(pair("address", exchange.url.clone()))
-                    .child(pair("method", exchange.method.clone()))
-                    .child(pair("status", status_text(exchange)))
-                    .child(pair("made by", exchange.initiator.name()));
+                    .child(heading("General", theme))
+                    .child(pair("address", exchange.url.clone(), false, theme))
+                    .child(pair("method", exchange.method.clone(), false, theme))
+                    .child(pair("status", status_text(exchange), false, theme))
+                    .child(pair("made by", exchange.initiator.name(), false, theme));
                 if let Some(purpose) = &exchange.purpose {
-                    list = list.child(pair("for", purpose.clone()));
+                    list = list.child(pair("for", purpose.clone(), false, theme));
                 }
                 match &exchange.progress {
-                    Progress::Failed(why) => list = list.child(pair("failed", why.clone())),
-                    Progress::Refused(why) => list = list.child(pair("refused", why.clone())),
+                    Progress::Failed(why) => {
+                        list = list.child(pair("failed", why.clone(), false, theme))
+                    }
+                    Progress::Refused(why) => {
+                        list = list.child(pair("refused", why.clone(), false, theme))
+                    }
                     _ => {}
                 }
-                list = list.child(heading("Response headers"));
+                list = list.child(heading("Response headers", theme));
                 list = match (&exchange.answer, &exchange.progress) {
                     (Some(answer), _) => list.children(
                         answer
                             .headers
                             .iter()
-                            .map(|(name, value)| pair(name.clone(), value.clone())),
+                            .map(|(name, value)| pair(name.clone(), value.clone(), true, theme)),
                     ),
-                    (None, Progress::Unobserved) => list.child(note(
-                        "The engine makes a page's requests itself and does not say what came back.",
-                    )),
-                    (None, _) => list.child(note("No answer.")),
+                    (None, Progress::Unobserved) => list.child(faint(
+                        "The engine makes a page's requests itself and does not say what came back.", theme)),
+                    (None, _) => list.child(faint("No answer.", theme)),
                 };
-                list = list.child(heading("Request headers")).children(
+                list = list.child(heading("Request headers", theme)).children(
                     exchange
                         .request_headers
                         .iter()
-                        .map(|(name, value)| pair(name.clone(), value.clone())),
+                        .map(|(name, value)| pair(name.clone(), value.clone(), true, theme)),
                 );
                 let own = matches!(exchange.initiator, Initiator::Probe | Initiator::Navigation);
                 list.when(own, |list| {
-                    list.child(note("Sent with the browser's own headers only."))
+                    list.child(faint("Sent with the browser's own headers only.", theme))
                 })
                 .when(exchange.initiator == Initiator::App, |list| {
-                    list.child(note(
+                    list.child(faint(
                         "These are the app's headers that the browser passed on, besides its own.",
+                        theme,
                     ))
                 })
             }
             Part::Request => lines(&exchange.request_body, exchange.request_size, None),
             Part::Response => match (&exchange.progress, exchange.received) {
                 (Progress::Unobserved, _) => {
-                    div().child(note("The engine does not say what came back."))
+                    div().child(faint("The engine does not say what came back.", theme))
                 }
-                (_, 0) => div().child(note("Nothing was received.")),
+                (_, 0) => div().child(faint("Nothing was received.", theme)),
                 _ => lines(&exchange.body, exchange.received, exchange.media_type()),
             },
             Part::Timing => {
                 let waited = exchange.answer.as_ref().map(|answer| answer.after);
                 let mut list = div()
-                    .child(pair(
+                    .child(fact(
                         "sent",
                         format!("{} after the first request", time_text(exchange.started)),
+                        theme,
                     ))
-                    .child(pair(
+                    .child(fact(
                         "waiting for the answer",
                         waited.map_or("—".into(), time_text),
+                        theme,
                     ));
                 if let (Some(waited), Some(took)) = (waited, exchange.took) {
-                    list = list.child(pair(
+                    list = list.child(fact(
                         "receiving the body",
                         time_text(took.saturating_sub(waited)),
+                        theme,
                     ));
                 }
-                list.child(pair("in all", exchange.took.map_or("—".into(), time_text)))
-                    .child(pair("sent", size_text(exchange.request_size)))
-                    .child(pair("received", size_text(exchange.received)))
-                    .child(pair(
-                        "state",
-                        match &exchange.progress {
-                            Progress::Waiting => "waiting for the answer",
-                            Progress::Receiving => "receiving",
-                            Progress::Finished => "finished",
-                            Progress::Failed(_) => "failed",
-                            Progress::Refused(_) => "refused by the browser",
-                            Progress::Unobserved => "made by the engine; not followed",
-                        },
-                    ))
+                list.child(fact(
+                    "in all",
+                    exchange.took.map_or("—".into(), time_text),
+                    theme,
+                ))
+                .child(fact("sent", size_text(exchange.request_size), theme))
+                .child(fact("received", size_text(exchange.received), theme))
+                .child(fact(
+                    "state",
+                    match &exchange.progress {
+                        Progress::Waiting => "waiting for the answer",
+                        Progress::Receiving => "receiving",
+                        Progress::Finished => "finished",
+                        Progress::Failed(_) => "failed",
+                        Progress::Refused(_) => "refused by the browser",
+                        Progress::Unobserved => "made by the engine; not followed",
+                    },
+                    theme,
+                ))
             }
         };
         div()
@@ -741,8 +781,8 @@ impl DevTools {
             .flex_1()
             .min_w_0()
             .h_full()
-            .border_l_1()
-            .border_color(rgb(LINE))
+            .border_l(design::EDGE)
+            .border_color(theme.line)
             .child(bar)
             .child(
                 div()
@@ -761,6 +801,7 @@ impl DevTools {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = self.theme;
         let all = self.network.exchanges();
         let total = all.len();
         let view = &self.requests;
@@ -820,7 +861,7 @@ impl DevTools {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(empty.map(|text| note(text).p_2()))
+                    .children(empty.map(|text| faint(text, theme).p_2()))
                     // The newest are the ones kept when there are too many.
                     .children(
                         rows.iter()
@@ -829,9 +870,10 @@ impl DevTools {
                     )
                     .when(cut > 0, |list| {
                         list.child(
-                            note(format!(
-                                "{cut} older requests are not listed; filter to see them."
-                            ))
+                            faint(
+                                format!("{cut} older requests are not listed; filter to see them."),
+                                theme,
+                            )
                             .px_2(),
                         )
                     }),

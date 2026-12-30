@@ -11,19 +11,18 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
 
+use design::space;
 use gpui::{
     Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, Rgba, ScrollHandle, Window, div,
-    point, prelude::*, px, rgb, size,
+    point, prelude::*, px, size,
 };
 use platform_host::document::markup::{style_prop, style_text};
 use platform_host::{Color, DrawCommand, Mutation, Node, NodeId, NodeKind, ROOT, StyleProp, Tree};
 
 use crate::AppView;
 use crate::devtools::{DevTools, kind_name, role_name, shorten};
+use crate::tool_parts::{faint, field, mono, subheading, toolbar};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const AMBER: u32 = 0xe5c07b;
 /// The most nodes a search finds.
 const MAX_FOUND: usize = 1000;
 /// The most of a surface's commands listed at once.
@@ -822,6 +821,7 @@ impl DevTools {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let theme = self.theme;
         let view = &self.tree_view;
         let count = match (view.search.trim().is_empty(), found.len()) {
             (true, _) => String::new(),
@@ -835,12 +835,13 @@ impl DevTools {
                 }
             }
         };
-        let search = crate::storage_pane::field(
+        let search = field(
             "tree-search",
             &view.search,
             "find by text, label, role or kind",
             &view.search_focus,
             window,
+            theme,
         )
         .flex_none()
         .w(px(280.0))
@@ -849,20 +850,12 @@ impl DevTools {
             window.focus(&this.tree_view.search_focus, cx);
         }));
         let page = view.page_size;
-        let mut bar = div()
-            .flex()
-            .flex_none()
+        let mut bar = toolbar(theme)
             .flex_wrap()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .child(search)
-            .child(div().px_2().text_color(rgb(DIM)).child(count))
+            .child(faint(count, theme).px(space::BASE))
             .child(div().flex_1())
-            .child(div().px_1().text_color(rgb(DIM)).child("Page area"))
+            .child(faint("Page area", theme).px(space::TIGHT))
             .child(self.button(
                 "page-fits",
                 "As the window",
@@ -893,7 +886,8 @@ impl DevTools {
     ) -> Div {
         let id = chosen.id;
         let node = &chosen.node;
-        let heading = |text: &'static str| div().pt_2().text_color(rgb(DIM)).child(text);
+        let theme = self.theme;
+        let heading = |text: &'static str| subheading(text, theme);
         let mut tools = div();
 
         if !node.style.is_empty() {
@@ -908,12 +902,13 @@ impl DevTools {
                 .as_ref()
                 .is_some_and(|changed| changed.split(", ").any(|set| set == name));
             tools = tools.child(
-                div()
+                // A style is code: a name and a value, as they are typed.
+                mono(div())
                     .id(("style", index))
-                    .pl_2()
+                    .pl(space::BASE)
                     .cursor_pointer()
-                    .hover(|line| line.bg(rgb(0x333333)))
-                    .when(was_set_here, |line| line.text_color(rgb(AMBER)))
+                    .hover(|line| line.bg(theme.hover))
+                    .when(was_set_here, |line| line.text_color(theme.warning))
                     // A line clicked is put where it can be changed.
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.tree_view.change = typed.clone();
@@ -926,12 +921,13 @@ impl DevTools {
         }
 
         if !chosen.in_the_past {
-            let field = crate::storage_pane::field(
+            let field = field(
                 "tree-change",
                 &self.tree_view.change,
                 "background #ffcc00, or text New words",
                 &self.tree_view.change_focus,
                 window,
+                theme,
             )
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 this.on_change_key(id, event, window, cx);
@@ -941,10 +937,10 @@ impl DevTools {
             }));
             tools = tools
                 .child(heading("change it here"))
-                .child(div().flex().child(field));
+                .child(div().flex().pt(space::HAIR).child(field));
         }
         if let Some(said) = &self.tree_view.said {
-            tools = tools.child(div().text_color(rgb(0xe06c75)).child(said.clone()));
+            tools = tools.child(div().text_color(theme.danger).child(said.clone()));
         }
         if let Some(changed) = &chosen.changed {
             tools = tools.child(
@@ -952,24 +948,21 @@ impl DevTools {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap_1()
-                    .child(div().text_color(rgb(AMBER)).child(format!(
+                    .gap(space::TIGHT)
+                    .child(div().text_color(theme.warning).child(format!(
                         "Changed here, in the browser's copy only: {changed}. The app is not told, and what it next sets is what shows."
                     )))
                     .child(
-                        self.button("put-back", "Put back", false, cx, move |this, cx| {
+                        self.plain_button("put-back", "Put back", false, cx, move |this, cx| {
                             if let Some(app) = &this.app {
                                 app.update(cx, |app, cx| app.put_back(id, cx));
                             }
-                        })
-                        .flex_none()
-                        .border_1()
-                        .border_color(rgb(LINE)),
+                        }),
                     ),
             );
         }
         if let Some(overruled) = &chosen.overruled {
-            tools = tools.child(div().text_color(rgb(AMBER)).child(overruled.clone()));
+            tools = tools.child(div().text_color(theme.warning).child(overruled.clone()));
         }
 
         for (state, name, button, label) in [
@@ -1002,23 +995,20 @@ impl DevTools {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .pt_2()
-                        .child(div().text_color(rgb(DIM)).child(name))
-                        .child(
-                            self.button(button, label, lit, cx, move |this, cx| {
-                                if let Some(app) = &this.app {
-                                    let forced = (!lit).then_some((id, state));
-                                    app.update(cx, |app, cx| app.force(forced, cx));
-                                }
-                            })
-                            .border_1()
-                            .border_color(rgb(LINE)),
-                        ),
+                        .gap(space::BASE)
+                        .pt(space::BASE)
+                        .pb(space::HAIR)
+                        .child(faint(name, theme))
+                        .child(self.plain_button(button, label, lit, cx, move |this, cx| {
+                            if let Some(app) = &this.app {
+                                let forced = (!lit).then_some((id, state));
+                                app.update(cx, |app, cx| app.force(forced, cx));
+                            }
+                        })),
                 )
                 .children(style.iter().map(|prop| {
                     let (name, value) = style_text(prop);
-                    div().pl_2().child(format!("{name} {value}"))
+                    mono(div()).pl(space::BASE).child(format!("{name} {value}"))
                 }));
         }
 
@@ -1030,6 +1020,7 @@ impl DevTools {
 
     /// What a surface draws, command by command, and how far it is drawn.
     fn drawing_steps(&self, chosen: &Chosen, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let id = chosen.id;
         let commands = &chosen.node.drawing;
         let total = commands.len();
@@ -1039,7 +1030,6 @@ impl DevTools {
                 app.update(cx, |app, cx| app.draw_to(to.map(|count| (id, count)), cx));
             }
         };
-        let edged = |button: gpui::Stateful<Div>| button.border_1().border_color(rgb(LINE));
         let state = match chosen.drawn {
             Some(_) => format!("the first {drawn} of {total} drawn"),
             None => format!("all {total} drawn"),
@@ -1047,28 +1037,25 @@ impl DevTools {
         let steps = div()
             .flex()
             .items_center()
-            .gap_1()
-            .child(edged(self.button(
-                "draw-fewer",
-                "◀ One fewer",
-                false,
-                cx,
-                move |this, cx| go(this, Some(drawn.saturating_sub(1)), cx),
-            )))
-            .child(edged(self.button(
-                "draw-more",
-                "One more ▶",
-                false,
-                cx,
-                move |this, cx| go(this, Some((drawn + 1).min(total)), cx),
-            )))
-            .child(edged(self.button(
+            .gap(space::TIGHT)
+            .py(space::HAIR)
+            .child(
+                self.plain_button("draw-fewer", "One fewer", false, cx, move |this, cx| {
+                    go(this, Some(drawn.saturating_sub(1)), cx)
+                }),
+            )
+            .child(
+                self.plain_button("draw-more", "One more", false, cx, move |this, cx| {
+                    go(this, Some((drawn + 1).min(total)), cx)
+                }),
+            )
+            .child(self.plain_button(
                 "draw-all",
                 "All",
                 chosen.drawn.is_none(),
                 cx,
                 move |this, cx| go(this, None, cx),
-            )));
+            ));
         // The commands around the last one drawn.
         let first = drawn
             .saturating_sub(MAX_COMMANDS_LISTED / 2)
@@ -1079,26 +1066,24 @@ impl DevTools {
             .skip(first)
             .take(MAX_COMMANDS_LISTED);
         div()
-            .child(div().pt_2().text_color(rgb(DIM)).child("drawing"))
+            .child(subheading("drawing", theme))
             .child(steps)
-            .child(div().text_color(rgb(DIM)).child(state))
+            .child(faint(state, theme))
             .when(first > 0, |list| {
-                list.child(
-                    div()
-                        .text_color(rgb(DIM))
-                        .child(format!("… {first} before these")),
-                )
+                list.child(faint(format!("… {first} before these"), theme))
             })
             .children(listed.map(|(index, command)| {
                 let last_drawn = index + 1 == drawn;
                 div()
                     .id(("command", index))
                     .flex()
-                    .gap_2()
+                    .gap(space::BASE)
                     .cursor_pointer()
-                    .hover(|line| line.bg(rgb(0x333333)))
-                    .when(last_drawn, |line| line.bg(rgb(0x264f78)))
-                    .when(index >= drawn, |line| line.text_color(rgb(0x5a5a5a)))
+                    .when(last_drawn, |line| line.bg(theme.selection))
+                    .when(!last_drawn, |line| line.hover(|line| line.bg(theme.hover)))
+                    // What is not drawn is still there to be read and
+                    // clicked, so it is fainter and not greyed out.
+                    .when(index >= drawn, |line| line.text_color(theme.dim))
                     // A command clicked is the last one drawn.
                     .on_click(cx.listener(move |this, _, _, cx| {
                         go(this, Some(index + 1), cx);
@@ -1108,16 +1093,16 @@ impl DevTools {
                         div()
                             .w(px(40.0))
                             .flex_none()
-                            .text_color(rgb(DIM))
+                            .text_color(theme.dim)
                             .child((index + 1).to_string()),
                     )
-                    .child(div().min_w_0().child(command_line(command)))
+                    .child(mono(div()).min_w_0().child(command_line(command)))
             }))
             .when(first + MAX_COMMANDS_LISTED < total, |list| {
-                list.child(div().text_color(rgb(DIM)).child(format!(
-                    "… {} after these",
-                    total - first - MAX_COMMANDS_LISTED
-                )))
+                list.child(faint(
+                    format!("… {} after these", total - first - MAX_COMMANDS_LISTED),
+                    theme,
+                ))
             })
     }
 }

@@ -6,20 +6,14 @@
 
 use std::time::Duration;
 
-use gpui::{
-    Context, Div, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*, px, relative,
-    rgb,
-};
+use design::{Tone, space};
+use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, div, prelude::*, px};
 
 use crate::devtools::DevTools;
 use crate::faults::{Rule, StoreSnapshot, ToolAction};
 use crate::performance_pane::size;
+use crate::tool_parts::{faint, field, heading, meter, mono, remove_button, token, toolbar};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const BLUE: u32 = 0x4a90d9;
-const YELLOW: u32 = 0xd7ba7d;
-const RED: u32 = 0xb5412f;
 /// The most keys listed, and the most of a value shown on its line.
 const MAX_LISTED: usize = 500;
 const MAX_SHOWN: usize = 160;
@@ -119,52 +113,6 @@ impl StorageView {
     }
 }
 
-fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .pt_2()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(text.into())
-}
-
-fn faint(text: impl Into<SharedString>) -> Div {
-    div().text_color(rgb(DIM)).child(text.into())
-}
-
-/// A field that is typed into, with words in it while it is empty.
-pub(crate) fn field(
-    id: &'static str,
-    typed: &str,
-    hint: &'static str,
-    focus: &FocusHandle,
-    window: &Window,
-) -> gpui::Stateful<Div> {
-    let focused = focus.is_focused(window);
-    div()
-        .id(id)
-        .track_focus(focus)
-        .flex_1()
-        .min_w_0()
-        .px_2()
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .rounded_sm()
-        .bg(rgb(0x1a1a1a))
-        .border_1()
-        .border_color(rgb(if focused { BLUE } else { LINE }))
-        .when(typed.is_empty() && !focused, |field| {
-            field.text_color(rgb(DIM)).child(hint)
-        })
-        .when(!typed.is_empty() || focused, |field| {
-            field.child(SharedString::from(typed.to_owned()))
-        })
-        .when(focused, |field| {
-            field.child(div().w(px(1.0)).h_3().bg(rgb(0xe6e6e6)))
-        })
-}
-
 impl DevTools {
     /// Has the browser do something for the page's origin, and reads the
     /// store again.
@@ -243,15 +191,16 @@ impl DevTools {
 
     /// The Storage pane.
     pub(crate) fn render_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
         let app = app.read(cx);
         let Some(tools) = app.origin_tools.clone() else {
-            return div()
-                .flex_1()
-                .p_2()
-                .child(faint("This page's origin has no store here to look at."));
+            return div().flex_1().p_2().child(faint(
+                "This page's origin has no store here to look at.",
+                theme,
+            ));
         };
         // Read when the pane is first shown, and again when the page has
         // committed since: an app that did something may have written.
@@ -268,15 +217,8 @@ impl DevTools {
             .unwrap_or_else(|held| held.into_inner())
             .storage_full;
 
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
+        let bar = toolbar(theme)
+            .gap(space::BASE)
             .child(format!(
                 "{} {}, {} of the {} an origin may keep ({:.1} %)",
                 snapshot.values.len(),
@@ -289,20 +231,16 @@ impl DevTools {
                 size(snapshot.quota as u64),
                 part * 100.0
             ))
-            .child(
-                div()
-                    .w(px(120.0))
-                    .h(px(6.0))
-                    .rounded_sm()
-                    .bg(rgb(0x2a2a2a))
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded_sm()
-                            .bg(rgb(if part >= 0.8 { YELLOW } else { BLUE }))
-                            .w(relative(part.clamp(0.0, 1.0))),
-                    ),
-            )
+            .child(meter(
+                part,
+                if part >= 0.8 {
+                    Tone::Warning
+                } else {
+                    Tone::Accent
+                },
+                120.0,
+                theme,
+            ))
             .child(
                 self.button("store-read", "Read again", false, cx, |this, _| {
                     this.storage.snapshot = None;
@@ -316,17 +254,20 @@ impl DevTools {
                 )
             })
             .child(div().flex_1())
-            .child(faint(match snapshot.code_files {
-                0 => "No compiled code is kept.".to_owned(),
-                1 => format!(
-                    "Compiled code is kept for 1 app, {}.",
-                    size(snapshot.code_bytes)
-                ),
-                apps => format!(
-                    "Compiled code is kept for {apps} apps, {}.",
-                    size(snapshot.code_bytes)
-                ),
-            }))
+            .child(faint(
+                match snapshot.code_files {
+                    0 => "No compiled code is kept.".to_owned(),
+                    1 => format!(
+                        "Compiled code is kept for 1 app, {}.",
+                        size(snapshot.code_bytes)
+                    ),
+                    apps => format!(
+                        "Compiled code is kept for {apps} apps, {}.",
+                        size(snapshot.code_bytes)
+                    ),
+                },
+                theme,
+            ))
             .when(snapshot.code_files > 0, |bar| {
                 bar.child(
                     self.button("store-code", "Remove it", false, cx, |this, cx| {
@@ -335,16 +276,9 @@ impl DevTools {
                 )
             });
 
-        let entry = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(faint("Set"))
+        let entry = toolbar(theme)
+            .gap(space::BASE)
+            .child(faint("Set", theme))
             .child(
                 field(
                     "store-entry",
@@ -352,6 +286,7 @@ impl DevTools {
                     "key = value, then enter (click a key below to change it)",
                     &self.storage.entry_focus,
                     window,
+                    theme,
                 )
                 .on_key_down(cx.listener(Self::on_entry_key))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -378,10 +313,11 @@ impl DevTools {
                 div()
                     .id(("store-row", index))
                     .flex()
-                    .gap_2()
-                    .px_2()
+                    .items_center()
+                    .gap(space::BASE)
+                    .px(space::BASE)
                     .cursor_pointer()
-                    .hover(|row| row.bg(rgb(0x2a2a2a)))
+                    .hover(|row| row.bg(theme.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // Only text short enough to type over is put in
                         // the field; the rest can be replaced or removed.
@@ -395,23 +331,24 @@ impl DevTools {
                         cx.notify();
                     }))
                     .child(
-                        div()
+                        // A key and what is kept under it are read letter
+                        // by letter.
+                        mono(div())
                             .w(px(260.0))
                             .flex_none()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(rgb(0xffffff))
                             .child(key),
                     )
                     .child(
                         div()
                             .w(px(130.0))
                             .flex_none()
-                            .text_color(rgb(DIM))
+                            .text_color(theme.dim)
                             .child(format!("{kind}, {}", size(length as u64))),
                     )
                     .child(
-                        div()
+                        mono(div())
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -419,17 +356,12 @@ impl DevTools {
                             .child(line),
                     )
                     .child(
-                        div()
-                            .id(("store-remove", index))
-                            .px_1()
-                            .flex_none()
-                            .text_color(rgb(DIM))
-                            .hover(|cross| cross.text_color(rgb(0xffffff)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        remove_button(("store-remove", index), theme).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.origin_act(ToolAction::Remove(to_remove.clone()), cx);
-                            }))
-                            .child("×"),
+                            },
+                        )),
                     )
             })
             .collect::<Vec<_>>();
@@ -443,12 +375,18 @@ impl DevTools {
             .child(bar)
             .child(entry)
             .when(full, |pane| {
-                pane.child(div().px_2().text_color(rgb(YELLOW)).child(
+                pane.child(div().px(space::BASE).pt(space::TIGHT).text_color(theme.warning).child(
                     "Faults has the store refuse what apps write, as if it were full. What is set here is still kept.",
                 ))
             })
             .when_some(said, |pane, said| {
-                pane.child(div().px_2().text_color(rgb(YELLOW)).child(said))
+                pane.child(
+                    div()
+                        .px(space::BASE)
+                        .pt(space::TIGHT)
+                        .text_color(theme.warning)
+                        .child(said),
+                )
             })
             .child(
                 div()
@@ -461,17 +399,17 @@ impl DevTools {
                     .when(empty, |list| {
                         list.child(div().px_2().child(faint(
                             "Nothing is stored for this origin. What its apps keep is listed here, \
-                             and is shared by every app of the origin.",
-                        )))
+                             and is shared by every app of the origin.", theme)))
                     })
                     .when(hidden > 0, |list| {
-                        list.child(div().px_2().child(faint(format!("and {hidden} more keys"))))
+                        list.child(div().px_2().child(faint(format!("and {hidden} more keys"), theme)))
                     }),
             )
     }
 
     /// The Faults pane.
     pub(crate) fn render_faults(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -479,6 +417,7 @@ impl DevTools {
         let Some(tools) = app.origin_tools.clone() else {
             return div().flex_1().p_2().child(faint(
                 "Nothing can be made to go wrong for this page from here.",
+                theme,
             ));
         };
         let is_document = app.debugging.is_none();
@@ -500,6 +439,7 @@ impl DevTools {
                     "part of an address (or *), then: fail, a status such as 503, or delay 2000, then enter",
                     &self.storage.rule_focus,
                     window,
+                    theme,
                 )
                 .on_key_down(cx.listener(Self::on_rule_key))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -508,30 +448,17 @@ impl DevTools {
             );
         let rules = faults.rules.iter().enumerate().map(|(index, rule)| {
             let pattern = rule.pattern.clone();
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .rounded_sm()
-                .bg(rgb(0x2a2a2a))
-                .child(rule.typed())
-                .child(
-                    div()
-                        .id(("fault-remove", index))
-                        .px_1()
-                        .cursor_pointer()
-                        .text_color(rgb(DIM))
-                        .hover(|cross| cross.text_color(rgb(0xffffff)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let pattern = pattern.clone();
-                            this.change_faults(cx, move |faults| {
-                                faults.rules.retain(|rule| rule.pattern != pattern);
-                                Ok(())
-                            });
-                        }))
-                        .child("×"),
-                )
+            token(theme).child(mono(div()).child(rule.typed())).child(
+                remove_button(("fault-remove", index), theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let pattern = pattern.clone();
+                        this.change_faults(cx, move |faults| {
+                            faults.rules.retain(|rule| rule.pattern != pattern);
+                            Ok(())
+                        });
+                    },
+                )),
+            )
         });
 
         // A switch: a word that is lit while it is on, and what it does.
@@ -547,18 +474,13 @@ impl DevTools {
                 .items_center()
                 .gap_2()
                 .pt_1()
-                .child(
-                    this.button(id, label, on, cx, move |this, cx| {
-                        this.change_faults(cx, move |faults| {
-                            flip(faults);
-                            Ok(())
-                        });
-                    })
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .flex_none(),
-                )
-                .child(faint(about).flex_1().min_w_0())
+                .child(this.plain_button(id, label, on, cx, move |this, cx| {
+                    this.change_faults(cx, move |faults| {
+                        flip(faults);
+                        Ok(())
+                    });
+                }))
+                .child(faint(about, theme).flex_1().min_w_0())
         };
 
         let pane = div()
@@ -566,22 +488,21 @@ impl DevTools {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_2()
+            .p(space::BASE)
             .when(faults.any(), |pane| {
-                pane.child(div().text_color(rgb(YELLOW)).child(
+                pane.child(div().text_color(theme.warning).child(
                     "Things are being made to go wrong for this origin, in every tab, until they are taken off here or the browser is closed.",
                 ))
             })
             .when_some(said, |pane, said| {
-                pane.child(div().text_color(rgb(YELLOW)).child(said))
+                pane.child(div().text_color(theme.warning).child(said))
             })
-            .child(heading("Requests"))
+            .child(heading("Requests", theme))
             .child(faint(
-                "For the requests this origin's apps make and the events its live pages post. The first rule that matches applies; each is marked in Network.",
-            ))
+                "For the requests this origin's apps make and the events its live pages post. The first rule that matches applies; each is marked in Network.", theme))
             .child(div().pt_1().child(rule_field))
             .child(div().flex().flex_wrap().gap_2().pt_1().children(rules))
-            .child(heading("The store"))
+            .child(heading("The store", theme))
             .child(switch(
                 self,
                 "fault-full",
@@ -591,7 +512,7 @@ impl DevTools {
                 |faults| faults.storage_full = !faults.storage_full,
                 cx,
             ))
-            .child(heading("Starting"))
+            .child(heading("Starting", theme))
             .child(switch(
                 self,
                 "fault-code",
@@ -611,7 +532,7 @@ impl DevTools {
                 cx,
             ))
             .when(is_document, |pane| {
-                pane.child(heading("This live page"))
+                pane.child(heading("This live page", theme))
                     .child(
                         div()
                             .flex()
@@ -619,24 +540,20 @@ impl DevTools {
                             .gap_2()
                             .pt_1()
                             .child(
-                                self.button("fault-drop", "Drop the connection", false, cx, |this, cx| {
+                                self.plain_button("fault-drop", "Drop the connection", false, cx, |this, cx| {
                                     this.origin_act(ToolAction::DropStream, cx);
                                 })
-                                .border_1()
-                                .border_color(rgb(RED))
-                                .flex_none(),
+                                // The one here that ends something.
+                                .border_color(theme.danger)
+                                .text_color(theme.danger),
                             )
                             .child(
-                                self.button("fault-stall", "Stall it for 10 s", false, cx, |this, cx| {
+                                self.plain_button("fault-stall", "Stall it for 10 s", false, cx, |this, cx| {
                                     this.origin_act(ToolAction::StallStream(STALL), cx);
-                                })
-                                .border_1()
-                                .border_color(rgb(LINE))
-                                .flex_none(),
+                                }),
                             )
                             .child(faint(
-                                "As if the network had gone, or the server had gone quiet. Only a page that is still arriving has a connection.",
-                            ).flex_1().min_w_0()),
+                                "As if the network had gone, or the server had gone quiet. Only a page that is still arriving has a connection.", theme).flex_1().min_w_0()),
                     )
             });
         div().flex().flex_col().flex_1().min_h_0().child(pane)

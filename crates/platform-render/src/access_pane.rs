@@ -11,14 +11,13 @@
 
 use std::collections::HashMap;
 
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use design::{Glyph, Icon, space};
+use gpui::{Context, Div, div, prelude::*, px};
 use platform_host::{Color, Node, NodeId, NodeKind, ROOT, Role, StyleProp, Tree};
 
 use crate::devtools::{DevTools, role_name, shorten};
+use crate::tool_parts::{faint, toolbar};
 
-const DIM: u32 = 0x8a8a8a;
-const LINE: u32 = 0x3a3a3a;
-const RED: u32 = 0xe06c75;
 /// The most rows listed.
 const MAX_ITEMS: usize = 1000;
 /// The most characters gathered into a name.
@@ -358,6 +357,7 @@ impl DevTools {
 
     /// The Accessibility pane.
     pub(crate) fn render_access(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
         let Some(app) = self.app.clone() else {
             return div();
         };
@@ -382,16 +382,8 @@ impl DevTools {
             }
         );
         let (only_problems, tab_order) = (self.access.only_problems, self.access.tab_order);
-        let bar = div()
-            .flex()
-            .flex_none()
+        let bar = toolbar(theme)
             .flex_wrap()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .child(self.button(
                 "access-problems",
                 "Only what is wrong",
@@ -408,8 +400,8 @@ impl DevTools {
             ))
             .child(
                 div()
-                    .px_2()
-                    .text_color(rgb(if wrong == 0 { DIM } else { RED }))
+                    .px(space::BASE)
+                    .text_color(if wrong == 0 { theme.dim } else { theme.danger })
                     .child(summary),
             );
 
@@ -425,7 +417,7 @@ impl DevTools {
             .overflow_y_scroll()
             .py_1()
             .when(nothing, |list| {
-                list.child(div().px_3().text_color(rgb(DIM)).child(if only_problems {
+                list.child(div().px(space::PANEL).text_color(theme.dim).child(if only_problems {
                     "Nothing was found wrong. Only what can be checked without judgement is: names, roles, the colours of text, and what the keyboard reaches."
                 } else {
                     "The page says nothing to assistive technology yet."
@@ -445,8 +437,10 @@ impl DevTools {
                     .pl(px(12.0 + depth as f32 * 14.0))
                     .pr_3()
                     .cursor_pointer()
-                    .when(selected == Some(id), |row| row.bg(rgb(0x264f78)))
-                    .hover(|row| row.bg(rgb(0x333333)))
+                    .when(selected == Some(id), |row| row.bg(theme.selection))
+                    .when(selected != Some(id), |row| {
+                        row.hover(|row| row.bg(theme.hover))
+                    })
                     // A row clicked is the node selected, in the page and
                     // in the Tree pane.
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -457,49 +451,46 @@ impl DevTools {
                     .child(
                         div()
                             .flex()
-                            .gap_2()
+                            .gap(space::BASE)
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_color(rgb(match item.role.as_str() {
-                                        "no role" => RED,
-                                        _ => 0x61afef,
-                                    }))
+                                    .text_color(match item.role.as_str() {
+                                        "no role" => theme.danger,
+                                        _ => theme.accent,
+                                    })
                                     .child(item.role),
                             )
                             .child(
                                 div()
                                     .min_w_0()
-                                    .when(item.name.is_empty(), |name| name.text_color(rgb(DIM)))
+                                    .when(item.name.is_empty(), |name| name.text_color(theme.dim))
                                     .child(name),
                             )
                             .children(item.stop.map(|stop| {
-                                div()
-                                    .flex_none()
-                                    .text_color(rgb(DIM))
-                                    .child(format!("tab stop {stop}"))
+                                faint(format!("tab stop {stop}"), theme).flex_none()
                             }))
                             .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(rgb(0x5a5a5a))
-                                    .child(format!("#{id}")),
+                                faint(format!("#{id}"), theme).flex_none(),
                             ),
                     )
                     .children(item.problems.iter().map(|problem| {
                         div()
-                            .pl_4()
-                            .text_color(rgb(RED))
-                            .child(format!("✕ {}", problem.said()))
+                            .flex()
+                            .gap(space::TIGHT)
+                            .pl(space::WIDE)
+                            .text_color(theme.danger)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .pt(space::HAIR)
+                                    .child(Glyph::new(Icon::Warning, theme.danger).small()),
+                            )
+                            .child(div().min_w_0().child(problem.said()))
                     }))
             }))
             .when(cut_short, |list| {
-                list.child(
-                    div()
-                        .px_3()
-                        .text_color(rgb(DIM))
-                        .child("The page says more than is listed."),
-                )
+                list.child(faint("The page says more than is listed.", theme).px(space::PANEL))
             });
         div()
             .flex()
