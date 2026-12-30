@@ -192,6 +192,12 @@ pub enum FromEngine {
         width: u32,
         height: u32,
     },
+    /// The colour the page says the browser's own interface should take
+    /// (its `theme-color`), or `None` when it names none. Sent when a page
+    /// has loaded and whenever what it names changes.
+    PageColour {
+        colour: Option<(u8, u8, u8)>,
+    },
     /// The page is making a request. What comes back is not reported.
     Request {
         method: String,

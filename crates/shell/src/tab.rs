@@ -64,6 +64,9 @@ pub struct Tab {
     pub surface_view: SurfaceView,
     /// The colour at the top of the engine's page, taken from what it paints.
     page_colour: Option<(u8, u8, u8)>,
+    /// The colour the page names for the browser's interface, which is
+    /// taken before the one seen at its top edge.
+    named_colour: Option<(u8, u8, u8)>,
     /// When the page's colour was last looked at.
     colour_seen: Option<std::time::Instant>,
     /// The size last sent to the engine, in device pixels, with the scale factor.
@@ -157,7 +160,7 @@ fn edge_colour(left: Option<[u8; 4]>, right: Option<[u8; 4]>) -> Option<(u8, u8,
 impl Tab {
     /// The colour at the top of the engine's page, once it has painted.
     pub fn page_colour(&self) -> Option<(u8, u8, u8)> {
-        self.page_colour
+        self.named_colour.or(self.page_colour)
     }
 
     /// `engine` is the engine process, or why it could not be started.
@@ -176,6 +179,7 @@ impl Tab {
             #[cfg(target_os = "macos")]
             surface_view: SurfaceView::NotCreated,
             page_colour: None,
+            named_colour: None,
             colour_seen: None,
             sent_size: None,
             visible: false,
@@ -502,6 +506,10 @@ impl Tab {
                 }
             }
             FromEngine::UrlChanged { url } => {
+                // Another page names its own colour, or none.
+                if self.url != url {
+                    self.named_colour = None;
+                }
                 // Somewhere else: what failed before is behind it.
                 if self
                     .failure
@@ -560,6 +568,7 @@ impl Tab {
                 return Some(TabRequest::Fullscreen(on));
             }
             FromEngine::TitleChanged { title } => self.title = title,
+            FromEngine::PageColour { colour } => self.named_colour = colour,
             FromEngine::LoadStatus { status } => {
                 self.loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
             }

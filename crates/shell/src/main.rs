@@ -4848,7 +4848,7 @@ mod tests {
 
     #[gpui::test]
     fn a_pinned_tab_goes_to_the_start_and_outlives_closing_the_others(cx: &mut TestAppContext) {
-        let mut harness = Harness::new(cx);
+        let harness = Harness::new(cx);
         harness.cx.dispatch_action(NewTab);
         harness.cx.dispatch_action(NewTab);
         let ids = harness.browser.read_with(harness.cx, |browser, _| {
@@ -4877,6 +4877,32 @@ mod tests {
             browser.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>()
         });
         assert_eq!(order, [ids[2], ids[0]]);
+    }
+
+    #[gpui::test]
+    fn the_colour_a_page_names_is_taken_until_it_goes_elsewhere(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let named = |harness: &Harness| {
+            harness
+                .browser
+                .read_with(harness.cx, |browser, _| browser.active_tab().page_colour())
+        };
+        harness.engine_says(
+            0,
+            FromEngine::PageColour {
+                colour: Some((232, 85, 45)),
+            },
+        );
+        assert_eq!(named(&harness), Some((232, 85, 45)));
+
+        // Another page has not named that colour.
+        harness.engine_says(
+            0,
+            FromEngine::UrlChanged {
+                url: "https://elsewhere.example/".into(),
+            },
+        );
+        assert_eq!(named(&harness), None);
     }
 
     #[test]

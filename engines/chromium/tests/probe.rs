@@ -47,6 +47,8 @@ struct State {
     frames: usize,
     /// Size and byte count of the latest icon.
     favicon: Option<(u32, u32, usize)>,
+    /// Each colour a page has named, oldest first.
+    colours: Vec<Option<(u8, u8, u8)>>,
     opened_tabs: Vec<String>,
     app_documents: Vec<String>,
     permission_requests: Vec<(u64, engine_ipc::Permission)>,
@@ -283,6 +285,7 @@ impl Engine {
                 FromEngine::Favicon { width, height } => {
                     self.state.favicon = Some((width, height, payload.len()));
                 }
+                FromEngine::PageColour { colour } => self.state.colours.push(colour),
                 FromEngine::OpenTab { url } => self.state.opened_tabs.push(url),
                 FromEngine::AppDocument { url } => self.state.app_documents.push(url),
                 FromEngine::PermissionRequest { id, feature } => {
@@ -364,6 +367,7 @@ fn respond(mut stream: TcpStream) {
         Some("/second") => SECOND,
         Some("/animated") => ANIMATED,
         Some("/extras") => EXTRAS,
+        Some("/coloured") => COLOURED,
         Some("/asks") => ASKS,
         Some("/keeps") => KEEPS,
         Some("/tells") => TELLS,
@@ -645,6 +649,48 @@ fn measures_frame_rate() {
         "  shared GPU surfaces:    {:.1} fps",
         per_second(surface_frames)
     );
+}
+
+/// A page that names a colour for the browser, and changes it when asked.
+const COLOURED: &str = r##"<!doctype html><meta name="theme-color" content="#e8552d">
+<title>Coloured</title><body style="margin:0;height:100vh" onclick="document.querySelector('meta').content='rebeccapurple'">x"##;
+
+#[test]
+fn reports_the_colour_a_page_names_and_when_it_changes() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(None);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/coloured"),
+    });
+    engine.wait_until("the page's colour", |state| !state.colours.is_empty());
+    assert_eq!(engine.state.colours, [Some((232, 85, 45))]);
+
+    // The page changes what it names, and the engine says so.
+    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    engine.send(ToEngine::MouseMove { x: 100.0, y: 100.0 });
+    for down in [true, false] {
+        engine.send(ToEngine::MouseButton {
+            x: 100.0,
+            y: 100.0,
+            button: MouseButton::Primary,
+            down,
+        });
+    }
+    engine.wait_until("the changed colour", |state| state.colours.len() > 1);
+    assert_eq!(engine.state.colours[1], Some((102, 51, 153)));
+
+    // A page that names none says so, so that the last one is forgotten.
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/second"),
+    });
+    engine.wait_until("no colour", |state| state.colours.len() > 2);
+    assert_eq!(engine.state.colours[2], None);
 }
 
 #[test]

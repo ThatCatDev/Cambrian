@@ -159,6 +159,75 @@ fn host(view: ViewId) -> Option<BrowserHost> {
     browser(view)?.host()
 }
 
+/// What the colour script's lines to the console begin with: made up when
+/// the engine starts, so that no page can write such a line itself.
+static COLOUR_MARK: LazyLock<String> = LazyLock::new(|| {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let here = std::ptr::from_ref(&SHELL) as usize as u128;
+    format!(
+        "browser-colour-{:x}:",
+        now ^ (here << 64) ^ u128::from(std::process::id())
+    )
+});
+
+/// A script that says, now and whenever it changes, the colour the page
+/// names with `<meta name="theme-color">`: the first one whose `media`
+/// holds, as the page itself would compute it. It says nothing where the
+/// page names none.
+fn colour_script() -> String {
+    format!(
+        r#"(() => {{
+  const say = () => {{
+    let named = '';
+    for (const meta of document.querySelectorAll('meta[name="theme-color" i]')) {{
+      if (!meta.media || matchMedia(meta.media).matches) {{ named = meta.content; break; }}
+    }}
+    let colour = '';
+    if (named && CSS.supports('color', named)) {{
+      const probe = document.createElement('div');
+      probe.style.color = named;
+      document.documentElement.appendChild(probe);
+      colour = getComputedStyle(probe).color;
+      probe.remove();
+    }}
+    if (colour !== say.last) {{ say.last = colour; console.debug('{mark}' + colour); }}
+  }};
+  say();
+  if (document.head) {{
+    new MutationObserver(say).observe(document.head, {{ subtree: true, childList: true, attributes: true }});
+  }}
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', say);
+}})();"#,
+        mark = COLOUR_MARK.as_str()
+    )
+}
+
+/// A colour as a page computes it, `rgb(r, g, b)` or `rgba(r, g, b, a)`.
+/// One that is see-through is no colour for a bar.
+fn css_colour(text: &str) -> Option<(u8, u8, u8)> {
+    let inside = text
+        .trim()
+        .strip_prefix("rgba(")
+        .or_else(|| text.trim().strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let mut parts = inside.split(',').map(str::trim);
+    let mut channel = || {
+        parts
+            .next()?
+            .parse::<f32>()
+            .ok()
+            .map(|value| value.round().clamp(0.0, 255.0) as u8)
+    };
+    let colour = (channel()?, channel()?, channel()?);
+    match parts.next().map(str::parse::<f32>) {
+        Some(Ok(alpha)) if alpha < 0.999 => None,
+        Some(Err(_)) => None,
+        _ => Some(colour),
+    }
+}
+
 fn text(value: Option<&CefString>) -> String {
     value.map(CefString::to_string).unwrap_or_default()
 }
@@ -623,6 +692,28 @@ wrap_display_handler! {
             send(self.view, FromEngine::Fullscreen { on }, &[]);
         }
 
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            _source: Option<&CefString>,
+            _line: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            // The colour script speaks through the console, marked with a
+            // word no page can know. Its lines are for the shell and are
+            // kept out of the console; everything else passes.
+            let message = text(message);
+            match message.strip_prefix(COLOUR_MARK.as_str()) {
+                Some(colour) => {
+                    let colour = css_colour(colour);
+                    send(self.view, FromEngine::PageColour { colour }, &[]);
+                    1
+                }
+                None => 0,
+            }
+        }
+
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = Some(text(title)).filter(|title| !title.is_empty());
             send(self.view, FromEngine::TitleChanged { title }, &[]);
@@ -730,6 +821,13 @@ wrap_load_handler! {
             };
             send(self.view, FromEngine::LoadStatus { status }, &[]);
             report_history(self.view);
+            // A loaded page is asked what colour it names for the browser.
+            if is_loading == 0
+                && let Some(frame) = _browser.and_then(|browser| browser.main_frame())
+            {
+                let script = CefString::from(colour_script().as_str());
+                frame.execute_java_script(Some(&script), None, 0);
+            }
         }
 
         fn on_load_error(
