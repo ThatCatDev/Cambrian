@@ -400,6 +400,7 @@ mod tests {
             micros,
             fuel,
             memory,
+            stopped: false,
         }
     }
 

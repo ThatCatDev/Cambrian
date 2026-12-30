@@ -191,6 +191,9 @@ pub struct CallCost {
     /// How many bytes of memory the app has after it. An app's memory
     /// only grows, so this is also the most it has had.
     pub memory: u64,
+    /// Whether the call is the one the app was stopped in. Why it was
+    /// stopped is said next.
+    pub stopped: bool,
 }
 
 /// How an app is started, beyond the usual.
@@ -1063,6 +1066,7 @@ impl RunningApp {
             micros: micros as u64,
             fuel,
             memory: state.limits.memory as u64,
+            stopped: result.is_err(),
         }));
         let step = std::mem::replace(&mut state.given, Step::new(Heard::Start));
         if let Some((session, weight)) = &mut state.session {

@@ -39,6 +39,8 @@ pub enum MenuAct {
     Forward,
     Reload,
     Inspect,
+    /// Chromium's own tools, on what was pressed.
+    InspectElement,
 }
 
 /// The rows of the menu for what was pressed on: what each does, what it
@@ -86,7 +88,10 @@ pub fn menu_rows(menu: &PageMenu, can_go: (bool, bool)) -> Vec<Option<(MenuAct, 
             row(MenuAct::Reload, "Reload"),
         ]);
     }
-    groups.push(vec![row(MenuAct::Inspect, "Developer tools")]);
+    groups.push(vec![
+        row(MenuAct::Inspect, "Developer tools"),
+        row(MenuAct::InspectElement, "Inspect with Chromium's tools"),
+    ]);
     let mut rows = Vec::new();
     for group in groups {
         if !rows.is_empty() {
@@ -250,6 +255,9 @@ impl Browser {
                     self.toggle_devtools(cx);
                 }
             }
+            MenuAct::InspectElement => self.send(engine_ipc::ToEngine::ShowDevTools {
+                at: Some((menu.x, menu.y)),
+            }),
         }
         cx.notify();
     }

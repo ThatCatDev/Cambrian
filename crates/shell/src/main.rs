@@ -2,6 +2,7 @@
 
 mod app_process;
 mod broker;
+mod debug_port;
 mod engine;
 mod fetch;
 mod history;
@@ -272,6 +273,11 @@ struct Browser {
     debugged: std::collections::HashSet<TabId>,
     /// Whether every app is, as `--debug` asks.
     debug_apps: bool,
+    /// The debugging port, if it was asked for.
+    debug_port: Option<debug_port::DebugPort>,
+    /// Whether Chromium's tools are to be opened on the first web page
+    /// that finishes loading, as `--web-tools` asks.
+    web_tools_wanted: bool,
 }
 
 impl Browser {
@@ -318,6 +324,8 @@ impl Browser {
             at_commit: None,
             debugged: Default::default(),
             debug_apps: false,
+            debug_port: None,
+            web_tools_wanted: false,
             dock: Dock::Bottom,
             tools_height: px(300.0),
             tools_width: px(460.0),
@@ -534,6 +542,55 @@ impl Browser {
         }
     }
 
+    /// Opens the debugging port (`--debug-port`), and says on standard
+    /// error where it is and the token a program has to say to use it.
+    fn open_debug_port(&mut self, port: u16, cx: &mut Context<Self>) {
+        let opened = debug_port::new_token().and_then(|token| debug_port::open(port, token));
+        let (port, mut lines) = match opened {
+            Ok(opened) => opened,
+            Err(error) => return eprintln!("browser: the debugging port was not opened: {error}"),
+        };
+        eprintln!(
+            "browser: debugging port {}, token {}",
+            port.address, port.token
+        );
+        self.debug_port = Some(port);
+        cx.spawn(async move |this, cx| {
+            while let Some(asked) = lines.next().await {
+                let answer = this
+                    .update(cx, |this, cx| this.answer_debug_port(&asked.line, cx))
+                    .unwrap_or_else(|_| {
+                        platform_render::remote::refusal("The browser is closing.")
+                    });
+                let _ = asked.answer.send(answer);
+            }
+        })
+        .detach();
+    }
+
+    /// Answers a line from the debugging port: it is for the app in the
+    /// tab in front.
+    fn answer_debug_port(&mut self, line: &str, cx: &mut Context<Self>) -> String {
+        match self.active_tab().app().cloned() {
+            Some(view) => view.update(cx, |view, cx| view.remote(line, cx)),
+            None => platform_render::remote::refusal(
+                "The tab in front shows no app or document: it is a web page, or empty.",
+            ),
+        }
+    }
+
+    /// Tells the debugging port, if it is open, that the app in the tab
+    /// in front has been held or let go since it was last told.
+    fn tell_debug_port(&mut self, view: gpui::Entity<AppView>, cx: &mut Context<Self>) {
+        if self.debug_port.is_none() || self.active_tab().app() != Some(&view) {
+            return;
+        }
+        let event = view.update(cx, |view, _| view.remote_event());
+        if let (Some(event), Some(port)) = (event, &self.debug_port) {
+            port.tell(&event);
+        }
+    }
+
     /// Points the developer tools at the app the active tab shows now, and
     /// takes them off the one they were on.
     fn sync_devtools(&mut self, cx: &mut Context<Self>) {
@@ -549,7 +606,14 @@ impl Browser {
             // The same tools follow the tab from page to page, so that
             // what they were showing stays in view.
             Some(tools) => tools.update(cx, |tools, cx| tools.look_at(app, network, cx)),
-            None => self.devtools = Some(cx.new(|cx| DevTools::new(app, network, cx))),
+            None => {
+                let tools = cx.new(|cx| DevTools::new(app, network, cx));
+                cx.subscribe(&tools, |this, _, _: &platform_render::WebToolsWanted, _| {
+                    this.send(ToEngine::ShowDevTools { at: None });
+                })
+                .detach();
+                self.devtools = Some(tools);
+            }
         }
     }
 
@@ -1003,6 +1067,9 @@ impl Browser {
                         .detach();
                     cx.subscribe_in(&view, window, Self::debug_wanted).detach();
                     cx.subscribe_in(&view, window, Self::replay_wanted).detach();
+                    if this.debug_port.is_some() {
+                        cx.observe(&view, Self::tell_debug_port).detach();
+                    }
                     if let Some(number) = this.at_commit.take() {
                         view.update(cx, |view, _| view.show_commit_once_passed(number));
                     }
@@ -1161,6 +1228,13 @@ impl Browser {
         let is_active = index == self.active;
         match event {
             EngineEvent::Message(message, payload) => {
+                let loaded = engine_ipc::FromEngine::LoadStatus {
+                    status: engine_ipc::LoadStatus::Complete,
+                };
+                if self.web_tools_wanted && message == loaded && self.tabs[index].app().is_none() {
+                    self.web_tools_wanted = false;
+                    self.tabs[index].send(ToEngine::ShowDevTools { at: None });
+                }
                 let bounds = self.page_bounds;
                 let request = self.tabs[index]
                     .handle_message(message, payload, bounds, is_active, window, cx);
@@ -3027,6 +3101,17 @@ fn open_window(first: bool, cx: &mut App) {
                 if !first {
                     browser.focus_address_bar(window, cx);
                 }
+                // `--web-tools` opens Chromium's own tools on the first
+                // web page, once it is there to open them on.
+                browser.web_tools_wanted = flags.iter().any(|flag| flag == "--web-tools");
+                // `--debug-port=9229` opens the debugging port on this
+                // computer (`--debug-port=0` on any port that is free).
+                let port = flags
+                    .iter()
+                    .find_map(|flag| flag.strip_prefix("--debug-port=")?.parse().ok());
+                if let Some(port) = port {
+                    browser.open_debug_port(port, cx);
+                }
                 // `--devtools=network` opens them on the requests, and
                 // `--devtools=console` on what the app says.
                 let tools = flags.iter().find_map(|flag| {
@@ -3426,6 +3511,61 @@ mod tests {
         assert!(harness.sent(0).contains(&edit));
     }
 
+    #[gpui::test]
+    fn chromiums_own_tools_are_asked_for_on_what_was_pressed(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let pressed = FromEngine::ContextMenu {
+            x: 40.0,
+            y: 30.0,
+            link: None,
+            image: None,
+            selection: String::new(),
+            editable: false,
+        };
+        harness.engine_says(0, pressed);
+        let row = harness
+            .cx
+            .debug_bounds("page-menu-InspectElement")
+            .expect("row");
+        harness
+            .cx
+            .simulate_click(row.center(), Modifiers::default());
+        let asked = ToEngine::ShowDevTools {
+            at: Some((40.0, 30.0)),
+        };
+        assert_eq!(harness.sent(0), [asked]);
+
+        // And from the browser's own tools, which have nothing of their
+        // own to show of a web page but its requests.
+        harness.cx.dispatch_action(ToggleDevTools);
+        let tools = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.devtools.clone().expect("tools")
+        });
+        tools.update(harness.cx, |_, cx| cx.emit(platform_render::WebToolsWanted));
+        harness.cx.run_until_parked();
+        // (The page has less room with the tools open, and is told.)
+        assert!(
+            harness
+                .sent(0)
+                .contains(&ToEngine::ShowDevTools { at: None })
+        );
+    }
+
+    #[gpui::test]
+    fn the_debugging_port_is_shut_unless_asked_for_and_speaks_for_the_tab_in_front(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = Harness::new(cx);
+        let answer = harness.browser.update(harness.cx, |browser, cx| {
+            assert!(browser.debug_port.is_none());
+            browser.answer_debug_port("status", cx)
+        });
+        // The tab in front shows a web page: there is nothing to debug.
+        assert!(answer.contains("\"ok\":false"), "{answer}");
+        assert!(answer.contains("web page"), "{answer}");
+    }
+
     #[test]
     fn a_menu_offers_what_suits_what_was_pressed_on() {
         use page_ui::{MenuAct, menu_rows};
@@ -3448,14 +3588,20 @@ mod tests {
         // On nothing in particular: moving about. Forward has nowhere to go.
         assert_eq!(
             acts(&menu(false, "", false)),
-            [MenuAct::Back, MenuAct::Reload, MenuAct::Inspect]
+            [
+                MenuAct::Back,
+                MenuAct::Reload,
+                MenuAct::Inspect,
+                MenuAct::InspectElement
+            ]
         );
         assert_eq!(
             acts(&menu(false, "some words", false)),
             [
                 MenuAct::Edit(engine_ipc::Edit::Copy),
                 MenuAct::Search,
-                MenuAct::Inspect
+                MenuAct::Inspect,
+                MenuAct::InspectElement
             ]
         );
         // With nothing selected in a field there is nothing to cut or copy.
@@ -3464,7 +3610,8 @@ mod tests {
             [
                 MenuAct::Edit(engine_ipc::Edit::Paste),
                 MenuAct::Edit(engine_ipc::Edit::SelectAll),
-                MenuAct::Inspect
+                MenuAct::Inspect,
+                MenuAct::InspectElement
             ]
         );
         assert_eq!(

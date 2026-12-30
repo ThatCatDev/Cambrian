@@ -659,15 +659,28 @@ impl Render for DevTools {
             return Self::frame(self.tabs(cx), None, body);
         }
         let Some(app) = self.app.clone() else {
+            // Chromium has tools of its own for a web page, which the
+            // browser can ask it to open.
+            let open = self
+                .button("web-tools", "Open Chromium's tools", false, cx, |_, cx| {
+                    cx.emit(crate::WebToolsWanted);
+                })
+                .flex_none()
+                .border_1()
+                .border_color(rgb(0x3a3a3a))
+                .py_1();
             let body = div()
                 .flex()
+                .flex_col()
                 .flex_1()
                 .items_center()
                 .justify_center()
+                .gap_2()
                 .text_color(rgb(0x8a8a8a))
                 .child(div().min_w_0().px_4().child(
-                    "A web page has no tree or console here yet. Network lists its requests.",
-                ));
+                    "A web page is Chromium's to take apart: its elements, console and scripts are in Chromium's own tools, which open in a window of their own. Network, here, lists its requests.",
+                ))
+                .child(open);
             return Self::frame(self.tabs(cx), None, body.into_any_element());
         };
         // Everything is read out of the app first, then drawn.

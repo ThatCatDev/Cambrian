@@ -13,6 +13,7 @@
 pub mod code;
 mod debug;
 pub mod document;
+pub mod headless;
 pub mod ipc;
 mod island;
 pub mod process;

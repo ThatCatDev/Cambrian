@@ -155,6 +155,8 @@ struct State {
     /// Whether going to another page keeps what is here.
     preserve: bool,
     began: Instant,
+    /// The same moment by the clock on the wall, for what is saved.
+    began_at: std::time::SystemTime,
     /// Told whenever something changes, so that it is shown.
     watcher: Option<UnboundedSender<()>>,
 }
@@ -170,6 +172,7 @@ impl Default for NetworkLog {
             next: 0,
             preserve: false,
             began: Instant::now(),
+            began_at: std::time::SystemTime::now(),
             watcher: None,
         })))
     }
@@ -336,6 +339,12 @@ impl NetworkLog {
     }
 
     /// A copy of everything recorded, oldest first.
+    /// Everything here as a HAR file, which other tools read.
+    pub fn as_har(&self) -> String {
+        let began = self.state().began_at;
+        crate::har::har(&self.exchanges(), began)
+    }
+
     pub fn exchanges(&self) -> Vec<Exchange> {
         self.state().exchanges.iter().cloned().collect()
     }

@@ -1353,6 +1353,23 @@ fn obey(view: ViewId, command: ToEngine) {
                 host.exit_fullscreen(1);
             }
         }
+        ToEngine::ShowDevTools { at } => {
+            if let Some(host) = host(view) {
+                // A window of the engine's own: the page is drawn for the
+                // shell, but its tools are Chromium's to draw and to run.
+                let window = WindowInfo::default();
+                let at = at.map(|(x, y)| Point {
+                    x: x as i32,
+                    y: y as i32,
+                });
+                host.show_dev_tools(
+                    Some(&window),
+                    None,
+                    Some(&BrowserSettings::default()),
+                    at.as_ref(),
+                );
+            }
+        }
         ToEngine::SetZoom { factor } => {
             if let Some(host) = host(view) {
                 // Chromium counts zoom in steps of a fifth: level n shows

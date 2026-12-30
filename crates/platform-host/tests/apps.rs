@@ -1192,3 +1192,108 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
     assert!(file.starts_with('{') && file.contains("\"threads\""));
     assert!(matches!(next(), AppUpdate::Stopped(_)));
 }
+
+/// Runs an app with no window against a script, and gives what was
+/// printed and how the run ended.
+fn run_with_no_window(bytes: Vec<u8>, url: &str, script: &str) -> (String, Result<(), String>) {
+    use platform_host::headless::{Options, Script, run};
+    let script = Script::read(script, |name| Ok(format!("from {name}").into_bytes())).unwrap();
+    let options = Options {
+        url: url.to_owned(),
+        ..Options::default()
+    };
+    let mut printed = Vec::new();
+    let ended = run(bytes, &script, &options, &mut printed);
+    (String::from_utf8(printed).unwrap(), ended)
+}
+
+#[test]
+fn an_app_is_run_with_no_window_against_a_script() {
+    let bytes = build("examples/counter-rs", "counter_rs.wasm");
+    let url = "http://localhost/counter-rs.wasm";
+    let script = "expect \"Count: 0\"\n\
+                  click \"Add one\"\n\
+                  click \"+\"\n\
+                  expect \"Count: 2\"\n\
+                  type \"Your name\" \"Ada\"\n\
+                  expect \"Ada's counter\"\n\
+                  expect-not \"Count: 0\"\n";
+    let (printed, ended) = run_with_no_window(bytes.clone(), url, script);
+    assert_eq!(ended, Ok(()), "{printed}");
+    // The page is printed after each commit, and at the end.
+    assert_eq!(printed.matches("\ncommit ").count() + 1, 4, "{printed}");
+    assert!(
+        printed.starts_with("commit 1, after the start: "),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("commit 2, after a click on node"),
+        "{printed}"
+    );
+    let ending = printed
+        .split("It ends with this page, of 12 nodes:\n")
+        .nth(1);
+    let ending = ending.unwrap_or_else(|| panic!("{printed}"));
+    assert!(
+        ending.contains("text-input #11 \"Ada\" labelled \"Your name\""),
+        "{ending}"
+    );
+    assert!(ending.contains("labelled \"Count: 2\""), "{ending}");
+    // The same again prints the same, to the letter.
+    assert_eq!(run_with_no_window(bytes.clone(), url, script).0, printed);
+
+    // A page that is not as expected ends the run, with the line.
+    let (_, ended) = run_with_no_window(
+        bytes.clone(),
+        url,
+        "click \"Add one\"\nexpect \"Count: 5\"\n",
+    );
+    assert_eq!(
+        ended,
+        Err("line 2: the page does not say \"Count: 5\"".to_owned())
+    );
+    // And so does sending what nothing listens for.
+    let (_, ended) = run_with_no_window(bytes, url, "click \"A counter\"\n");
+    assert_eq!(
+        ended,
+        Err("line 1: nothing that says \"A counter\" listens for clicks".to_owned())
+    );
+}
+
+#[test]
+fn a_run_with_no_window_answers_requests_from_its_script_or_not_at_all() {
+    let url = "http://localhost/hostile.wasm?fetch=/api/things";
+    let (printed, ended) = run_with_no_window(
+        hostile_bytes(),
+        url,
+        "answer /api/ 200 things.json\nexpect \"7: 200 from things.json\"\n",
+    );
+    assert_eq!(ended, Ok(()), "{printed}");
+    assert!(
+        printed.contains("  asks for /api/things: answered 200, 16 bytes"),
+        "{printed}"
+    );
+
+    let (printed, ended) = run_with_no_window(hostile_bytes(), url, "expect \"7: refused: \"\n");
+    assert_eq!(ended, Ok(()), "{printed}");
+    assert!(
+        printed.contains("not answered: the script has no answer for it"),
+        "{printed}"
+    );
+
+    // An app that crashes ends the run, after what it said as it went.
+    let (printed, ended) = run_with_no_window(
+        hostile_bytes(),
+        "http://localhost/hostile.wasm",
+        "click #1\n",
+    );
+    assert!(ended.is_err(), "{printed}");
+    assert!(printed.contains("clicked"), "{printed} {ended:?}");
+    // What the store starts with is what the app finds in it.
+    let (printed, ended) = run_with_no_window(
+        hostile_bytes(),
+        "http://localhost/hostile.wasm?stored",
+        "store kept \"from the script\"\nexpect \"from the script\"\n",
+    );
+    assert_eq!(ended, Ok(()), "{printed}");
+}

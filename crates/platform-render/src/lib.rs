@@ -10,11 +10,13 @@ mod debugger_pane;
 mod devtools;
 pub mod faults;
 mod find;
+mod har;
 mod history;
 mod history_pane;
 pub mod network;
 mod network_pane;
 mod performance_pane;
+pub mod remote;
 mod security_pane;
 mod select;
 mod storage_pane;
@@ -87,6 +89,12 @@ pub struct ConnectionLost;
 pub struct DebugWanted(pub bool);
 
 impl gpui::EventEmitter<DebugWanted> for AppView {}
+
+/// The developer tools ask for the web engine's own tools to be opened on
+/// the web page the tab shows.
+pub struct WebToolsWanted;
+
+impl gpui::EventEmitter<WebToolsWanted> for devtools::DevTools {}
 
 /// The developer tools ask for the app to be fetched and started again and
 /// told everything in this session, so that it comes back to where it is.
@@ -248,6 +256,9 @@ pub struct AppView {
     /// number of each as the page was last drawn.
     tab_order: bool,
     tab_numbers: HashMap<NodeId, usize>,
+    /// Whether the app was held, and how many times it had been, when
+    /// the debugging port was last told.
+    remote_told: (bool, u64),
 }
 
 /// The least and most an app's page can be zoomed.
@@ -341,6 +352,7 @@ impl AppView {
             page_size: None,
             tab_order: false,
             tab_numbers: HashMap::new(),
+            remote_told: (false, 0),
         }
     }
 

@@ -316,6 +316,34 @@ Started with no address, the browser opens the tabs that were open last time. St
   *Only what is wrong* leaves the rest out. *Show the tab order on the page* numbers every node the tab key stops at, in the order it reaches them, over the page (`--tab-order` on the command line).
 - **Security**: what holds the page in, in five parts. *Origin* is the one the browser recorded for the page. *Where it runs* names the process and how many of the origin's pages share it, and says whether the operating system is confining it: the browser asks the system about that process each time the pane is drawn, and says so in red if it is not confined. *What it is allowed* is the rules an app, or a document, is under. *What it was refused* lists each request the browser would not make, newest first, with the rule that refused it (another origin, a header only a browser may set, more requests at once than an origin may have, a fault set in Faults), and why the app was stopped if it was. *How near it is to what it may have* sets what the browser has counted against each limit, nearest first, with a bar that turns amber at half and red at nine tenths: memory, the time and the work of the costliest of the last calls, the app's size, the page's nodes, the origin's store, and requests waiting at once.
 
+Four things reach outside the window:
+
+- **An app with no window.** `browser-app run app.wasm --events script.txt` starts an app, tells it what a script says, and prints the page as text after each commit, with no browser, no window and no network. It is for a build or a test: the exit status says whether the run got to its end, and the app's clock and random numbers are the same every run, so what is printed can be compared with what was printed before. A script is lines of words:
+
+  ```text
+  # Set up, wherever written:
+  answer /api/issues.json 200 issues.json    # what a request whose address has this in it is answered with
+  store theme dark                           # what the app's store starts with
+
+  # In order, each once the app has finished with the last:
+  click "Add one"                 # a node by what it says or is labelled, or by number: click #9
+  type "Your name" "Ada"
+  resize #3 640 480
+  press #3 10 20                  # the pointer goes down; then `move` and `release`
+  expect "Count: 1"               # the run fails unless the page says this
+  expect-not "Loading"
+  ```
+
+  A node picked by its words is the first that says them, or is around something that says them, and listens for what is sent; an event for a node that does not listen for it ends the run, since the browser would never send it. A request the script has no answer for fails, as with no network. `--last` prints only the page the run ends with, and `--url=ADDRESS` says where the app is to believe it came from. The app is confined as it is in the browser.
+- **Requests as a HAR file.** *Save as HAR…* in the Network pane writes every request listed to a file in the HTTP Archive format, which Chromium's and Firefox's tools and most proxies open. A body is in it only as far as the browser kept it (its start), and says so; a request that failed or that the browser refused has status 0 and says why.
+- **Chromium's own tools, for a web page.** A web page is Chromium's to take apart. *Inspect with Chromium's tools* in the page's menu opens them on what was pressed, in a window of their own, and so does *Open Chromium's tools* in the browser's tools when the tab shows a web page (`--web-tools` on the command line opens them on the first web page loaded).
+- **A debugging port.** `--debug-port=9229` (or `--debug-port=0` for any port that is free) lets another program give the Debugger pane's commands. It is shut unless asked for, listens on this computer only (127.0.0.1), and prints its address and a token on standard error as the browser starts; the first line a program sends has to be `token` and that token, or it is told no and the connection is closed. After that each line is a command for the app in the tab in front, answered with one line of JSON: `status`, `stack`, `pause`, `continue`, `step over` (or `into`, `out`), `break PLACE`, `unbreak PLACE`, `breakpoints`, `memory ADDRESS` then `memory` to read what was fetched, `console LINES`, `tree`, `help`. When the app is held or let go the browser sends a line unasked (`{"event":"paused",…}` with the stack, `{"event":"resumed"}`). As in the pane, the app has to have been started to be debugged (`--debug`).
+
+  ```sh
+  browser http://localhost:8765/console-rs.wasm --debug --break=render --debug-port=9229
+  nc 127.0.0.1 9229      # then type: token <the token printed>, stack, step, continue
+  ```
+
 The tools read what the browser already holds. The app cannot tell it is being looked at, except that one being debugged runs slower: it is asked nothing, its session is written down by the browser as it is told things, whether the tools are open or not, and events sent from the Tree pane arrive as any event does. What Faults does to it is nothing it could not meet anyway (a request that fails, a full store, a quiet server), and it is not told the tools did it.
 
 Zoom covers both engines and is kept for each site, in any tab and between runs: Chromium is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help. In a web page Chromium does the searching and reports the count.
@@ -354,6 +382,9 @@ The sandbox tests run a probe program under each profile and check what it could
 
 App platform:
 
+- A run with no window lays nothing out and draws nothing: it knows the tree, not where anything is, so a script cannot press on a point of the page, only on a node, and nothing is ever hovered. Documents and live pages are not run this way, only apps.
+- The debugging port speaks for the tab in front only, to at most four programs at once, and what it says of a held app is what the Debugger pane shows: numbers as WebAssembly has them, not the language's named values. Anything on this computer that learns the token can use it.
+- Chromium's tools are a window of the engine's, not a pane of the browser's: they do not dock, and the browser's own Network pane still shows nothing of what came back for a web page's requests.
 - An app or document cannot set its tab's title; the tab shows its file name. Images and lists that only build what is visible are not there yet.
 - A surface's drawing is replaced whole each time it changes, and is drawn again from its commands every frame it is on screen. There are no images, gradients, dashes, transforms or clipping shapes in a drawing, and text in it is one line at a time, unmeasured: an app cannot ask how wide a line will be. Surfaces hear the main pointer button only: no wheel, keys, touch or hover leaving. Raw GPU surfaces, the second stage, are not built.
 - Documents have no images or tables, and text cannot mix styles or links within a paragraph: a link is a node of its own. Markup has no way to name a style once and reuse it, so repeated styles are written out each time. A node is shown when the next one begins, so the last node to have arrived waits for what follows it.

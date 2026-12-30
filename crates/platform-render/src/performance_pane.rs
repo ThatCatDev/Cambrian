@@ -789,6 +789,7 @@ mod tests {
             micros,
             fuel,
             memory: 1 << 20,
+            stopped: false,
         };
         assert_eq!(measures.called(cost(40_000, 1_000_000)), None);
         let slow = measures.called(cost(2_600_000, 1_000_000)).unwrap();

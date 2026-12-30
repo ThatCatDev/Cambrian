@@ -112,6 +112,13 @@ pub enum ToEngine {
     },
     /// Takes the page out of full screen.
     ExitFullscreen,
+    /// Opens the engine's own developer tools for the page, in a window
+    /// of their own; with `at`, on what is at that point of the page, in
+    /// points from its top left corner, as [`FromEngine::ContextMenu`]
+    /// gives them. Asked again, the window they are in comes forward.
+    ShowDevTools {
+        at: Option<(f32, f32)>,
+    },
 }
 
 /// What the Edit menu can do to a page.

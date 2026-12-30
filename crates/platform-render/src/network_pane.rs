@@ -65,6 +65,8 @@ pub(crate) struct NetworkView {
     sort: Option<(Column, bool)>,
     part: Part,
     filter_focus: FocusHandle,
+    /// What came of saving the requests, to show in place of the count.
+    saved: Option<String>,
 }
 
 impl NetworkView {
@@ -76,6 +78,7 @@ impl NetworkView {
             sort: None,
             part: Part::Headers,
             filter_focus: cx.focus_handle(),
+            saved: None,
         }
     }
 }
@@ -390,12 +393,18 @@ impl DevTools {
             .border_b_1()
             .border_color(rgb(LINE))
             .child(self.button("clear", "Clear", false, cx, |this, _| {
+                this.requests.saved = None;
                 this.network.clear();
                 this.requests.selected = None;
             }))
             .child(
                 self.button("preserve", "Preserve log", preserves, cx, |this, _| {
                     this.network.set_preserve(!this.network.preserves());
+                }),
+            )
+            .child(
+                self.button("save-har", "Save as HAR…", false, cx, |this, cx| {
+                    this.save_har(cx);
                 }),
             )
             .child(div().w(px(1.0)).h_3().mx_1().bg(rgb(LINE)))
@@ -406,7 +415,35 @@ impl DevTools {
             .child(kind("kind-errors", "Errors", Kind::Errors, cx))
             .child(filter)
             .child(div().flex_1())
-            .child(note(summary).whitespace_nowrap())
+            .child(note(view.saved.clone().unwrap_or(summary)).whitespace_nowrap())
+    }
+
+    /// Asks where to save every request as a HAR file, and writes it.
+    fn save_har(&mut self, cx: &mut Context<Self>) {
+        let file = self.network.as_har();
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let directory = home.map_or_else(std::env::temp_dir, |home| home.join("Downloads"));
+        let chosen = cx.prompt_for_new_path(&directory, Some("requests.har"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { std::fs::write(path, file) }
+                })
+                .await;
+            let said = match written {
+                Ok(()) => format!("Saved to {}", path.display()),
+                Err(error) => format!("Not saved: {error}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.requests.saved = Some(said);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The table's heading: each column's name sorts by it when clicked.
