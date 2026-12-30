@@ -6,6 +6,7 @@ mod debug_port;
 mod engine;
 mod fetch;
 mod history;
+mod icons;
 mod lldb_port;
 mod new_tab;
 #[cfg(target_os = "macos")]
@@ -223,6 +224,8 @@ struct Browser {
     address_draft: Option<AddressDraft>,
     /// Where the user has been. The browser's windows share it.
     visited: Rc<RefCell<visited::Visited>>,
+    /// The pictures of the sites that have been visited, shared likewise.
+    icons: Rc<RefCell<icons::Icons>>,
     address_focus: FocusHandle,
     page_focus: FocusHandle,
     /// The find bar, while it is open.
@@ -326,6 +329,7 @@ impl Browser {
             page_bounds: Bounds::default(),
             address_draft: None,
             visited: Rc::default(),
+            icons: Rc::default(),
             address_focus: cx.focus_handle(),
             page_focus: cx.focus_handle(),
             find: None,
@@ -1327,6 +1331,15 @@ impl Browser {
                     self.web_tools_wanted = false;
                     self.tabs[index].send(ToEngine::ShowDevTools { at: None });
                 }
+                // A site's picture is kept for the lists of places.
+                if let engine_ipc::FromEngine::Favicon { width, height } = &message
+                    && !payload.is_empty()
+                {
+                    let site = site_of(self.tabs[index].display_url()).to_owned();
+                    self.icons
+                        .borrow_mut()
+                        .keep(&site, *width, *height, &payload);
+                }
                 let bounds = self.page_bounds;
                 let request = self.tabs[index]
                     .handle_message(message, payload, bounds, is_active, window, cx);
@@ -1662,7 +1675,13 @@ impl Browser {
                     (Some(icon), false) => design::TabMark::Picture(
                         img(icon.clone()).flex_none().size_4().into_any_element(),
                     ),
-                    (None, false) => design::TabMark::Blank,
+                    // A tab not yet loaded shows what its site showed before.
+                    (None, false) => match self.site_icon(tab.display_url()) {
+                        Some(icon) => design::TabMark::Picture(
+                            img(icon).flex_none().size_4().into_any_element(),
+                        ),
+                        None => design::TabMark::Blank,
+                    },
                 };
                 design::Tab::new(("tab", tab.id as usize), tab.label().to_owned(), look)
                     .mark(mark)
@@ -2241,6 +2260,7 @@ impl Browser {
                 true => (address, String::new()),
                 false => (visit.title.clone(), address),
             };
+            let picture = self.site_picture(&visit.url, look);
             let url = visit.url;
             div()
                 .id(("suggestion", at))
@@ -2259,6 +2279,7 @@ impl Browser {
                     this.navigate(this.active, url.clone(), false, window, cx);
                     this.stop_editing_address(window, cx);
                 }))
+                .child(div().flex_none().child(picture))
                 .child(
                     div()
                         .flex_none()
@@ -3190,6 +3211,7 @@ fn bind_keys(cx: &mut App) {
 /// What the browser's windows share.
 struct Shared {
     visited: Rc<RefCell<visited::Visited>>,
+    icons: Rc<RefCell<icons::Icons>>,
     prefs: Rc<RefCell<prefs::Prefs>>,
     /// Where the first window's tabs are written down.
     session: Option<std::path::PathBuf>,
@@ -3226,10 +3248,11 @@ fn open_window(first: bool, cx: &mut App) {
                 .skip(1)
                 .filter(|_| first)
                 .partition(|argument| argument.starts_with("--"));
-            let (visited, prefs, session) = {
+            let (visited, icons, prefs, session) = {
                 let shared = cx.global::<Shared>();
                 (
                     shared.visited.clone(),
+                    shared.icons.clone(),
                     shared.prefs.clone(),
                     shared.session.clone().filter(|_| first),
                 )
@@ -3279,6 +3302,7 @@ fn open_window(first: bool, cx: &mut App) {
                 let mut browser =
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
                 browser.visited = visited;
+                browser.icons = icons;
                 browser.prefs = prefs;
                 if let Some((urls, active)) = &restored {
                     browser.restore(urls, *active, window, cx);
@@ -3469,8 +3493,13 @@ fn main() {
                 Some(directory) => prefs::Prefs::load(directory.join("settings")),
                 None => prefs::Prefs::default(),
             };
+            let icons = match &directory {
+                Some(directory) => icons::Icons::at(directory.join("icons")),
+                None => icons::Icons::default(),
+            };
             cx.set_global(Shared {
                 visited: Rc::new(RefCell::new(visited)),
+                icons: Rc::new(RefCell::new(icons)),
                 prefs: Rc::new(RefCell::new(prefs)),
                 session: directory.map(|directory| directory.join("session")),
             });

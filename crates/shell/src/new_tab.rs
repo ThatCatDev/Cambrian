@@ -21,9 +21,21 @@ impl Browser {
         tab.display_url() == NEW_TAB_URL && tab.error.is_none() && tab.failure.is_none()
     }
 
+    /// The picture kept for the site an address is on.
+    pub(crate) fn site_icon(&self, url: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        self.icons.borrow_mut().of(crate::site_of(url))
+    }
+
     /// A site's picture, or the mark that stands for a site without one.
-    pub(crate) fn site_picture(&self, _url: &str, look: Palette) -> AnyElement {
-        Glyph::new(Icon::Globe, look.dim).into_any_element()
+    pub(crate) fn site_picture(&self, url: &str, look: Palette) -> AnyElement {
+        match self.site_icon(url) {
+            Some(icon) => gpui::img(icon)
+                .flex_none()
+                .size(size::ICON)
+                .rounded(radius::MARK)
+                .into_any_element(),
+            None => Glyph::new(Icon::Globe, look.dim).into_any_element(),
+        }
     }
 
     pub(crate) fn render_new_tab(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

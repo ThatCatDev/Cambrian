@@ -200,6 +200,7 @@ impl Browser {
                 title
             };
             let (go, gone) = (url.clone(), url.clone());
+            let picture = self.site_picture(&url, look);
             div()
                 .id(("sheet-row", at))
                 .debug_selector(move || format!("sheet-row-{at}"))
@@ -214,6 +215,7 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.go_from_sheet(go.clone(), window, cx);
                 }))
+                .child(div().flex_none().child(picture))
                 .child(
                     div()
                         .flex_1()
