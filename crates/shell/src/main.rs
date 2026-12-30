@@ -1792,7 +1792,7 @@ impl Browser {
                     .items_center()
                     .gap_1()
                     .w(BAR_START)
-                    .pl(px(80.0))
+                    .pl(px(96.0))
                     .child(
                         button("back", Icon::Back, tab.can_go_back())
                             .on_click(travel(Travel::Back)),
@@ -3152,7 +3152,7 @@ fn dock_buttons(
 
 /// How wide the ends of the bar are: the window's own buttons and back,
 /// forward and home at the start, the menu at the end.
-const BAR_START: Pixels = px(192.0);
+const BAR_START: Pixels = px(208.0);
 const BAR_END: Pixels = px(40.0);
 
 /// How much of a glass bar is the page's tint; the rest is what is behind
@@ -3370,7 +3370,9 @@ fn open_window(first: bool, cx: &mut App) {
             titlebar: Some(gpui::TitlebarOptions {
                 // The tab strip sits in the title bar's place.
                 appears_transparent: true,
-                traffic_light_position: Some(gpui::point(px(12.0), px(13.0))),
+                // Twenty from the edge: nearer than about sixteen and the
+                // system clips them, so that they are no longer round.
+                traffic_light_position: Some(gpui::point(px(20.0), px(13.0))),
                 ..Default::default()
             }),
             ..Default::default()

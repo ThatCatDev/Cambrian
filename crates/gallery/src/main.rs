@@ -192,7 +192,7 @@ impl Render for Gallery {
                     .items_center()
                     .gap(space::TIGHT)
                     .h(size::BAR)
-                    .pl(px(80.0))
+                    .pl(px(96.0))
                     .pr(space::PANEL)
                     .border_b_1()
                     .border_color(frame.line)
@@ -274,7 +274,7 @@ fn main() {
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Gallery".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(12.0), px(13.0))),
+                    traffic_light_position: Some(gpui::point(px(20.0), px(13.0))),
                 }),
                 ..Default::default()
             },
