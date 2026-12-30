@@ -452,7 +452,7 @@ impl DevTools {
                 .flex_none()
                 .items_center()
                 .h(size::CONTROL)
-                .px(space::ROOMY)
+                .px(space::PANEL)
                 .cursor_pointer()
                 .text_color(if shown { theme.text } else { theme.dim })
                 // The pane being looked at is underlined in the accent.

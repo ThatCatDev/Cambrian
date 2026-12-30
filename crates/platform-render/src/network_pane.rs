@@ -279,7 +279,7 @@ fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, theme: Th
         .gap(space::BASE)
         .child(
             div()
-                .w(px(170.0))
+                .w(px(168.0))
                 .flex_none()
                 .text_color(theme.dim)
                 .child(name.into()),
@@ -311,7 +311,7 @@ fn pair(
         .gap(space::BASE)
         .child(
             div()
-                .w(px(170.0))
+                .w(px(168.0))
                 .flex_none()
                 .text_color(theme.dim)
                 .when(code, mono)
@@ -499,7 +499,7 @@ impl DevTools {
             .flex_none()
             .gap(space::BASE)
             .px(space::BASE)
-            .py(space::HAIR)
+            .py(space::TIGHT)
             .text_color(theme.dim)
             .border_b(design::EDGE)
             .border_color(theme.line)
@@ -564,7 +564,7 @@ impl DevTools {
                     div()
                         .w(part(waited))
                         .min_w(px(1.0))
-                        .h(px(6.0))
+                        .h(px(8.0))
                         .flex_none()
                         .bg(theme.off),
                 )
@@ -572,13 +572,13 @@ impl DevTools {
                     div()
                         .w(part(lasted.saturating_sub(waited)))
                         .min_w(px(1.0))
-                        .h(px(6.0))
+                        .h(px(8.0))
                         .flex_none()
                         .bg(theme.accent),
                 )
             })
             .when(exchange.progress == Progress::Unobserved, |bar| {
-                bar.child(div().w(px(2.0)).h(px(6.0)).flex_none().bg(theme.off))
+                bar.child(div().w(px(2.0)).h(px(8.0)).flex_none().bg(theme.off))
             });
         div()
             .id(("request", id as usize))
@@ -844,7 +844,7 @@ impl DevTools {
             .h_full()
             .min_w_0()
             .map(|table| match narrow {
-                true => table.w(px(330.0)).flex_none(),
+                true => table.w(px(328.0)).flex_none(),
                 false => table.flex_1(),
             })
             .child(self.columns(narrow, cx))

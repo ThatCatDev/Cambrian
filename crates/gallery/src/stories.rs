@@ -161,7 +161,7 @@ fn specimen(
             div()
                 .flex()
                 .flex_col()
-                .gap(space::HAIR)
+                .gap(space::TIGHT)
                 .child(div().font_weight(FontWeight::MEDIUM).child(label))
                 .child(
                     div()
@@ -235,7 +235,7 @@ fn colour(look: Theme, frame: Theme) -> Vec<AnyElement> {
             .child(
                 div()
                     .flex_none()
-                    .w(px(92.0))
+                    .w(px(96.0))
                     .font_weight(FontWeight::MEDIUM)
                     .child(name),
             )
@@ -381,7 +381,7 @@ fn type_sizes(look: Theme, frame: Theme) -> Vec<AnyElement> {
             .child(
                 div()
                     .flex_none()
-                    .w(px(150.0))
+                    .w(px(152.0))
                     .text_size(text::SMALL)
                     .text_color(look.dim)
                     .child(name),
@@ -461,7 +461,7 @@ fn type_sizes(look: Theme, frame: Theme) -> Vec<AnyElement> {
             frame,
             "Numbers that line up",
             "Numerals of one width wherever numbers sit in a column or change in place, so nothing shifts as they count.",
-            on_bar(look, frame).flex_col().items_end().gap(space::HAIR).children([
+            on_bar(look, frame).flex_col().items_end().gap(space::TIGHT).children([
                 div().font_features(text::numerals()).child("1,111 ms"),
                 div().font_features(text::numerals()).child("48 ms"),
                 div().font_features(text::numerals()).child("20,907 ms"),
@@ -580,18 +580,28 @@ fn scale(look: Theme, frame: Theme) -> Vec<AnyElement> {
                 .items_start()
                 .gap(space::TIGHT)
                 .children([
-                    gap("hair", space::HAIR, "A mark and what it belongs to."),
-                    gap("tight", space::TIGHT, "Controls in a row."),
-                    gap("snug", space::SNUG, "An icon and its word."),
-                    gap("base", space::BASE, "The parts inside one control."),
                     gap(
-                        "roomy",
-                        space::ROOMY,
-                        "The side padding of a field or a row.",
+                        "tight",
+                        space::TIGHT,
+                        "The half step. Controls in a row; a mark and what it belongs to.",
                     ),
-                    gap("panel", space::PANEL, "The padding of a panel."),
+                    gap(
+                        "base",
+                        space::BASE,
+                        "The step. The parts inside one control; an icon and its word.",
+                    ),
+                    gap(
+                        "panel",
+                        space::PANEL,
+                        "The padding of a panel, and the side padding of a field or a row.",
+                    ),
                     gap("wide", space::WIDE, "Between things in a panel."),
                     gap("apart", space::APART, "Between groups."),
+                    gap(
+                        "far",
+                        space::FAR,
+                        "Around a whole page of the browser's own.",
+                    ),
                 ]),
         ),
         specimen(
@@ -882,7 +892,7 @@ fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
         div()
             .flex()
             .flex_none()
-            .gap(space::HAIR)
+            .gap(space::TIGHT)
             .child(IconButton::new((id, 0usize), Icon::Star, look).fit(Fit::Field))
             .child(IconButton::new((id, 1usize), Icon::Reload, look).fit(Fit::Field))
     };
@@ -956,7 +966,7 @@ fn fields(look: Theme, frame: Theme) -> Vec<AnyElement> {
             on(look.sheet, look, frame)
                 .flex_col()
                 .items_start()
-                .gap(space::SNUG)
+                .gap(space::BASE)
                 .children([
                     div().w(px(320.0)).child(
                         Field::new("wrong", look)
@@ -1103,7 +1113,7 @@ fn menus(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                             .items_center()
                             .justify_between()
                             .mx(space::TIGHT)
-                            .px(space::ROOMY)
+                            .px(space::PANEL)
                             .h(size::CONTROL)
                             .child("Zoom")
                             .child(
@@ -1139,7 +1149,7 @@ fn menus(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 panel(look)
                     .w(px(320.0))
                     .p(space::PANEL)
-                    .gap(space::ROOMY)
+                    .gap(space::PANEL)
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1158,7 +1168,7 @@ fn menus(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 panel(look)
                     .w(px(320.0))
                     .p(space::PANEL)
-                    .gap(space::ROOMY)
+                    .gap(space::PANEL)
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)

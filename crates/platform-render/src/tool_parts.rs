@@ -37,7 +37,7 @@ pub(crate) fn wash(theme: &Theme, colour: Rgba) -> Rgba {
 pub(crate) fn heading(text: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .pt(space::BASE)
-        .pb(space::HAIR)
+        .pb(space::TIGHT)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(text.into())
@@ -138,7 +138,7 @@ pub(crate) fn token(theme: Theme) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(space::HAIR)
+        .gap(space::TIGHT)
         .pl(space::BASE)
         .rounded(radius::CONTROL)
         .bg(theme.pill)

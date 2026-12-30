@@ -67,7 +67,7 @@ impl Browser {
             div()
                 .text_size(text::SMALL)
                 .text_color(look.dim)
-                .pb(space::SNUG)
+                .pb(space::BASE)
                 .child(label)
         };
         let way_in = div()
@@ -101,9 +101,9 @@ impl Browser {
                 .flex()
                 .items_center()
                 .gap(space::BASE)
-                .w(px(132.0))
+                .w(px(128.0))
                 .h(size::BAR)
-                .px(space::ROOMY)
+                .px(space::PANEL)
                 .rounded(radius::PANEL)
                 .bg(look.pill)
                 .text_size(text::BODY)
@@ -199,7 +199,7 @@ impl Browser {
                         .when(!nothing, |page| {
                             page.children(tiles.len().gt(&0).then(|| {
                                 div().child(heading("Kept")).child(
-                                    div().flex().flex_wrap().gap(space::BASE).children(tiles),
+                                    div().flex().flex_wrap().gap(space::WIDE).children(tiles),
                                 )
                             }))
                             .children(rows.len().gt(&0).then(|| {

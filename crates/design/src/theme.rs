@@ -185,7 +185,7 @@ impl Theme {
             gpui::BoxShadow {
                 color: dark(0.08 * weight),
                 offset: gpui::point(gpui::px(0.0), gpui::px(2.0)),
-                blur_radius: gpui::px(6.0),
+                blur_radius: gpui::px(8.0),
                 spread_radius: gpui::px(0.0),
                 inset: false,
             },

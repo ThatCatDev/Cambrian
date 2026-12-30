@@ -733,28 +733,28 @@ impl Browser {
             .on_drag(ResizeTools, |_, _, _, cx| cx.new(|_| gpui::Empty));
         let grip = match dock {
             Dock::Bottom => grip
-                .top(px(-3.0))
+                .top(px(-4.0))
                 .left_0()
                 .w_full()
-                .h(px(6.0))
+                .h(px(8.0))
                 .cursor_row_resize(),
             Dock::Top => grip
-                .bottom(px(-3.0))
+                .bottom(px(-4.0))
                 .left_0()
                 .w_full()
-                .h(px(6.0))
+                .h(px(8.0))
                 .cursor_row_resize(),
             Dock::Right => grip
-                .left(px(-3.0))
+                .left(px(-4.0))
                 .top_0()
                 .h_full()
-                .w(px(6.0))
+                .w(px(8.0))
                 .cursor_col_resize(),
             _ => grip
-                .right(px(-3.0))
+                .right(px(-4.0))
                 .top_0()
                 .h_full()
-                .w(px(6.0))
+                .w(px(8.0))
                 .cursor_col_resize(),
         };
         let line = div().absolute().bg(tools_look.line);
@@ -1764,7 +1764,7 @@ impl Browser {
             .gap_1()
             .h_10()
             // Leaves room for the window's close, minimise and zoom buttons.
-            .pl(px(78.0))
+            .pl(px(80.0))
             .pr_2()
             // Glass is the page's tint laid thinly over what is behind the
             // window. The text was chosen to read on the tint at full
@@ -1926,7 +1926,7 @@ impl Browser {
                 gpui::anchored()
                     .position(at)
                     .anchor(gpui::Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(6.0))
+                    .snap_to_window_with_margin(px(8.0))
                     .child(design::motion::arriving("tab-menu-in", panel)),
             )
             .with_priority(1),
@@ -2054,7 +2054,7 @@ impl Browser {
             }))
             .w_full()
             .h_7()
-            .px_2p5()
+            .px_3()
             .gap_2()
             .flex()
             .items_center()
@@ -2326,7 +2326,7 @@ impl Browser {
         Some(
             div()
                 .absolute()
-                .top(px(34.0))
+                .top(px(36.0))
                 .left_0()
                 .right_0()
                 .child(gpui::deferred(panel).with_priority(1)),
@@ -2374,7 +2374,7 @@ impl Browser {
             div()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap_1()
                 .child(div().text_xs().text_color(look.dim).child(name))
                 .child(div().text_sm().text_color(look.text).child(value))
         };
@@ -2384,7 +2384,7 @@ impl Browser {
             .occlude()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_3()
             .w(px(320.0))
             .p_3()
             .rounded_lg()
@@ -2410,11 +2410,11 @@ impl Browser {
             .child(fact("Shown by", shown_by.to_owned()));
         Some(
             // Under the mark, its left edge on the field's.
-            div().absolute().top(px(34.0)).left_0().child(
+            div().absolute().top(px(36.0)).left_0().child(
                 gpui::deferred(
                     gpui::anchored()
                         .anchor(gpui::Anchor::TopLeft)
-                        .snap_to_window_with_margin(px(6.0))
+                        .snap_to_window_with_margin(px(8.0))
                         .child(design::motion::arriving("site-info-in", panel)),
                 )
                 .with_priority(1),
@@ -2473,7 +2473,7 @@ impl Browser {
                         .items_center()
                         .justify_between()
                         .mx_1()
-                        .px_2p5()
+                        .px_3()
                         .h_7()
                         .text_sm()
                         .text_color(look.text)
@@ -2540,11 +2540,11 @@ impl Browser {
                 );
         Some(
             // Under the button, its right edge on the button's.
-            div().absolute().top(px(34.0)).right_0().child(
+            div().absolute().top(px(36.0)).right_0().child(
                 gpui::deferred(
                     gpui::anchored()
                         .anchor(gpui::Anchor::TopRight)
-                        .snap_to_window_with_margin(px(6.0))
+                        .snap_to_window_with_margin(px(8.0))
                         .child(design::motion::arriving("menu-in", panel)),
                 )
                 .with_priority(1),
@@ -3027,7 +3027,7 @@ fn dock_buttons(
             .flex()
             .items_center()
             .justify_center()
-            .w(px(22.0))
+            .w(px(24.0))
             .h(px(20.0))
             .rounded_sm()
             .hover(move |style| style.bg(look.hover))
@@ -3050,7 +3050,7 @@ fn dock_buttons(
     });
     div()
         .absolute()
-        .top(px(2.0))
+        .top(px(4.0))
         .right(px(4.0))
         .flex()
         .items_center()

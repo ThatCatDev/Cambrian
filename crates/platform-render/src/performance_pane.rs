@@ -274,7 +274,7 @@ fn fact(name: &'static str, value: impl Into<SharedString>, theme: Theme) -> Div
         .gap(space::BASE)
         .child(
             div()
-                .w(px(110.0))
+                .w(px(112.0))
                 .flex_none()
                 .text_color(theme.dim)
                 .child(name),
@@ -425,8 +425,8 @@ impl DevTools {
                 .pt(space::TIGHT)
                 .text_color(theme.dim)
                 .child(div().w(px(80.0)).flex_none().child("time"))
-                .child(div().w(px(70.0)).flex_none().child("of 5 s"))
-                .child(div().w(px(70.0)).flex_none().child("of work"))
+                .child(div().w(px(72.0)).flex_none().child("of 5 s"))
+                .child(div().w(px(72.0)).flex_none().child("of work"))
                 .child("told of"),
         );
         // Newest first.
@@ -440,13 +440,13 @@ impl DevTools {
                 .child(div().w(px(80.0)).flex_none().child(span(cost.micros)))
                 .child(
                     div()
-                        .w(px(70.0))
+                        .w(px(72.0))
                         .flex_none()
                         .child(format!("{:.1} %", time * 100.0)),
                 )
                 .child(
                     div()
-                        .w(px(70.0))
+                        .w(px(72.0))
                         .flex_none()
                         .child(format!("{:.1} %", fuel * 100.0)),
                 )
@@ -549,7 +549,7 @@ impl DevTools {
         let zoom = div()
             .flex()
             .gap(space::BASE)
-            .pt(space::HAIR)
+            .pt(space::TIGHT)
             .when(chosen.is_some() && chosen != zoomed, |zoom| {
                 zoom.child(
                     self.plain_button("profile-zoom", "Zoom to it", false, cx, |this, _| {

@@ -3,36 +3,36 @@
 
 use gpui::{Pixels, px};
 
-/// Gaps and padding, on a four-point grid with two half steps.
+/// Gaps and padding. Everything is a multiple of eight, with the half
+/// step of four allowed: 4, 8, 12, 16, 24, 32.
 pub mod space {
     use super::{Pixels, px};
 
-    /// Between a mark and the thing it belongs to.
-    pub const HAIR: Pixels = px(2.0);
-    /// Between controls that sit in a row.
+    /// The half step: between controls that sit in a row, and between a
+    /// mark and the thing it belongs to.
     pub const TIGHT: Pixels = px(4.0);
-    pub const SNUG: Pixels = px(6.0);
-    /// Between the parts inside one control.
+    /// The step: between the parts inside one control.
     pub const BASE: Pixels = px(8.0);
-    /// The inner side padding of a field or a row.
-    pub const ROOMY: Pixels = px(10.0);
-    /// The padding of a panel.
+    /// The inner side padding of a field or a row, and the padding of a
+    /// panel.
     pub const PANEL: Pixels = px(12.0);
     pub const WIDE: Pixels = px(16.0);
     /// Between groups that have nothing to do with each other.
     pub const APART: Pixels = px(24.0);
+    /// Around a whole page of the browser's own.
+    pub const FAR: Pixels = px(32.0);
 }
 
-/// How round corners are.
+/// How round corners are, on the same grid.
 pub mod radius {
     use super::{Pixels, px};
 
     /// Marks and the smallest buttons.
-    pub const MARK: Pixels = px(2.0);
+    pub const MARK: Pixels = px(4.0);
     /// Controls: buttons, fields, tabs, rows.
-    pub const CONTROL: Pixels = px(6.0);
+    pub const CONTROL: Pixels = px(8.0);
     /// Panels that float over the page.
-    pub const PANEL: Pixels = px(8.0);
+    pub const PANEL: Pixels = px(12.0);
 }
 
 /// Heights and widths with a meaning.
@@ -51,7 +51,8 @@ pub mod size {
     pub const CONTROL_TINY: Pixels = px(16.0);
     /// The least room a button takes a press in, however small it is drawn.
     pub const HIT: Pixels = px(24.0);
-    /// How far the focus ring stands off what it is around.
+    /// How thick the focus ring is. Lines (this, a rule, an edge) are not
+    /// on the grid: they are as thin as they can be and still be seen.
     pub const RING: Pixels = px(2.0);
     pub const ICON: Pixels = px(16.0);
     pub const ICON_SMALL: Pixels = px(12.0);

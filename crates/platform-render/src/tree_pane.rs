@@ -937,7 +937,7 @@ impl DevTools {
             }));
             tools = tools
                 .child(heading("change it here"))
-                .child(div().flex().pt(space::HAIR).child(field));
+                .child(div().flex().pt(space::TIGHT).child(field));
         }
         if let Some(said) = &self.tree_view.said {
             tools = tools.child(div().text_color(theme.danger).child(said.clone()));
@@ -997,7 +997,7 @@ impl DevTools {
                         .items_center()
                         .gap(space::BASE)
                         .pt(space::BASE)
-                        .pb(space::HAIR)
+                        .pb(space::TIGHT)
                         .child(faint(name, theme))
                         .child(self.plain_button(button, label, lit, cx, move |this, cx| {
                             if let Some(app) = &this.app {
@@ -1038,7 +1038,7 @@ impl DevTools {
             .flex()
             .items_center()
             .gap(space::TIGHT)
-            .py(space::HAIR)
+            .py(space::TIGHT)
             .child(
                 self.plain_button("draw-fewer", "One fewer", false, cx, move |this, cx| {
                     go(this, Some(drawn.saturating_sub(1)), cx)

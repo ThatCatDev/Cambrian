@@ -342,7 +342,7 @@ impl DevTools {
                     )
                     .child(
                         div()
-                            .w(px(130.0))
+                            .w(px(128.0))
                             .flex_none()
                             .text_color(theme.dim)
                             .child(format!("{kind}, {}", size(length as u64))),

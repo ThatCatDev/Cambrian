@@ -157,7 +157,7 @@ impl DevTools {
         .on_click(cx.listener(|this, _, window, cx| {
             window.focus(&this.debugger.breakpoint_focus, cx);
         }))
-        .w(px(330.0))
+        .w(px(328.0))
         .flex_none();
         toolbar(theme)
             .flex_wrap()
@@ -423,7 +423,7 @@ impl DevTools {
         let frame = pause.frames.get(chosen).cloned().unwrap_or_default();
         let held = div()
             .id("debug-values")
-            .w(px(250.0))
+            .w(px(248.0))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
@@ -447,7 +447,7 @@ impl DevTools {
         .on_click(cx.listener(|this, _, window, cx| {
             window.focus(&this.debugger.address_focus, cx);
         }))
-        .w(px(150.0))
+        .w(px(152.0))
         .flex_none();
         let at = memory.as_ref().map(|part| part.address);
         let step = |id: &'static str,

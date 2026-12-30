@@ -194,7 +194,7 @@ impl DevTools {
                     )
                     .child(
                         div()
-                            .w(px(330.0))
+                            .w(px(328.0))
                             .flex_none()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -277,7 +277,7 @@ impl DevTools {
             .flex()
             .items_center()
             .gap(space::TIGHT)
-            .pt(space::HAIR)
+            .pt(space::TIGHT)
             .when(node.listens_click, |send| {
                 send.child(self.plain_button(
                     "send-click",

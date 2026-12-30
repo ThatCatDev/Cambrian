@@ -483,7 +483,7 @@ impl DevTools {
                             .child(
                                 div()
                                     .flex_none()
-                                    .pt(space::HAIR)
+                                    .pt(space::TIGHT)
                                     .child(Glyph::new(Icon::Warning, theme.danger).small()),
                             )
                             .child(div().min_w_0().child(problem.said()))

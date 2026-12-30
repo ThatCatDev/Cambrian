@@ -1409,7 +1409,7 @@ impl AppView {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .px(px(5.0))
+                    .px(px(4.0))
                     .rounded(px(8.0))
                     .bg(tool_parts::theme_of(window).accent)
                     .text_color(tool_parts::theme_of(window).on_accent)

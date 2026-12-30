@@ -165,7 +165,7 @@ impl Browser {
             div()
                 .mt(space::WIDE)
                 .mb(space::TIGHT)
-                .px(space::ROOMY)
+                .px(space::PANEL)
                 .text_size(text::SMALL)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(look.dim)
@@ -177,7 +177,7 @@ impl Browser {
             div()
                 .debug_selector(|| "sheet-nothing".into())
                 .mt(space::APART)
-                .px(space::ROOMY)
+                .px(space::PANEL)
                 .flex()
                 .flex_col()
                 .gap(space::TIGHT)
@@ -208,8 +208,8 @@ impl Browser {
                 .flex_none()
                 .items_center()
                 .gap(space::PANEL)
-                .px(space::ROOMY)
-                .py(space::SNUG)
+                .px(space::PANEL)
+                .py(space::BASE)
                 .rounded(radius::CONTROL)
                 .hover(|style| style.bg(look.hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -344,7 +344,7 @@ impl Browser {
                 let mut rows: Vec<gpui::AnyElement> = Vec::new();
                 rows.push(
                     div()
-                        .px(space::ROOMY)
+                        .px(space::PANEL)
                         .text_size(text::SMALL)
                         .line_height(gpui::relative(text::LINE))
                         .text_color(look.dim)
@@ -365,7 +365,7 @@ impl Browser {
                             .flex_none()
                             .items_center()
                             .gap(space::BASE)
-                            .px(space::ROOMY)
+                            .px(space::PANEL)
                             .h(size::CONTROL)
                             .rounded(radius::CONTROL)
                             .hover(|style| style.bg(look.hover))
@@ -406,8 +406,8 @@ impl Browser {
                             .flex_none()
                             .items_center()
                             .gap(space::PANEL)
-                            .px(space::ROOMY)
-                            .py(space::HAIR)
+                            .px(space::PANEL)
+                            .py(space::TIGHT)
                             .child(
                                 div()
                                     .flex_1()
@@ -482,7 +482,7 @@ impl Browser {
                                 .mb(space::WIDE)
                                 .child(
                                     div()
-                                        .px(space::ROOMY)
+                                        .px(space::PANEL)
                                         .text_size(text::TITLE)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(title),

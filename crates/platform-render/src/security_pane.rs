@@ -274,7 +274,7 @@ impl DevTools {
                     div()
                         .flex()
                         .gap(space::BASE)
-                        .child(div().flex_none().pt(space::HAIR).child(mark.small()))
+                        .child(div().flex_none().pt(space::TIGHT).child(mark.small()))
                         .child(div().min_w_0().child(said)),
                 )
             }
@@ -347,7 +347,7 @@ impl DevTools {
                 .flex()
                 .items_center()
                 .gap(space::BASE)
-                .child(div().w(px(150.0)).flex_none().child(limit.name))
+                .child(div().w(px(152.0)).flex_none().child(limit.name))
                 // A sliver even of nothing, to show that it is a measure.
                 .child(meter(limit.part.max(2.0 / 120.0), tone, 120.0, theme))
                 .child(

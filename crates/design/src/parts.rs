@@ -66,7 +66,7 @@ impl Tip {
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div().pt(space::SNUG).child(self.element())
+        div().pt(space::BASE).child(self.element())
     }
 }
 
@@ -434,7 +434,7 @@ impl Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(space::SNUG)
+            .gap(space::BASE)
             .h(size::CONTROL)
             .px(space::PANEL)
             .rounded(radius::CONTROL)
@@ -523,7 +523,7 @@ impl Field {
             .items_center()
             .w_full()
             .h(size::CONTROL)
-            .px(space::ROOMY)
+            .px(space::PANEL)
             .gap(space::BASE)
             .rounded(radius::CONTROL)
             .bg(theme.pill)
@@ -585,10 +585,10 @@ pub struct Tab {
 
 impl Tab {
     /// The narrowest a tab gets: its picture and nothing else.
-    pub const NARROWEST: Pixels = gpui::px(34.0);
+    pub const NARROWEST: Pixels = gpui::px(32.0);
 
     /// The widest a tab gets before its title is cut short.
-    pub const WIDEST: Pixels = gpui::px(150.0);
+    pub const WIDEST: Pixels = gpui::px(160.0);
 
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) -> Self {
         Self {
@@ -709,8 +709,8 @@ impl Tab {
                 tab.children(self.close.map(|close| {
                     div()
                         .absolute()
-                        .top(space::HAIR)
-                        .right(space::HAIR)
+                        .top(space::TIGHT)
+                        .right(space::TIGHT)
                         .rounded(radius::MARK)
                         .bg(theme.pill)
                         .when(!self.hovered, |close| close.opacity(0.0))
@@ -765,7 +765,7 @@ impl RenderOnce for TrustMark {
             Trust::Secure => div()
                 .flex()
                 .flex_none()
-                .child(Glyph::new(Icon::Lock, theme.good).size(gpui::px(14.0))),
+                .child(Glyph::new(Icon::Lock, theme.good)),
             // The one that matters is said in words as well.
             Trust::NotSecure => div()
                 .flex()
@@ -773,13 +773,13 @@ impl RenderOnce for TrustMark {
                 .items_center()
                 .gap(space::TIGHT)
                 .text_color(theme.warning)
-                .child(Glyph::new(Icon::LockOpen, theme.warning).size(gpui::px(14.0)))
+                .child(Glyph::new(Icon::LockOpen, theme.warning))
                 .child("Not secure"),
             // This machine, or nothing loaded: nothing to warn of.
             Trust::Local => div()
                 .flex()
                 .flex_none()
-                .child(Glyph::new(Icon::Info, theme.dim).size(gpui::px(14.0))),
+                .child(Glyph::new(Icon::Info, theme.dim)),
         }
     }
 }
@@ -865,7 +865,7 @@ impl MenuRow {
             .justify_between()
             .gap(space::APART)
             .mx(space::TIGHT)
-            .px(space::ROOMY)
+            .px(space::PANEL)
             .h(size::CONTROL)
             .rounded(radius::CONTROL)
             .text_size(text::BODY)
@@ -947,7 +947,7 @@ impl RenderOnce for Notice {
             .items_center()
             .gap(space::BASE)
             .px(space::PANEL)
-            .py(space::SNUG)
+            .py(space::BASE)
             .bg(theme.sheet)
             .border_b(EDGE)
             .border_color(theme.line)
@@ -997,7 +997,7 @@ impl RenderOnce for Chip {
             .flex_none()
             .items_center()
             .h(size::CONTROL_SMALL)
-            .px(space::SNUG)
+            .px(space::BASE)
             .rounded(radius::CONTROL)
             // A wash of its own colour, so the word stays the darkest thing.
             .bg(crate::theme::blend(theme.sheet, colour, 0.12))
@@ -1044,7 +1044,7 @@ impl RenderOnce for Meter {
         div()
             .relative()
             .w_full()
-            .h(gpui::px(3.0))
+            .h(space::TIGHT)
             .rounded_full()
             .bg(theme.edge)
             .overflow_hidden()
