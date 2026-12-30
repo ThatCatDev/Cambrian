@@ -20,7 +20,9 @@ use platform_host::{AppUpdate, Event, NodeId, code};
 use platform_render::network::{Asked, Initiator, NetworkLog};
 
 use crate::broker::{self, OriginStorage, origin};
-use platform_render::faults::{Action, OriginTools, Shared as Faults, StoreSnapshot, ToolAction};
+use platform_render::faults::{
+    Action, Confinement, OriginTools, Shared as Faults, StoreSnapshot, ToolAction,
+};
 
 /// The most requests the browser makes at once for one origin's apps.
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
@@ -77,6 +79,22 @@ pub struct RunningApp {
 struct Process {
     child: Arc<Mutex<Child>>,
     link: Arc<Link>,
+}
+
+/// Whether the kernel is confining a process, where it can be asked.
+#[cfg(target_os = "macos")]
+fn is_sandboxed(process_id: u32) -> Option<bool> {
+    unsafe extern "C" {
+        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
+    }
+    // SAFETY: with no operation named, the call only reads whether the
+    // process has a sandbox.
+    Some(unsafe { sandbox_check(process_id as i32, std::ptr::null(), 0) == 1 })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_sandboxed(_: u32) -> Option<bool> {
+    None
 }
 
 /// The browser's end of the connection to one app process.
@@ -310,7 +328,19 @@ impl RunningApp {
     pub fn origin_tools(&self) -> OriginTools {
         let (reading, acting) = (self.process.link.clone(), self.process.link.clone());
         let instance = self.instance;
+        let (child, held) = (self.process.child.clone(), self.process.link.clone());
         OriginTools {
+            origin: self.process.link.origin.clone(),
+            confinement: Box::new(move || {
+                let process_id = lock(&child).id();
+                Confinement {
+                    process_id,
+                    sandboxed: is_sandboxed(process_id),
+                    pages: lock(&held.apps).len(),
+                    requests_waiting: held.requests_in_flight.load(Ordering::Relaxed),
+                    requests_allowed: MAX_REQUESTS_IN_FLIGHT,
+                }
+            }),
             faults: self.process.link.faults.clone(),
             store: Box::new(move || reading.store_snapshot()),
             act: Box::new(move |action| acting.act_for_tools(instance, action)),
@@ -893,12 +923,7 @@ mod tests {
     /// Whether the kernel is confining the process.
     #[cfg(target_os = "macos")]
     fn is_sandboxed(process_id: u32) -> bool {
-        unsafe extern "C" {
-            fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
-        }
-        // SAFETY: with no operation named, the call only reads whether the
-        // process has a sandbox.
-        unsafe { sandbox_check(process_id as i32, std::ptr::null(), 0) == 1 }
+        super::is_sandboxed(process_id) == Some(true)
     }
 
     /// Builds an app crate (path relative to the repository) for WebAssembly.
@@ -1735,6 +1760,18 @@ mod tests {
             assert!(is_sandboxed(other_origin.process_id()));
             assert!(!is_sandboxed(std::process::id()));
         }
+        // What the developer tools are told of where each runs.
+        let held = (first.origin_tools().confinement)();
+        assert_eq!(first.origin_tools().origin, "https://one.example");
+        assert_eq!((held.process_id, held.pages), (first.process_id(), 2));
+        assert_eq!((held.requests_waiting, held.requests_allowed), (0, 32));
+        #[cfg(target_os = "macos")]
+        assert_eq!(held.sandboxed, Some(true));
+        let other = (other_origin.origin_tools().confinement)();
+        assert_eq!(
+            (other.process_id, other.pages),
+            (other_origin.process_id(), 1)
+        );
 
         let process_id = first.process_id();
         drop(first);

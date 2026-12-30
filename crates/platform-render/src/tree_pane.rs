@@ -695,9 +695,12 @@ impl DevTools {
                 }
             }
         }
-        let size = self.tree_view.page_size;
+        let (size, tab_order) = (self.tree_view.page_size, self.access.tab_order);
         if app.read(cx).page_size != size {
             app.update(cx, |app, cx| app.set_page_size(size, cx));
+        }
+        if app.read(cx).tab_order != tab_order {
+            app.update(cx, |app, cx| app.set_tab_order(tab_order, cx));
         }
     }
 

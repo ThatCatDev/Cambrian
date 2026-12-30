@@ -162,8 +162,26 @@ pub enum ToolAction {
     StallStream(std::time::Duration),
 }
 
+/// How the process a page's code runs in is held, and what it is doing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Confinement {
+    pub process_id: u32,
+    /// Whether the operating system confines the process, or `None`
+    /// where it cannot be asked.
+    pub sandboxed: Option<bool>,
+    /// How many apps and documents of the origin the process holds.
+    pub pages: usize,
+    /// How many of their requests wait for an answer, and how many may.
+    pub requests_waiting: usize,
+    pub requests_allowed: usize,
+}
+
 /// What the browser gives the tools to work on a page's origin with.
 pub struct OriginTools {
+    /// The origin, as the browser recorded it.
+    pub origin: String,
+    /// Asks how the origin's process is held, now.
+    pub confinement: Box<dyn Fn() -> Confinement>,
     pub faults: Shared,
     /// Reads the store as it is.
     pub store: Box<dyn Fn() -> StoreSnapshot>,

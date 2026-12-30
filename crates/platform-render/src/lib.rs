@@ -4,6 +4,7 @@
 //! the view is drawn again; hover, pressed and focus styles, text editing and
 //! accessibility are handled here without calling the app.
 
+mod access_pane;
 mod console_pane;
 mod debugger_pane;
 mod devtools;
@@ -14,6 +15,7 @@ mod history_pane;
 pub mod network;
 mod network_pane;
 mod performance_pane;
+mod security_pane;
 mod select;
 mod storage_pane;
 mod surface;
@@ -242,6 +244,10 @@ pub struct AppView {
     drawn_to: Option<(NodeId, usize)>,
     /// The room the tools give the page, if not what the window has.
     page_size: Option<(f32, f32)>,
+    /// Whether the tools number what the tab key stops at, and the
+    /// number of each as the page was last drawn.
+    tab_order: bool,
+    tab_numbers: HashMap<NodeId, usize>,
 }
 
 /// The least and most an app's page can be zoomed.
@@ -333,6 +339,8 @@ impl AppView {
             forced: None,
             drawn_to: None,
             page_size: None,
+            tab_order: false,
+            tab_numbers: HashMap::new(),
         }
     }
 
@@ -519,6 +527,12 @@ impl AppView {
         cx.notify();
     }
 
+    /// Numbers what the tab key stops at, in the order it reaches them.
+    pub(crate) fn set_tab_order(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.tab_order = shown;
+        cx.notify();
+    }
+
     /// Makes the next click on the page select the node under it.
     pub(crate) fn set_picking(&mut self, picking: bool, cx: &mut Context<Self>) {
         self.picking = picking;
@@ -528,6 +542,7 @@ impl AppView {
     /// Ends what the developer tools were doing to the page.
     pub fn end_inspection(&mut self, cx: &mut Context<Self>) {
         self.page_size = None;
+        self.tab_order = false;
         self.inspect(None, cx);
     }
 
@@ -1354,6 +1369,24 @@ impl AppView {
             .filter_map(|child| self.render_node(child, depth + 1, window, cx))
             .collect();
         let element = element.children(children);
+        // Where the tab key stops here, if the tools are showing that.
+        let element = match self.tab_numbers.get(&id) {
+            Some(number) => element.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .px(px(5.0))
+                    .rounded(px(8.0))
+                    .bg(gpui::rgb(0x1d4ed8))
+                    .text_color(gpui::white())
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(px(16.0))
+                    .child(number.to_string()),
+            ),
+            None => element,
+        };
         let Some(box_edges) = box_edges else {
             return Some(element.into_any_element());
         };
@@ -1391,6 +1424,12 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // An app's page starts as black text on white, whatever the browser's own theme.
         self.selection.begin_frame();
+        self.tab_numbers.clear();
+        if self.tab_order {
+            let stops = access_pane::tab_stops(&self.tree).into_iter().enumerate();
+            self.tab_numbers
+                .extend(stops.map(|(index, id)| (id, index + 1)));
+        }
         let sized = self.page_size;
         let page = div()
             .map(|page| match sized {

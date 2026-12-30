@@ -3147,6 +3147,10 @@ fn open_window(first: bool, cx: &mut App) {
                         if let Some(query) = flag("--inspect=") {
                             tools.find_node(query, cx);
                         }
+                        // `--tab-order` numbers what the tab key stops at.
+                        if flags.iter().any(|flag| flag == "--tab-order") {
+                            tools.show_tab_order(true, cx);
+                        }
                         if let Some(size) = flag("--page-size=") {
                             tools.set_page_size(size, cx);
                         }

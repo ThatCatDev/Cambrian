@@ -284,6 +284,8 @@ pub(crate) enum Pane {
     Performance,
     Storage,
     Faults,
+    Accessibility,
+    Security,
 }
 
 /// One row of the tree pane.
@@ -322,6 +324,7 @@ pub struct DevTools {
     pub(crate) performance: crate::performance_pane::PerformanceView,
     pub(crate) storage: crate::storage_pane::StorageView,
     pub(crate) tree_view: crate::tree_pane::TreeView,
+    pub(crate) access: crate::access_pane::AccessView,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -346,6 +349,7 @@ impl DevTools {
             performance: Default::default(),
             storage: crate::storage_pane::StorageView::new(cx),
             tree_view: crate::tree_pane::TreeView::new(cx),
+            access: Default::default(),
         }
     }
 
@@ -404,6 +408,8 @@ impl DevTools {
             "performance" => Pane::Performance,
             "storage" => Pane::Storage,
             "faults" => Pane::Faults,
+            "accessibility" => Pane::Accessibility,
+            "security" => Pane::Security,
             // The console, on what passes between a page and its server.
             "stream" => {
                 self.console.show = crate::console_pane::Show::Stream;
@@ -464,6 +470,8 @@ impl DevTools {
             .child(tab("Performance", Pane::Performance))
             .child(tab("Storage", Pane::Storage))
             .child(tab("Faults", Pane::Faults))
+            .child(tab("Accessibility", Pane::Accessibility))
+            .child(tab("Security", Pane::Security))
     }
 
     /// The tools' frame around a pane's header and body.
@@ -657,7 +665,9 @@ impl Render for DevTools {
                 .items_center()
                 .justify_center()
                 .text_color(rgb(0x8a8a8a))
-                .child("A web page has no tree or console here yet. Network lists its requests.");
+                .child(div().min_w_0().px_4().child(
+                    "A web page has no tree or console here yet. Network lists its requests.",
+                ));
             return Self::frame(self.tabs(cx), None, body.into_any_element());
         };
         // Everything is read out of the app first, then drawn.
@@ -836,6 +846,8 @@ impl Render for DevTools {
             Pane::Performance => self.render_performance(cx),
             Pane::Storage => self.render_storage(window, cx),
             Pane::Faults => self.render_faults(window, cx),
+            Pane::Accessibility => self.render_access(cx),
+            Pane::Security => self.render_security(cx),
         };
 
         Self::frame(header, stopped, body.into_any_element())

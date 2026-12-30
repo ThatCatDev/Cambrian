@@ -12,7 +12,7 @@ pub type NodeId = u32;
 pub const ROOT: NodeId = 0;
 
 /// The most nodes an app may have at once, attached or not.
-pub(crate) const MAX_NODES: usize = 100_000;
+pub const MAX_NODES: usize = 100_000;
 /// How many ancestors a node may have when something is put inside it.
 const MAX_DEPTH: usize = 256;
 /// The most text one node may hold, in bytes.
