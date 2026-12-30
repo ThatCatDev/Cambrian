@@ -22,7 +22,7 @@ pub(crate) mod bindings {
 }
 
 use bindings::browser::ui::http::{self, Request, Response};
-use bindings::browser::ui::{storage, tree, types};
+use bindings::browser::ui::{console, storage, tree, types};
 
 /// The most memory an app may use.
 const MAX_MEMORY: usize = 256 << 20;
@@ -38,6 +38,13 @@ const TICKS_PER_CALL: u64 = 50;
 const MAX_REQUESTS_IN_FLIGHT: usize = 32;
 /// The most changes an app may queue before committing them.
 const MAX_PENDING_MUTATIONS: usize = 1_000_000;
+/// The longest line of an app's output that is kept whole.
+const MAX_LINE: usize = 4096;
+/// How many lines of output an app may have passed on in a second. What it
+/// says beyond that is counted and dropped.
+const MAX_LINES_PER_SECOND: u32 = 400;
+/// The most frames of a crashed app's stack that are passed on.
+const MAX_FRAMES: usize = 64;
 /// The largest component accepted.
 pub const MAX_COMPONENT_SIZE: usize = 64 << 20;
 
@@ -58,6 +65,27 @@ pub enum AppUpdate {
     /// A document that goes on arriving has lost touch with its server.
     /// The page stays as it is; it is worth asking for again.
     Lost,
+    /// The app said something for its developer to read: a line it printed,
+    /// a message it logged, or where it was when it crashed. For the
+    /// developer tools; it changes nothing on the page.
+    Said(Voice, String),
+}
+
+/// How an app said something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Voice {
+    /// A line written to standard output.
+    Out,
+    /// A line written to standard error. A panic's message comes this way.
+    Err,
+    /// A message logged at one of the four levels.
+    Debug,
+    Info,
+    Warn,
+    Error,
+    /// One frame of the stack the app was on when it stopped, innermost
+    /// first.
+    Frame,
 }
 
 /// What an app is given beyond its interface, and where its output goes.
@@ -293,6 +321,75 @@ struct State {
     answers: Inputs,
     /// Requests answered from a recording, waiting to be given to the app.
     replayed: VecDeque<(u32, Result<Response, String>)>,
+    output: Output,
+}
+
+/// What the app has printed and not yet finished a line of, and how much it
+/// has been saying.
+#[derive(Default)]
+struct Output {
+    /// The unfinished line of standard output, and of standard error.
+    partial: [Vec<u8>; 2],
+    /// When the second being counted began, and the lines passed on in it.
+    second: Option<Instant>,
+    lines: u32,
+    dropped: u64,
+}
+
+impl State {
+    /// Passes on something the app said, unless it is saying too much.
+    fn say(&mut self, voice: Voice, text: &str) {
+        let output = &mut self.output;
+        let now = Instant::now();
+        if output
+            .second
+            .is_none_or(|second| now.duration_since(second) >= Duration::from_secs(1))
+        {
+            output.second = Some(now);
+            output.lines = 0;
+            let dropped = std::mem::take(&mut output.dropped);
+            if dropped > 0 {
+                let note = format!("{dropped} more lines were said too fast to keep.");
+                self.host.update(AppUpdate::Said(Voice::Warn, note));
+            }
+        }
+        if self.output.lines >= MAX_LINES_PER_SECOND {
+            self.output.dropped += 1;
+            return;
+        }
+        self.output.lines += 1;
+        let text = match text.char_indices().find(|(at, _)| *at >= MAX_LINE) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.to_owned(),
+        };
+        self.host.update(AppUpdate::Said(voice, text));
+    }
+
+    /// Takes what the app wrote to an output stream, and passes on each
+    /// line it finishes.
+    fn wrote(&mut self, stream: usize, bytes: &[u8]) {
+        let voice = [Voice::Out, Voice::Err][stream];
+        for &byte in bytes {
+            let full = self.output.partial[stream].len() >= MAX_LINE;
+            if byte == b'\n' || full {
+                let line = std::mem::take(&mut self.output.partial[stream]);
+                self.say(voice, &String::from_utf8_lossy(&line));
+            }
+            if byte != b'\n' {
+                self.output.partial[stream].push(byte);
+            }
+        }
+    }
+
+    /// Passes on what the app printed without ending the line.
+    fn finish_lines(&mut self) {
+        for (stream, voice) in [Voice::Out, Voice::Err].into_iter().enumerate() {
+            let line = std::mem::take(&mut self.output.partial[stream]);
+            if !line.is_empty() {
+                self.say(voice, &String::from_utf8_lossy(&line));
+            }
+        }
+    }
 }
 
 struct RunningApp {
@@ -308,6 +405,9 @@ fn compilers() -> &'static crate::code::Compilers {
             config.consume_fuel(true);
             config.epoch_interruption(true);
             config.strategy(strategy);
+            // A crashed app's stack names files and lines where the app
+            // was built with that information in it.
+            config.wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Enable);
             Engine::new(&config)
         };
         let best = engine(wasmtime::Strategy::Cranelift)
@@ -354,6 +454,7 @@ impl RunningApp {
             started: Instant::now(),
             answers,
             replayed: VecDeque::new(),
+            output: Output::default(),
         };
         // Which compiler made the app decides which engine it runs on.
         let compiled = crate::code::component(compilers(), bytes);
@@ -370,7 +471,7 @@ impl RunningApp {
             bindings::App::add_to_linker::<_, HasSelf<State>>(&mut linker, |state| state)?;
             add_random(&mut linker, &component)?;
             add_elapsed_time(&mut linker, &component)?;
-            add_output_room(&mut linker, &component)?;
+            add_output(&mut linker, &component)?;
             refuse_everything_else(&mut linker, &mut store, &component)?;
             Ok((component, linker))
         })();
@@ -385,10 +486,12 @@ impl RunningApp {
         // Instantiating runs the component's start-up code.
         let _ = store.set_fuel(FUEL_PER_CALL);
         store.set_epoch_deadline(TICKS_PER_CALL);
-        match bindings::App::instantiate(&mut store, &component, &linker) {
+        let app = bindings::App::instantiate(&mut store, &component, &linker);
+        store.data_mut().finish_lines();
+        match app {
             Ok(app) => Ok(Self { store, app }),
             Err(error) => {
-                let message = describe(&error);
+                let message = describe(&error, store.data_mut());
                 Err((store.into_data().host, message))
             }
         }
@@ -401,7 +504,10 @@ impl RunningApp {
     ) -> Result<(), String> {
         let _ = self.store.set_fuel(FUEL_PER_CALL);
         self.store.set_epoch_deadline(TICKS_PER_CALL);
-        call(&self.app, &mut self.store).map_err(|error| describe(&error))
+        let result = call(&self.app, &mut self.store);
+        let state = self.store.data_mut();
+        state.finish_lines();
+        result.map_err(|error| describe(&error, state))
     }
 }
 
@@ -474,19 +580,87 @@ fn add_elapsed_time(linker: &mut Linker<State>, component: &Component) -> wasmti
     Ok(())
 }
 
-/// Makes the discarded output streams say they have room, so a runtime that
-/// prints (a panic message, say) finishes printing instead of waiting forever.
-fn add_output_room(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
-    use wasmtime::component::Val;
-    let Some(name) = import_named(component, "wasi:io/streams@0.2.") else {
+/// Provides standard output and standard error as streams that take what
+/// is written and pass it on, line by line, for the developer tools. A
+/// runtime that prints (a panic message, say) is how most apps explain
+/// themselves. Nothing written goes anywhere else.
+fn add_output(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
+    use wasmtime::component::{Resource, ResourceType, Val};
+    /// An output stream. Which one is its handle's number: 0 is standard
+    /// output and 1 is standard error.
+    struct Stream;
+    type Store<'a> = wasmtime::StoreContextMut<'a, State>;
+
+    let Some(streams) = import_named(component, "wasi:io/streams@0.2.") else {
         return Ok(());
     };
-    linker
-        .instance(&name)?
-        .func_new("[method]output-stream.check-write", |_, _, _, results| {
-            results[0] = Val::Result(Ok(Some(Box::new(Val::U64(1 << 16)))));
-            Ok(())
-        })
+    for (stream, interface, function) in [
+        (0, "wasi:cli/stdout@0.2.", "get-stdout"),
+        (1, "wasi:cli/stderr@0.2.", "get-stderr"),
+    ] {
+        if let Some(name) = import_named(component, interface) {
+            linker
+                .instance(&name)?
+                .func_wrap(function, move |_: Store<'_>, ()| {
+                    Ok((Resource::<Stream>::new_own(stream),))
+                })?;
+        }
+    }
+    let mut linker = linker.instance(&streams)?;
+    linker.resource("output-stream", ResourceType::host::<Stream>(), |_, _| {
+        Ok(())
+    })?;
+    let done = |results: &mut [Val]| results[0] = Val::Result(Ok(None));
+    let write = move |mut store: Store<'_>,
+                      _: wasmtime::component::types::ComponentFunc,
+                      arguments: &[Val],
+                      results: &mut [Val]|
+          -> wasmtime::Result<()> {
+        let [Val::Resource(stream), Val::List(contents)] = arguments else {
+            wasmtime::bail!("an output stream was written to wrongly");
+        };
+        let stream = Resource::<Stream>::try_from_resource_any(*stream, &mut store)?.rep();
+        let bytes: Vec<u8> = contents
+            .iter()
+            .filter_map(|byte| match byte {
+                Val::U8(byte) => Some(*byte),
+                _ => None,
+            })
+            .collect();
+        if let Some(stream) = [0, 1].get(stream as usize) {
+            store.data_mut().wrote(*stream, &bytes);
+        }
+        done(results);
+        Ok(())
+    };
+    linker.func_new("[method]output-stream.write", write)?;
+    linker.func_new("[method]output-stream.blocking-write-and-flush", write)?;
+    // A stream handed over for the length of a call is handed back by
+    // letting go of it.
+    let release = |mut store: Store<'_>, arguments: &[Val]| -> wasmtime::Result<()> {
+        for argument in arguments {
+            if let Val::Resource(stream) = argument {
+                stream.resource_drop(&mut store)?;
+            }
+        }
+        Ok(())
+    };
+    for flush in ["flush", "blocking-flush"] {
+        let name = format!("[method]output-stream.{flush}");
+        linker.func_new(&name, move |store, _, arguments, results| {
+            done(results);
+            release(store, arguments)
+        })?;
+    }
+    // There is always room, so that a runtime that asks before it prints
+    // prints instead of waiting forever.
+    linker.func_new(
+        "[method]output-stream.check-write",
+        move |store, _, arguments, results| {
+            results[0] = Val::Result(Ok(Some(Box::new(Val::U64(MAX_LINE as u64)))));
+            release(store, arguments)
+        },
+    )
 }
 
 /// The full name of the component's import that starts with `prefix`, if it has one.
@@ -501,8 +675,9 @@ fn import_named(component: &Component, prefix: &str) -> Option<String> {
 }
 
 /// Interfaces that language runtimes touch as they start, provided in a form
-/// that does nothing: output is discarded, input is empty, and there are no
-/// environment variables and no directories to open files from.
+/// that does nothing: input is empty, and there are no environment variables
+/// and no directories to open files from. Output is taken by [`add_output`];
+/// what an app does not use of it is here.
 const INERT: [&str; 8] = [
     "wasi:filesystem/preopens@",
     "wasi:cli/stdin@",
@@ -566,13 +741,63 @@ fn refuse_everything_else(
     linker.define_unknown_imports_as_default_values(store, component)
 }
 
-/// A message for the person looking at the page.
-fn describe(error: &wasmtime::Error) -> String {
+/// A message for the person looking at the page. Where the app was when
+/// it stopped goes to its developer, frame by frame.
+fn describe(error: &wasmtime::Error, state: &mut State) -> String {
+    if let Some(trace) = error.downcast_ref::<wasmtime::WasmBacktrace>() {
+        for (depth, frame) in trace.frames().iter().take(MAX_FRAMES).enumerate() {
+            state
+                .host
+                .update(AppUpdate::Said(Voice::Frame, frame_line(depth, frame)));
+        }
+    }
     match error.downcast_ref::<wasmtime::Trap>() {
         Some(wasmtime::Trap::OutOfFuel | wasmtime::Trap::Interrupt) => {
             "The app stopped responding.".into()
         }
-        _ => format!("The app stopped: {error:#}"),
+        // The trace is in the error's chain too, and is not for the page.
+        _ => {
+            let causes: Vec<String> = error
+                .chain()
+                .map(ToString::to_string)
+                .filter(|cause| !cause.starts_with("error while executing at wasm backtrace"))
+                .collect();
+            format!("The app stopped: {}", causes.join(": "))
+        }
+    }
+}
+
+/// One frame of a stack: its function, and the file and line if the app
+/// says which.
+fn frame_line(depth: usize, frame: &wasmtime::FrameInfo) -> String {
+    let function = match frame.func_name() {
+        // As the language wrote it, without the hash Rust adds.
+        Some(name) => format!("{:#}", rustc_demangle::demangle(name)),
+        None => format!("function {}", frame.func_index()),
+    };
+    let place = frame.symbols().iter().find_map(|symbol| {
+        let file = language_path(symbol.file()?);
+        Some(match symbol.line() {
+            Some(line) => format!("{file}:{line}"),
+            None => file,
+        })
+    });
+    match (place, frame.module_offset()) {
+        (Some(place), _) => format!("{depth}: {function}  ({place})"),
+        (None, Some(offset)) => format!("{depth}: {function}  (at {offset:#x})"),
+        (None, None) => format!("{depth}: {function}"),
+    }
+}
+
+/// A source file's path, with the long prefix of a file from Rust's own
+/// library (`/rustc/<the compiler's commit>/library/`) cut to `rust/`.
+fn language_path(file: &str) -> String {
+    let inside = file
+        .strip_prefix("/rustc/")
+        .and_then(|rest| rest.split_once("/library/"));
+    match inside {
+        Some((_, inside)) => format!("rust/{inside}"),
+        None => file.to_owned(),
     }
 }
 
@@ -675,6 +900,22 @@ impl http::Host for State {
     }
 }
 
+impl console::Host for State {
+    fn log(&mut self, level: console::Level, message: String) -> wasmtime::Result<()> {
+        let voice = match level {
+            console::Level::Debug => Voice::Debug,
+            console::Level::Info => Voice::Info,
+            console::Level::Warn => Voice::Warn,
+            console::Level::Error => Voice::Error,
+        };
+        // A message of several lines is several lines.
+        for line in message.lines() {
+            self.say(voice, line);
+        }
+        Ok(())
+    }
+}
+
 impl storage::Host for State {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<Vec<u8>>> {
         Ok(self.host.storage_get(&key))
@@ -687,5 +928,75 @@ impl storage::Host for State {
     fn remove(&mut self, key: String) -> wasmtime::Result<()> {
         self.host.storage_remove(&key);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_into_the_language_s_own_library_is_cut_short() {
+        assert_eq!(
+            language_path("/rustc/0ef1bc386059596d/library/std/src/panicking.rs"),
+            "rust/std/src/panicking.rs"
+        );
+        assert_eq!(
+            language_path("/home/me/app/src/lib.rs"),
+            "/home/me/app/src/lib.rs"
+        );
+    }
+
+    #[test]
+    fn output_becomes_lines_and_too_much_of_it_is_dropped() {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let host = {
+            let said = said.clone();
+            move |update| {
+                if let AppUpdate::Said(voice, text) = update {
+                    said.lock().unwrap().push((voice, text));
+                }
+            }
+        };
+        let mut state = State {
+            pending: Vec::new(),
+            host: Box::new(host),
+            requests_in_flight: 0,
+            limits: StoreLimitsBuilder::new().build(),
+            started: Instant::now(),
+            answers: Inputs::live(),
+            replayed: VecDeque::new(),
+            output: Output::default(),
+        };
+        // A line is passed on when it ends, however it was written.
+        state.wrote(0, b"one\ntw");
+        state.wrote(1, b"oops");
+        state.wrote(0, b"o\n");
+        assert_eq!(
+            *said.lock().unwrap(),
+            [
+                (Voice::Out, "one".to_owned()),
+                (Voice::Out, "two".to_owned())
+            ]
+        );
+        // What is left when the app returns is a line too.
+        state.finish_lines();
+        assert_eq!(
+            said.lock().unwrap().last().unwrap(),
+            &(Voice::Err, "oops".to_owned())
+        );
+        // A line with no end is cut into pieces, not kept for ever.
+        said.lock().unwrap().clear();
+        state.wrote(0, &vec![b'x'; MAX_LINE * 2 + 10]);
+        assert_eq!(said.lock().unwrap().len(), 2);
+        assert_eq!(state.output.partial[0].len(), 10);
+        // Only so many lines in a second are passed on.
+        said.lock().unwrap().clear();
+        state.output = Output::default();
+        for _ in 0..MAX_LINES_PER_SECOND * 2 {
+            state.say(Voice::Out, "again");
+        }
+        assert_eq!(said.lock().unwrap().len(), MAX_LINES_PER_SECOND as usize);
+        assert_eq!(state.output.dropped, MAX_LINES_PER_SECOND as u64);
     }
 }

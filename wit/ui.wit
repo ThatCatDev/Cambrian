@@ -31,9 +31,10 @@
 ///
 /// That is all an app can reach. The browser also provides random
 /// numbers and the time since the app started (`wasi:random/random` and
-/// `now` of `wasi:clocks/monotonic-clock`). Standard output and the
-/// environment exist but are empty. Any other import stops the app when it
-/// is called.
+/// `now` of `wasi:clocks/monotonic-clock`). What an app writes to standard
+/// output and standard error, and what it says through `console`, goes to
+/// the developer tools and nowhere else. The environment exists but is
+/// empty. Any other import stops the app when it is called.
 package browser:ui@0.1.0;
 
 interface types {
@@ -309,12 +310,23 @@ interface storage {
     remove: func(key: string);
 }
 
+/// Says something to whoever is developing the app. It is shown in the
+/// browser's developer tools; the page and its user never see it. Anything
+/// printed to standard output or standard error ends up in the same place.
+interface console {
+    enum level { debug, info, warn, error }
+    /// One message. Long messages are cut, and an app that says a great
+    /// deal in a short time has some of it dropped.
+    log: func(level: level, message: string);
+}
+
 world app {
     use types.{node, event};
     use http.{response};
     import tree;
     import http;
     import storage;
+    import console;
 
     /// Called once, with the URL the app was loaded from.
     export init: func(url: string);

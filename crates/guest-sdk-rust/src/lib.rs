@@ -123,6 +123,34 @@ pub mod storage {
     }
 }
 
+/// Messages for whoever is developing the app. They are shown in the
+/// browser's developer tools, in the Console, and nowhere on the page.
+/// `println!`, `eprintln!` and a panic's message go to the same place.
+///
+/// ```ignore
+/// use browser_ui::console;
+/// console::warn(format!("no answer for request {id}"));
+/// ```
+pub mod console {
+    use crate::bindings::browser::ui::console::{self, Level};
+
+    pub fn debug(message: impl AsRef<str>) {
+        console::log(Level::Debug, message.as_ref());
+    }
+
+    pub fn info(message: impl AsRef<str>) {
+        console::log(Level::Info, message.as_ref());
+    }
+
+    pub fn warn(message: impl AsRef<str>) {
+        console::log(Level::Warn, message.as_ref());
+    }
+
+    pub fn error(message: impl AsRef<str>) {
+        console::log(Level::Error, message.as_ref());
+    }
+}
+
 pub mod prelude {
     pub use crate::{
         Context, Drawing, Element, Path, Point, Pointer, Render, Request, Response, Role, Size,

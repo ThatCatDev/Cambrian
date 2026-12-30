@@ -666,6 +666,11 @@ impl<H: AppHost> AppHost for IslandHost<H> {
         let batch = match update {
             AppUpdate::Commit(batch) => batch,
             AppUpdate::Stopped(reason) => return self.stop(&mut state, &reason),
+            // What an island says is its page's to pass on.
+            said @ AppUpdate::Said(..) => {
+                drop(state);
+                return self.inner.update(said);
+            }
             // Not something an app says for itself.
             AppUpdate::Takeover(_) | AppUpdate::Notice(_) | AppUpdate::Lost => return,
         };

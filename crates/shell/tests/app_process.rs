@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use platform_host::ipc::{FromApp, InstanceId, ToApp, decode_update, read_message, write_message};
-use platform_host::{AppUpdate, Event, Mutation, NodeId, ROOT, Tree};
+use platform_host::{AppUpdate, Event, Mutation, NodeId, ROOT, Tree, Voice};
 
 /// Builds an app crate (path relative to the repository) for WebAssembly.
 fn build(directory: &str, artifact: &str) -> Vec<u8> {
@@ -100,8 +100,19 @@ impl AppProcess {
         }
     }
 
-    /// The next update, noting on the way anything apps asked to store.
+    /// The next update that is not something an app said for its
+    /// developer to read.
     fn next_update(&mut self) -> (InstanceId, AppUpdate) {
+        loop {
+            match self.next_spoken() {
+                (_, AppUpdate::Said(..)) => {}
+                other => return other,
+            }
+        }
+    }
+
+    /// The next update, noting on the way anything apps asked to store.
+    fn next_spoken(&mut self) -> (InstanceId, AppUpdate) {
         loop {
             match self.next_message() {
                 (FromApp::Update { instance }, payload) => {
@@ -325,6 +336,143 @@ fn a_document_is_read_in_the_app_process_and_nothing_in_it_runs() {
     tree.apply(process.commit(5)).unwrap();
     tree.apply(process.commit(5)).unwrap();
     assert_eq!(texts(&tree), ["Still here"]);
+}
+
+fn talker() -> Vec<u8> {
+    build("examples/console-rs", "console_rs.wasm")
+}
+
+/// Everything `instance` says up to its next commit, and that commit.
+fn said_until_commit(
+    process: &mut AppProcess,
+    instance: InstanceId,
+) -> (Vec<(Voice, String)>, Vec<Mutation>) {
+    let mut said = Vec::new();
+    loop {
+        match process.next_spoken() {
+            (from, AppUpdate::Said(voice, text)) if from == instance => said.push((voice, text)),
+            (from, AppUpdate::Commit(batch)) if from == instance => return (said, batch),
+            other => panic!("expected {instance} to speak or commit, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn what_an_app_prints_and_logs_reaches_the_browser_in_order() {
+    let mut process = AppProcess::spawn();
+    process.start(1, &talker(), "http://localhost/console-rs.wasm");
+    let (said, batch) = said_until_commit(&mut process, 1);
+    assert_eq!(
+        said,
+        [
+            (
+                Voice::Out,
+                "started from http://localhost/console-rs.wasm".to_owned()
+            ),
+            (Voice::Info, "ready".to_owned()),
+        ]
+    );
+    let mut tree = Tree::new();
+    tree.apply(batch).unwrap();
+    let click = |process: &mut AppProcess, label: &str| {
+        let node = node_labelled(&tree, label);
+        let event = Event::Click;
+        process.send(
+            ToApp::Event {
+                instance: 1,
+                node,
+                event,
+            },
+            &[],
+        );
+    };
+
+    click(&mut process, "Print");
+    let (said, _) = said_until_commit(&mut process, 1);
+    assert_eq!(
+        said,
+        [
+            (Voice::Out, "printed to standard output, press 1".to_owned()),
+            (Voice::Err, "printed to standard error, press 1".to_owned()),
+        ]
+    );
+
+    click(&mut process, "Log");
+    let (said, _) = said_until_commit(&mut process, 1);
+    let voices: Vec<Voice> = said.iter().map(|(voice, _)| *voice).collect();
+    assert_eq!(
+        voices,
+        [Voice::Debug, Voice::Info, Voice::Warn, Voice::Error]
+    );
+    assert_eq!(said[1].1, "press 2 happened");
+
+    // An app that says a great deal at once has only so much of it kept,
+    // and goes on running.
+    click(&mut process, "Say a lot");
+    let (said, _) = said_until_commit(&mut process, 1);
+    assert!(said.len() < 1000, "{} lines were kept", said.len());
+    assert_eq!(said[0].1, "line 0 of 2000");
+}
+
+#[test]
+fn an_app_that_crashes_says_why_and_where() {
+    let mut process = AppProcess::spawn();
+    process.start(1, &talker(), "http://localhost/console-rs.wasm");
+    let (_, batch) = said_until_commit(&mut process, 1);
+    let mut tree = Tree::new();
+    tree.apply(batch).unwrap();
+    let node = node_labelled(&tree, "Panic");
+    let event = Event::Click;
+    process.send(
+        ToApp::Event {
+            instance: 1,
+            node,
+            event,
+        },
+        &[],
+    );
+
+    let mut said = Vec::new();
+    let reason = loop {
+        match process.next_spoken() {
+            (1, AppUpdate::Said(voice, text)) => said.push((voice, text)),
+            (1, AppUpdate::Stopped(reason)) => break reason,
+            other => panic!("expected the app to stop, got {other:?}"),
+        }
+    };
+    // The panic's own message, as the language's runtime printed it.
+    let printed: Vec<&str> = said
+        .iter()
+        .filter(|(voice, _)| *voice == Voice::Err)
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert!(
+        printed
+            .iter()
+            .any(|line| line.contains("1 cannot be shared between nobody")),
+        "{printed:?}"
+    );
+    assert!(
+        printed.iter().any(|line| line.contains("src/lib.rs")),
+        "{printed:?}"
+    );
+    // The stack, innermost first, with the app's own function in it by
+    // name and by line.
+    let frames: Vec<&str> = said
+        .iter()
+        .filter(|(voice, _)| *voice == Voice::Frame)
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert!(frames[0].starts_with("0: "), "{frames:?}");
+    let share = frames
+        .iter()
+        .find(|frame| frame.contains("console_rs::share"));
+    let share = share.unwrap_or_else(|| panic!("the app's function is not in {frames:#?}"));
+    assert!(share.contains("src/lib.rs:"), "{share}");
+    // The page is told that it stopped, and not shown the stack.
+    assert!(reason.starts_with("The app stopped"), "{reason}");
+    assert!(!reason.contains("backtrace"), "{reason}");
+    assert!(reason.lines().count() == 1, "{reason}");
 }
 
 #[test]

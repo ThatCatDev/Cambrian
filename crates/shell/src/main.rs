@@ -2881,7 +2881,7 @@ fn open_window(first: bool, cx: &mut App) {
                     browser.focus_address_bar(window, cx);
                 }
                 // `--devtools=network` opens them on the requests, and
-                // `--devtools=log` on the log.
+                // `--devtools=console` on what the app says.
                 let tools = flags.iter().find_map(|flag| {
                     let rest = flag.strip_prefix("--devtools")?;
                     rest.is_empty().then_some("").or(rest.strip_prefix('='))

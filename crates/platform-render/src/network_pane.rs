@@ -312,38 +312,14 @@ fn note(text: impl Into<SharedString>) -> Div {
 
 impl DevTools {
     fn on_filter_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let command = keystroke.modifiers.platform;
-        let filter = &mut self.requests.filter;
-        match keystroke.key.as_str() {
-            "escape" => {
-                filter.clear();
-                window.blur(cx);
-            }
-            "backspace" if command => filter.clear(),
-            "backspace" => {
-                filter.pop();
-            }
-            "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    filter.extend(text.chars().filter(|character| !character.is_control()));
-                }
-            }
-            _ => match &keystroke.key_char {
-                Some(text) if !command && !keystroke.modifiers.control => {
-                    let typed = text.chars().filter(|character| !character.is_control());
-                    filter.extend(typed.take(256usize.saturating_sub(filter.chars().count())));
-                }
-                // A shortcut: not the filter's to handle.
-                _ => return,
-            },
+        if crate::console_pane::type_into(&mut self.requests.filter, event, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     /// A word in the toolbar that does something when clicked, lit when on.
-    fn button(
+    pub(crate) fn button(
         &self,
         id: &'static str,
         label: impl Into<SharedString>,

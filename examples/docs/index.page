@@ -58,6 +58,12 @@ column align-items=center background=#f5f5f2 text-color=#1f2328 min-height=100% 
             }
             row role=list-item gap=8 {
                 "→"
+                "An app that talks" link=console-rs.wasm
+                    text-color=#2f6fb5 hover:text-color=#3b82d0
+                "(prints, logs and crashes: open the developer tools on the Console)"
+            }
+            row role=list-item gap=8 {
+                "→"
                 "A page its app takes over" link=counter.page
                     text-color=#2f6fb5 hover:text-color=#3b82d0
                 "(a document first, then the counter)"

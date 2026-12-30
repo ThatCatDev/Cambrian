@@ -1,6 +1,7 @@
 //! Developer tools for a tab: the tree of the app or document it shows,
-//! node by node, a log of what that and the browser have said to each
-//! other, and the requests made for it (`network_pane`).
+//! node by node, a console of what the app said and what it and the browser
+//! did to each other (`console_pane`), and the requests made for it
+//! (`network_pane`).
 //!
 //! Everything shown here is what the browser already holds. The app is not
 //! asked anything and cannot tell that it is being looked at.
@@ -8,32 +9,111 @@
 use std::collections::HashSet;
 
 use futures::StreamExt as _;
-use gpui::{
-    Context, Entity, FontWeight, SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
-};
-use platform_host::{Event, Mutation, Node, NodeId, NodeKind, ROOT, StyleProp, Tree};
+use gpui::{Context, Entity, FontWeight, Subscription, Task, Window, div, prelude::*, px, rgb};
+use platform_host::{Event, Mutation, Node, NodeId, NodeKind, ROOT, StyleProp, Tree, Voice};
 
 use crate::AppView;
+use crate::console_pane::ConsoleView;
 use crate::network::NetworkLog;
 use crate::network_pane::NetworkView;
 
-/// The most log entries kept; older ones are dropped.
-pub(crate) const MAX_ENTRIES: usize = 500;
+/// The most lines of the console kept; older ones are dropped.
+pub(crate) const MAX_ENTRIES: usize = 2000;
 /// The most rows of the tree shown at once.
 const MAX_ROWS: usize = 1000;
 /// The most characters of a node's text shown.
 const MAX_TEXT: usize = 80;
 
-/// One line of the log.
+/// What a line of the console is about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    /// The app changed its page.
+    Commit,
+    /// The browser told the app of something.
+    Event,
+    /// The browser's own remark about the page.
+    Notice,
+    /// The app printed to standard output, or to standard error.
+    Out,
+    Err,
+    /// The app logged at this level.
+    Debug,
+    Info,
+    Warn,
+    Error,
+    /// One frame of the stack the app was on when it stopped.
+    Frame,
+    /// Why the app stopped.
+    Stopped,
+}
+
+impl Kind {
+    /// Whether the app said this for itself.
+    pub(crate) fn is_said(self) -> bool {
+        !matches!(
+            self,
+            Kind::Commit | Kind::Event | Kind::Notice | Kind::Stopped
+        )
+    }
+
+    /// Whether this is something going wrong, or a warning of it.
+    pub(crate) fn is_problem(self) -> bool {
+        matches!(
+            self,
+            Kind::Err | Kind::Warn | Kind::Error | Kind::Frame | Kind::Stopped
+        )
+    }
+
+    /// The kind in a word, for a line saved as text.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Kind::Commit => "commit",
+            Kind::Event => "event",
+            Kind::Notice => "note",
+            Kind::Out => "out",
+            Kind::Err => "err",
+            Kind::Debug => "debug",
+            Kind::Info => "info",
+            Kind::Warn => "warn",
+            Kind::Error => "error",
+            Kind::Frame => "stack",
+            Kind::Stopped => "stop",
+        }
+    }
+}
+
+/// One line of the console.
 pub(crate) struct Entry {
+    pub(crate) kind: Kind,
     pub(crate) text: String,
     /// How many times in a row this happened.
     pub(crate) times: u32,
+    /// How long the page had been open when it first did.
+    pub(crate) at: std::time::Duration,
 }
 
 impl Entry {
-    fn new(text: String) -> Self {
-        Self { text, times: 1 }
+    fn new(kind: Kind, text: String) -> Self {
+        Self {
+            kind,
+            text,
+            times: 1,
+            at: std::time::Duration::ZERO,
+        }
+    }
+
+    /// Something the app said, as it said it.
+    pub(crate) fn said(voice: Voice, text: &str) -> Self {
+        let kind = match voice {
+            Voice::Out => Kind::Out,
+            Voice::Err => Kind::Err,
+            Voice::Debug => Kind::Debug,
+            Voice::Info => Kind::Info,
+            Voice::Warn => Kind::Warn,
+            Voice::Error => Kind::Error,
+            Voice::Frame => Kind::Frame,
+        };
+        Self::new(kind, text.to_owned())
     }
 
     pub(crate) fn commit(number: u64, batch: &[Mutation]) -> Self {
@@ -70,7 +150,7 @@ impl Entry {
         // The number is left out of the text so that a run of identical
         // commits folds into one line.
         let _ = number;
-        Self::new(format!("← commit: {detail}"))
+        Self::new(Kind::Commit, format!("← commit: {detail}"))
     }
 
     pub(crate) fn event(node: NodeId, event: &Event) -> Self {
@@ -83,7 +163,7 @@ impl Entry {
             // Where it moved to is left out, so that a drag is one line.
             Event::PointerMoved(_) => "pointer-moved".to_owned(),
         };
-        Self::new(format!("→ node {node}: {what}"))
+        Self::new(Kind::Event, format!("→ node {node}: {what}"))
     }
 
     pub(crate) fn takeover(batch: &[Mutation]) -> Self {
@@ -91,17 +171,18 @@ impl Entry {
             .iter()
             .filter(|change| matches!(change, Mutation::CreateNode { .. }))
             .count();
-        Self::new(format!(
-            "⇄ the page's app took over and built the page anew: {created} nodes"
-        ))
+        Self::new(
+            Kind::Notice,
+            format!("⇄ the page's app took over and built the page anew: {created} nodes"),
+        )
     }
 
     pub(crate) fn notice(text: &str) -> Self {
-        Self::new(format!("· {text}"))
+        Self::new(Kind::Notice, format!("· {text}"))
     }
 
     pub(crate) fn stopped(reason: &str) -> Self {
-        Self::new(format!("✕ stopped: {reason}"))
+        Self::new(Kind::Stopped, format!("✕ stopped: {reason}"))
     }
 }
 
@@ -149,7 +230,7 @@ fn style_line(prop: &StyleProp) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Pane {
     Tree,
-    Log,
+    Console,
     Network,
 }
 
@@ -170,7 +251,7 @@ pub const HEADER_ROOM: f32 = 132.0;
 
 pub struct DevTools {
     /// The app or document the tab shows, if it is not a web page.
-    app: Option<Entity<AppView>>,
+    pub(crate) app: Option<Entity<AppView>>,
     /// The requests made for the tab.
     pub(crate) network: NetworkLog,
     pub(crate) pane: Pane,
@@ -178,6 +259,8 @@ pub struct DevTools {
     collapsed: HashSet<NodeId>,
     /// What the network pane is showing of the requests.
     pub(crate) requests: NetworkView,
+    /// How the console is being looked at.
+    pub(crate) console: ConsoleView,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -196,6 +279,7 @@ impl DevTools {
             network,
             collapsed: HashSet::new(),
             requests: NetworkView::new(cx),
+            console: ConsoleView::new(cx),
         }
     }
 
@@ -241,12 +325,12 @@ impl DevTools {
         }
     }
 
-    /// Turns to the pane called `name`: `tree`, `log` or `network`. Any
-    /// other name changes nothing.
+    /// Turns to the pane called `name`: `tree`, `console` (or `log`, as it
+    /// used to be called) or `network`. Any other name changes nothing.
     pub fn show_pane(&mut self, name: &str, cx: &mut Context<Self>) {
         self.pane = match name {
             "tree" => Pane::Tree,
-            "log" => Pane::Log,
+            "console" | "log" => Pane::Console,
             "network" => Pane::Network,
             _ => return,
         };
@@ -293,7 +377,7 @@ impl DevTools {
             .border_b_1()
             .border_color(rgb(0x3a3a3a))
             .child(tab("Tree", Pane::Tree))
-            .child(tab("Log", Pane::Log))
+            .child(tab("Console", Pane::Console))
             .child(tab("Network", Pane::Network))
     }
 
@@ -445,7 +529,7 @@ impl Render for DevTools {
                 .items_center()
                 .justify_center()
                 .text_color(rgb(0x8a8a8a))
-                .child("A web page has no tree or log here yet. Network lists its requests.");
+                .child("A web page has no tree or console here yet. Network lists its requests.");
             return Self::frame(self.tabs(cx), None, body.into_any_element());
         };
         // Everything is read out of the app first, then drawn.
@@ -456,14 +540,6 @@ impl Render for DevTools {
         let detail = selected
             .and_then(|id| Some((id, app.tree.node(id)?)))
             .map(|(id, node)| details(id, node, &app.tree, app));
-        let log: Vec<SharedString> = app
-            .journal
-            .iter()
-            .map(|entry| match entry.times {
-                1 => entry.text.clone().into(),
-                times => format!("{}  ×{times}", entry.text).into(),
-            })
-            .collect();
         let plural = |count: u64, one: &str| match count {
             1 => format!("1 {one}"),
             count => format!("{count} {one}s"),
@@ -582,18 +658,7 @@ impl Render for DevTools {
             }
             // Drawn above, before the app was read.
             Pane::Network => div(),
-            Pane::Log => div().flex().flex_1().min_h_0().child(
-                div()
-                    .id("log")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .when(log.is_empty(), |pane| {
-                        pane.child(div().text_color(rgb(0x8a8a8a)).child("Nothing yet."))
-                    })
-                    // Newest first, so that what just happened is in view.
-                    .children(log.into_iter().rev().map(|line| div().child(line))),
-            ),
+            Pane::Console => self.render_console(window, cx),
         };
 
         Self::frame(header, stopped, body.into_any_element())

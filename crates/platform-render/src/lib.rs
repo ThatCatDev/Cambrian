@@ -4,6 +4,7 @@
 //! the view is drawn again; hover, pressed and focus styles, text editing and
 //! accessibility are handled here without calling the app.
 
+mod console_pane;
 mod devtools;
 mod find;
 pub mod network;
@@ -147,6 +148,10 @@ pub struct AppView {
     /// What the app and the browser have said to each other lately, for the
     /// developer tools.
     journal: VecDeque<devtools::Entry>,
+    /// How many lines have ever been added to it.
+    said: u64,
+    /// When the page was opened, which the journal's times count from.
+    opened: std::time::Instant,
     /// How many commits the app has made.
     commits: u64,
     /// The node the developer tools have selected, which is outlined.
@@ -216,6 +221,8 @@ impl AppView {
             find: None,
             reveal_pending: false,
             journal: VecDeque::new(),
+            said: 0,
+            opened: std::time::Instant::now(),
             commits: 0,
             inspected: None,
             inspected_bounds: None,
@@ -229,10 +236,18 @@ impl AppView {
         (self.send_event)(id, event);
     }
 
-    fn note(&mut self, entry: devtools::Entry) {
+    /// Empties the developer tools' console.
+    pub(crate) fn clear_journal(&mut self, cx: &mut Context<Self>) {
+        self.journal.clear();
+        cx.notify();
+    }
+
+    fn note(&mut self, mut entry: devtools::Entry) {
+        self.said += 1;
+        entry.at = self.opened.elapsed();
         match self.journal.back_mut() {
             // A run of the same thing (pointer moves, say) is one line.
-            Some(last) if last.text == entry.text => last.times += 1,
+            Some(last) if last.text == entry.text && last.kind == entry.kind => last.times += 1,
             _ => {
                 if self.journal.len() >= devtools::MAX_ENTRIES {
                     self.journal.pop_front();
@@ -376,6 +391,7 @@ impl AppView {
                 self.tree_changed();
             }
             AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
+            AppUpdate::Said(voice, text) => self.note(devtools::Entry::said(voice, &text)),
             AppUpdate::Stopped(reason) => self.stop(reason),
             AppUpdate::Lost => {
                 self.lost = true;

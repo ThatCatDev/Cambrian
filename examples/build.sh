@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p dist
 
-for app in counter-rs sketch-rs; do
+for app in counter-rs sketch-rs console-rs; do
     (cd "$app" && cargo build --release --target wasm32-wasip2)
     cp "$app/target/wasm32-wasip2/release/$(echo "$app" | tr - _).wasm" "dist/$app.wasm"
 done
