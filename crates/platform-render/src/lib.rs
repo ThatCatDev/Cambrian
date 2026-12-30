@@ -13,6 +13,7 @@ mod find;
 mod har;
 mod history;
 mod history_pane;
+mod motion;
 pub mod network;
 mod network_pane;
 mod performance_pane;
@@ -180,6 +181,8 @@ pub struct AppView {
     surface_told: HashMap<NodeId, Size>,
     /// The surface a press began in and has not yet been released from.
     pressed_surface: Option<NodeId>,
+    /// The nodes that ease from one look to another, and how far along.
+    motion: motion::Motion,
     /// How much larger than written everything is drawn.
     zoom: f32,
     /// Where each scroll node is scrolled to.
@@ -320,6 +323,7 @@ impl AppView {
             surface_bounds: HashMap::new(),
             surface_told: HashMap::new(),
             pressed_surface: None,
+            motion: motion::Motion::default(),
             zoom: 1.0,
             scroll: HashMap::new(),
             page_colour: PAGE_WHITE,
@@ -667,6 +671,13 @@ impl AppView {
                 for said in self.edits.committed(self.commits, &batch) {
                     self.note(devtools::Entry::notice(&said));
                 }
+                // A number given to a new node is not eased from the look
+                // of the node that had it before.
+                for change in &batch {
+                    if let platform_host::Mutation::CreateNode { id, .. } = change {
+                        self.motion.forget(*id);
+                    }
+                }
                 if let Err(error) = self.now().apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
@@ -702,6 +713,13 @@ impl AppView {
                     self.note(devtools::Entry::notice(
                         "What was changed in the Tree pane is gone with the page it was changed in.",
                     ));
+                }
+                // A number given to a new node is not eased from the look
+                // of the node that had it before.
+                for change in &batch {
+                    if let platform_host::Mutation::CreateNode { id, .. } = change {
+                        self.motion.forget(*id);
+                    }
                 }
                 if let Err(error) = self.now().apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
@@ -817,6 +835,7 @@ impl AppView {
             self.forced = None;
             self.drawn_to = None;
         }
+        self.motion.keep(|id| self.tree.node(id).is_some());
         self.input_focus
             .retain(|id, _| self.tree.node(*id).is_some());
         self.input_edit
@@ -1137,9 +1156,32 @@ impl AppView {
             // itself where no scrolling can reach.
             element = element.flex_shrink_0();
         }
-        element = styled(element, &node.style, zoom)
-            .hover(|style| styled(style, &node.hover_style, zoom))
-            .active(|style| styled(style, &node.active_style, zoom));
+        element = styled(element, &node.style, zoom);
+        if motion::Motion::concerns(node) {
+            // A node that eases is drawn where it has got to. What it is
+            // to look like under the pointer is where it heads for, so
+            // only the rest of that style is left to switch at once.
+            let still = cx.reduce_motion();
+            let (look, moving) = self.motion.look(id, node, still, std::time::Instant::now());
+            if moving {
+                window.request_animation_frame();
+            }
+            let rest: Vec<StyleProp> = node
+                .hover_style
+                .iter()
+                .filter(|prop| !motion::eased(prop))
+                .cloned()
+                .collect();
+            element = eased(element, look, zoom)
+                .hover(|style| styled(style, &rest, zoom))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    this.motion.pointed(id, *over);
+                    cx.notify();
+                }));
+        } else {
+            element = element.hover(|style| styled(style, &node.hover_style, zoom));
+        }
+        element = element.active(|style| styled(style, &node.active_style, zoom));
         // The tools show it as it is in a state the pointer or keyboard
         // would otherwise have to put it in.
         let forced = self
@@ -1648,6 +1690,36 @@ fn length(length: Length, zoom: f32) -> gpui::Length {
     }
 }
 
+/// Draws an element with the look it has got to on its way from one style
+/// to another, over whatever its style said of the same things.
+fn eased<S: Styled>(mut target: S, look: motion::Look, zoom: f32) -> S {
+    let colour = |[r, g, b, a]: [f32; 4]| Hsla::from(Rgba { r, g, b, a });
+    if let Some(background) = look.background {
+        target = target.bg(colour(background));
+    }
+    if let Some(border) = look.border_color {
+        target = target.border_color(colour(border));
+    }
+    if let Some(text) = look.text_color {
+        target = target.text_color(colour(text));
+    }
+    if let Some(opacity) = look.opacity {
+        target = target.opacity(unit(opacity));
+    }
+    if let Some(radius) = look.corner_radius {
+        target = target.rounded(pixels(radius) * zoom);
+    }
+    if let Some(width) = look.border_width {
+        let width = pixels(width) * zoom;
+        target = target
+            .border_t(width)
+            .border_r(width)
+            .border_b(width)
+            .border_l(width);
+    }
+    target
+}
+
 /// Applies an app's style properties to an element or to a state's style,
 /// with every length in pixels multiplied by `zoom`.
 fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
@@ -1708,6 +1780,8 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
             StyleProp::BorderColor(border) => target.border_color(color(border)),
             StyleProp::CornerRadius(radius) => target.rounded(scaled(radius)),
             StyleProp::Opacity(opacity) => target.opacity(unit(opacity)),
+            // How long a change takes is not itself a look: see `motion`.
+            StyleProp::Transition(_) | StyleProp::Appear(_) => target,
             StyleProp::Cursor(Cursor::Default) => target.cursor_default(),
             StyleProp::Cursor(Cursor::Pointer) => target.cursor_pointer(),
             StyleProp::Cursor(Cursor::Text) => target.cursor_text(),

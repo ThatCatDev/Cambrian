@@ -19,7 +19,7 @@ const (
 var (
 	pressable = m.Style{
 		m.Role("button"), m.Listens(m.Click), m.Pointer(),
-		m.Padding(8, 14), m.CornerRadius(6),
+		m.Padding(8, 14), m.CornerRadius(6), m.Transition(120),
 	}
 	primary = pressable.And(
 		m.Background(accent), m.Hover(m.Background("#4a70c4")), m.Active(m.Background("#2f4d94")),

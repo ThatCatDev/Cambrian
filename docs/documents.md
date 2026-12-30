@@ -213,6 +213,34 @@ A compiled stream can do the same: a frame says where events go, each later fram
 
 `examples/live.py` is a whole server for one such page in about two hundred lines of Python: a clock, a count and messages shared by every window that has it open, and a count each window has to itself. `examples/live-go` is the same page in Go, with nothing but the standard library, and laid out as a larger one would be: a package that builds the markup from values, one that serves any page made of components (sessions, events, the stream), and the page itself as a component a file. Any language that can hold a connection open and write text can serve one. The Go server has a second page, `/live/tracker.page`, an issue tracker run entirely this way: one address, with the server putting the list, an issue or a form in each window's page and telling each only what it shows.
 
+## Easing a change
+
+A page changes by having a node's style set again, or by the pointer coming to a node that has a `hover:` style. Either way the node jumps to its new look unless it says how long it should take:
+
+```text
+row name=row-6 padding=12,16 corner-radius=10 hover:background=#f3f5f8
+    transition=140 appear=260 { … }
+```
+
+| Style | What it does |
+| --- | --- |
+| `transition=MS` | When the node's background, border colour, text colour, opacity, corner radius or border width change, it is drawn part of the way there on each frame for that many milliseconds. |
+| `appear=MS` | The node fades in over that many milliseconds when it is first drawn. |
+
+![A node easing from one look to another](images/transition.svg)
+
+Nothing more is sent to make it happen. A server still sends `set status "Done" background=#efe6fb`, an app still sets a style and commits, and a compiled stream holds the same two properties among a node's styles; the frames in between are the browser's. That is also why it costs the page nothing while it runs: no code is called and no request is made.
+
+What is promised:
+
+- **Only how a node is painted is eased**, never where it is or how big. Nothing is laid out again for a frame of a transition, so a page cannot make the browser slow by easing.
+- **A change part way through sets off from where the node has got to**, not from where it began.
+- **At most ten seconds**, whatever is asked for.
+- **A user who has asked their system for less motion sees none**: the node is drawn as it is to end up.
+- **The pressed look (`active:`) is not eased**: a press shows at once.
+
+`examples/live-go/tracker` uses both: a new row and a new comment fade in, a status badge eases to its new colours when somebody moves the issue, and buttons ease under the pointer.
+
 ## Finding what is wrong
 
 - `browser-doc check page.page` reads a document as the browser would and builds its page. It prints how many nodes the page has, or what is wrong, with the line quoted and a mark under the word; its exit status says which, so a build can run it over every page.

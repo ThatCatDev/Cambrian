@@ -29,7 +29,9 @@ func (s Status) colours() (text, ground m.Color) {
 // badge is a status in a small pill.
 func badge(name string, status Status) *m.Element {
 	return m.Text(status.Label()).Named(name).With(append(badgeColours(status),
-		m.Padding(2, 9), m.CornerRadius(999), m.TextSize(12), m.TextWeight(600), m.Shrink(0))...)
+		m.Padding(2, 9), m.CornerRadius(999), m.TextSize(12), m.TextWeight(600), m.Shrink(0),
+		// A status that changes is seen to: its colours ease to the new ones.
+		m.Transition(400))...)
 }
 
 func badgeColours(status Status) []m.Attr {

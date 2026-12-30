@@ -366,6 +366,18 @@ pub trait Styled: Sized {
     fn opacity(self, opacity: f32) -> Self {
         self.style(StyleProp::Opacity(opacity))
     }
+
+    /// Eases the node from one look to another, over this many
+    /// milliseconds, whenever its colours, opacity, corner radius or
+    /// border width change: on a new render, or under the pointer.
+    fn transition(self, millis: u32) -> Self {
+        self.style(StyleProp::Transition(millis))
+    }
+
+    /// Fades the node in, over this many milliseconds, when it first shows.
+    fn appear(self, millis: u32) -> Self {
+        self.style(StyleProp::Appear(millis))
+    }
     fn cursor_pointer(self) -> Self {
         self.style(StyleProp::Cursor(Cursor::Pointer))
     }

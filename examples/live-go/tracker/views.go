@@ -68,6 +68,8 @@ func row(issue *Issue) m.Node {
 		m.Role("button"), m.Label("Open issue: "+issue.Title), m.Listens(m.Click), m.Pointer(),
 		m.AlignItems(m.Center), m.Gap(12), m.Padding(12, 16), m.CornerRadius(10),
 		m.Hover(m.Background("#f3f5f8")),
+		// New to a list, a row fades in; under the pointer its ground eases.
+		m.Appear(260), m.Transition(140),
 	)
 }
 
@@ -118,7 +120,7 @@ func commentNode(said Comment) m.Node {
 	return card(
 		m.Row(ui.Strong(said.Author), small(said.Day)).With(m.Gap(8), m.AlignItems(m.Center)),
 		m.Text(said.Text),
-	).With(m.Padding(12, 16), m.Gap(4))
+	).With(m.Padding(12, 16), m.Gap(4), m.Appear(260))
 }
 
 // formView is where a new issue is written.

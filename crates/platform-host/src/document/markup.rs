@@ -1208,6 +1208,8 @@ pub fn style_prop(name: &str, value: &str) -> Option<StyleProp> {
         "text-color" => StyleProp::TextColor(color(value)?),
         "text-size" => StyleProp::TextSize(number(value)?),
         "text-weight" => StyleProp::TextWeight(value.parse().ok()?),
+        "transition" => StyleProp::Transition(value.parse().ok()?),
+        "appear" => StyleProp::Appear(value.parse().ok()?),
         "text-align" => StyleProp::TextAlign(match value {
             "start" => TextAlign::Start,
             "center" => TextAlign::Center,
@@ -1291,6 +1293,8 @@ pub fn style_text(prop: &StyleProp) -> (&'static str, String) {
         StyleProp::BorderColor(border) => ("border-color", color(border)),
         StyleProp::CornerRadius(radius) => ("corner-radius", radius.to_string()),
         StyleProp::Opacity(opacity) => ("opacity", opacity.to_string()),
+        StyleProp::Transition(lasts) => ("transition", lasts.to_string()),
+        StyleProp::Appear(lasts) => ("appear", lasts.to_string()),
         StyleProp::Cursor(cursor) => (
             "cursor",
             word(match cursor {
@@ -1401,6 +1405,8 @@ mod tests {
             ("text-size", "14"),
             ("text-weight", "700"),
             ("text-align", "center"),
+            ("transition", "160"),
+            ("appear", "240"),
         ] {
             let prop = style_prop(name, value).unwrap();
             assert_eq!(style_text(&prop), (name, value.to_owned()));

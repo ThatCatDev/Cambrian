@@ -44,7 +44,7 @@ func (a activity) node() m.Node {
 	return m.Column(
 		m.Text(a.what).With(m.TextSize(12), m.TextWeight(600)),
 		small(a.about),
-	).Named(fmt.Sprintf("did-%d", a.number)).With(m.Gap(1))
+	).Named(fmt.Sprintf("did-%d", a.number)).With(m.Gap(1), m.Appear(300))
 }
 
 // sideBar is the filters with their counts, who is speaking, and what
@@ -60,7 +60,7 @@ func (t *Tracker) sideBar(ctx *live.Context, w *window) m.Node {
 		).Named(filterNode(filter)).With(
 			m.Role("button"), m.Listens(m.Click), m.Pointer(), m.AlignItems(m.Center),
 			m.Padding(8, 12), m.CornerRadius(6),
-			m.Background(filterGround(filter == w.filter)), m.Hover(m.Background(chosen)),
+			m.Background(filterGround(filter == w.filter)), m.Hover(m.Background(chosen)), m.Transition(140),
 		))
 	}
 	lately := m.Column().Named(activityList).With(m.Gap(10), m.Padding(0, 12))

@@ -183,6 +183,16 @@ interface types {
         /// 100 to 900; 400 is regular and 700 is bold.
         text-weight(u16),
         text-align(text-align),
+        /// How long, in milliseconds, the node takes to go from one look to
+        /// another when its colours, opacity, corner radius or border width
+        /// change: because its style was set again, or because the pointer
+        /// came or went and it has a style for that. Nothing else about a
+        /// node is eased. At most ten seconds; nothing moves for a user who
+        /// has asked their system for less motion.
+        transition(u32),
+        /// How long, in milliseconds, the node takes to fade in when it
+        /// first shows. The same limits apply.
+        appear(u32),
     }
 
     /// A state the browser tracks for a node without the app's help.

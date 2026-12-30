@@ -74,6 +74,15 @@ func Role(role string) Attr            { return Attr{"role", role} }
 func Label(label string) Attr          { return Attr{"label", label} }
 func Link(address string) Attr         { return Attr{"link", address} }
 
+// Transition eases the node from one look to another, over so many
+// milliseconds, whenever its colours, opacity, corner radius or border
+// width change: because a change set them, or the pointer came or went.
+func Transition(millis int) Attr { return Attr{"transition", number(float64(millis))} }
+
+// Appear fades the node in, over so many milliseconds, when it first
+// shows.
+func Appear(millis int) Attr { return Attr{"appear", number(float64(millis))} }
+
 // Padding is the room inside a node: one number for every side, two for
 // top-and-bottom then sides, or four from the top going right.
 func Padding(pixels ...float64) Attr { return Attr{"padding", edges(pixels)} }
