@@ -16,6 +16,8 @@
 //	live/    serves any page made of components: sessions, events, the stream
 //	ui/      the look: card, button, field, each written once
 //	room/    this page: one component a file, put together in room.go
+//	tracker/ a larger page at /live/tracker.page: an issue tracker whose
+//	         every window is kept right by the server
 //
 // Everything else under the address is a file from examples/dist, with the
 // media types the browser chooses an engine by.
@@ -30,6 +32,7 @@ import (
 
 	"livepage/live"
 	"livepage/room"
+	"livepage/tracker"
 )
 
 // server is everything this program answers: the live page, and the files
@@ -37,6 +40,7 @@ import (
 func server(files string) http.Handler {
 	mux := http.NewServeMux()
 	live.NewHub("/live/room.page", room.New()).Register(mux)
+	live.NewHub("/live/tracker.page", tracker.New(tracker.Seeded())).Register(mux)
 	mux.Handle("/", typed(http.FileServer(http.Dir(files))))
 	return mux
 }
@@ -61,6 +65,6 @@ func main() {
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
-	fmt.Printf("http://localhost:%s/live/room.page\n", port)
+	fmt.Printf("http://localhost:%s/live/room.page\nhttp://localhost:%s/live/tracker.page\n", port, port)
 	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, server(filepath.Join("..", "dist"))))
 }

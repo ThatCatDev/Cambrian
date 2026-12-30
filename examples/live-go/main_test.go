@@ -18,7 +18,13 @@ type window struct {
 
 func open(t *testing.T, base string) *window {
 	t.Helper()
-	response, err := http.Get(base + "/live/room.page")
+	return openAt(t, base, "/live/room.page")
+}
+
+// openAt opens one of the server's live pages.
+func openAt(t *testing.T, base, page string) *window {
+	t.Helper()
+	response, err := http.Get(base + page)
 	if err != nil {
 		t.Fatal(err)
 	}
