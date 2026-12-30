@@ -714,7 +714,9 @@ impl Browser {
             return None;
         }
         let dock = self.dock;
-        let panel = div().relative().flex_none().bg(rgb(0x1e1e1e));
+        // The tools are in the system's light or dark, whatever the page.
+        let tools_look = Palette::of_system(self.dark);
+        let panel = div().relative().flex_none().bg(tools_look.bar);
         let panel = match dock {
             Dock::Bottom | Dock::Top => panel.w_full().h(self.tools_height),
             _ => panel.h_full().w(self.tools_width),
@@ -752,7 +754,7 @@ impl Browser {
                 .w(px(6.0))
                 .cursor_col_resize(),
         };
-        let line = div().absolute().bg(rgb(0x3a3a3a));
+        let line = div().absolute().bg(tools_look.line);
         let line = match dock {
             Dock::Bottom => line.top_0().left_0().w_full().h(px(1.0)),
             Dock::Top => line.bottom_0().left_0().w_full().h(px(1.0)),
@@ -763,7 +765,7 @@ impl Browser {
         Some(
             panel
                 .children(self.devtools.clone())
-                .child(dock_buttons(dock, browser))
+                .child(dock_buttons(dock, tools_look, browser))
                 .child(line)
                 .child(grip),
         )
@@ -2766,7 +2768,7 @@ impl Render for Browser {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0x1e1e1e))
+            .bg(self.palette(cx).bar)
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
@@ -2914,22 +2916,30 @@ struct ToolsWindow {
 }
 
 impl Render for ToolsWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let look = Palette::of_system(matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        ));
         div()
             .relative()
             .size_full()
-            .bg(rgb(0x1e1e1e))
+            .bg(look.bar)
             .child(self.tools.clone())
-            .child(dock_buttons(Dock::Window, self.browser.clone()))
+            .child(dock_buttons(Dock::Window, look, self.browser.clone()))
     }
 }
 
 /// The buttons at the end of the tools' first row: one for each place the
 /// tools can sit, and one to close them.
-fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoElement {
+fn dock_buttons(
+    current: Dock,
+    look: Palette,
+    browser: gpui::WeakEntity<Browser>,
+) -> impl IntoElement {
     // Each is a small picture of a window with the tools' side filled in.
     let picture = |dock: Dock, lit: bool| {
-        let ink = rgb(if lit { 0xffffff } else { 0x9a9a9a });
+        let ink = if lit { look.text } else { look.dim };
         let frame = div()
             .relative()
             .w(px(14.0))
@@ -2969,7 +2979,7 @@ fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoE
                         .border_1()
                         .border_color(ink)
                         .rounded(px(2.0))
-                        .bg(rgb(0x2a2a2a)),
+                        .bg(look.pill),
                 ),
         }
     };
@@ -2982,7 +2992,7 @@ fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoE
             .w(px(22.0))
             .h(px(20.0))
             .rounded_sm()
-            .hover(|style| style.bg(rgb(0x444444)))
+            .hover(move |style| style.bg(look.hover))
     };
     let places = [
         ("dock-left", Dock::Left),
@@ -2994,7 +3004,7 @@ fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoE
     .map(|(id, dock)| {
         let browser = browser.clone();
         button(id)
-            .when(dock == current, |button| button.bg(rgb(0x3a3a3a)))
+            .when(dock == current, |button| button.bg(look.pill))
             .on_click(move |_, _, cx| {
                 let _ = browser.update(cx, |this, cx| this.set_dock(dock, cx));
             })
@@ -3010,8 +3020,6 @@ fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoE
         .children(places)
         .child(
             button("tools-close")
-                .text_sm()
-                .text_color(rgb(0x9a9a9a))
                 .on_click(move |_, _, cx| {
                     let _ = browser.update(cx, |this, cx| {
                         if this.devtools_open {
@@ -3019,7 +3027,7 @@ fn dock_buttons(current: Dock, browser: gpui::WeakEntity<Browser>) -> impl IntoE
                         }
                     });
                 })
-                .child("×"),
+                .child(design::Glyph::new(Icon::Close, look.dim).small()),
         )
 }
 
