@@ -127,7 +127,7 @@ impl Story {
                 "A chip labels a thing in a word or two. A meter says how far along something is."
             }
             Story::TabIdeas => {
-                "Four ways the tabs could go, each built from the parts and sizes above and shown with the same five tabs. Only the first is in the browser."
+                "Four ways the tabs could go, each built from the parts and sizes above and shown with the same five tabs. The second is the one in the browser."
             }
             Story::Bar => {
                 "The one row above the page: back, forward and home, the tabs with the active one as the address, and the menu. Forty points tall, so that nearly all of the window is the page."

@@ -585,10 +585,10 @@ pub struct Tab {
 
 impl Tab {
     /// The narrowest a tab gets: its picture and nothing else.
-    pub const NARROWEST: Pixels = gpui::px(32.0);
+    pub const NARROWEST: Pixels = gpui::px(40.0);
 
     /// The widest a tab gets before its title is cut short.
-    pub const WIDEST: Pixels = gpui::px(160.0);
+    pub const WIDEST: Pixels = gpui::px(240.0);
 
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) -> Self {
         Self {
@@ -676,9 +676,11 @@ impl Tab {
             })
             .overflow_hidden()
             .h(size::CONTROL)
-            .px(space::BASE)
+            .px(space::PANEL)
             .gap(space::BASE)
-            .rounded(radius::CONTROL)
+            // Fully rounded, like the address it sits beside, and with no
+            // fill of its own: it blends into the bar until the pointer comes.
+            .rounded_full()
             .text_size(text::BODY)
             .text_color(theme.dim)
             .when(self.hovered, |tab| tab.bg(theme.pill))

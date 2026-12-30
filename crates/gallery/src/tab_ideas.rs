@@ -430,14 +430,14 @@ pub fn tab_ideas(look: Theme, frame: Theme, colour: Rgba) -> Vec<AnyElement> {
     vec![
         specimen(
             frame,
-            "1. As it is: the address is the tab",
+            "1. Centred address (tried, and dropped)",
             "The tab being looked at is the address, in the middle of the window; the others sit either side and shrink to their pictures. Nothing to learn, but which side a tab is on changes as you move between them, and titles are the first thing to go.",
             window(frame, as_now(look, colour)),
         ),
         specimen(
             frame,
-            "2. Even tabs",
-            "Every tab has the same shape and shares the row, in the order they were opened, so a tab is always where you left it. The one being looked at is filled. Pressing it, or ⌘L, opens it out into the address where it stands. Titles stay readable longest; the address is one press away rather than always in view.",
+            "2. Even tabs (what the browser does)",
+            "Every tab shares the row, in the order they were opened, so a tab is always where you left it. The one being looked at is the address, filled, and never narrower than an address needs. In the browser the tabs are fully rounded and the address shows the page's title at rest; this picture was the sketch for it.",
             moments([
                 moment(frame, "at rest", window(frame, even(look, colour, false))),
                 moment(

@@ -1706,6 +1706,8 @@ impl Browser {
                         this.activate_tab(index, window, cx);
                     }))
                     .element()
+                    // An even share of the row, unless it is pinned.
+                    .when(!tab.pinned, |tab| tab.flex_1().max_w(TAB_WIDEST))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener({
@@ -1734,12 +1736,7 @@ impl Browser {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        // The address stays in the middle of the window whichever tab it
-        // is: the tabs before it are on its left and the ones after on its
-        // right, in two halves of equal room.
-        let mut before = tabs;
-        let after = before.split_off((self.active + 1).min(before.len()));
-        let address = before.pop();
+
         let tab = self.active_tab();
         let button = |id: &'static str, icon: Icon, enabled: bool| {
             let (label, keys) = match id {
@@ -1782,17 +1779,15 @@ impl Browser {
             })
             .border_b_1()
             .border_color(look.line)
-            // The two ends of the bar are as wide as each other, so that
-            // what is between them is centred in the window. The first
-            // leaves room for the window's close, minimise and zoom buttons.
+            // Room is left for the window's close, minimise and zoom buttons.
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_1()
-                    .w(BAR_START)
                     .pl(px(96.0))
+                    .pr_1()
                     .child(
                         button("back", Icon::Back, tab.can_go_back())
                             .on_click(travel(Travel::Back)),
@@ -1809,37 +1804,20 @@ impl Browser {
                         },
                     ))),
             )
-            // The tabs share what room each half has: each shrinks to its
-            // picture, so the buttons after them are not pushed off.
+            // The tabs share the row evenly, in the order they were opened,
+            // so that a tab is where it was left. Each gives way down to
+            // its picture before the strip has to scroll, and the one being
+            // looked at keeps the room an address needs.
             .child(
                 div()
-                    .id("tabs-before")
+                    .id("strip")
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
-                    // Pushed up against the address while there is room;
-                    // with too many to fit, the strip scrolls from its start.
-                    .child(div().flex_1())
-                    .children(before),
-            )
-            .children(address)
-            .child(
-                div()
-                    .id("tabs-after")
-                    .flex()
-                    .flex_1()
-                    // The menu's end of the bar is narrower than the other
-                    // by this much, which this half takes: the two halves
-                    // then leave the address in the middle of the window.
-                    .flex_basis(BAR_START - BAR_END)
-                    .min_w_0()
-                    .items_center()
-                    .gap_1()
-                    .overflow_x_scroll()
-                    .children(after)
+                    .children(tabs)
                     .child(button("new-tab", Icon::Plus, true).on_click(
                         cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)),
                     )),
@@ -1847,31 +1825,25 @@ impl Browser {
             .children(self.render_loading_line(look, cx))
             .children(self.render_tab_menu(look, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .w(BAR_END)
-                    .pr_2()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(
-                                button("menu", Icon::Menu, true)
-                                    .selected(self.menu_open)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        // The press that closed the menu was this one.
-                                        let just_closed = this
-                                            .menu_closed
-                                            .take()
-                                            .is_some_and(|at| at.elapsed().as_millis() < 400);
-                                        this.menu_open = !this.menu_open && !just_closed;
-                                        cx.notify();
-                                    })),
-                            )
-                            .children(self.render_menu(look, cx)),
-                    ),
+                div().flex().flex_none().pr_2().child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            button("menu", Icon::Menu, true)
+                                .selected(self.menu_open)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    // The press that closed the menu was this one.
+                                    let just_closed = this
+                                        .menu_closed
+                                        .take()
+                                        .is_some_and(|at| at.elapsed().as_millis() < 400);
+                                    this.menu_open = !this.menu_open && !just_closed;
+                                    cx.notify();
+                                })),
+                        )
+                        .children(self.render_menu(look, cx)),
+                ),
             )
     }
 
@@ -2328,10 +2300,12 @@ impl Browser {
         // The field, and what drops down from it.
         div()
             .relative()
-            // A share of the bar, to a width past which an address is no
-            // easier to read; it gives way before the tabs are squeezed out.
-            .w(gpui::relative(0.36))
-            .min_w(px(240.0))
+            // A share of the row like any tab, and more: it starts from the
+            // room an address needs and never has less, up to a width past
+            // which an address is no easier to read.
+            .flex_1()
+            .flex_basis(ADDRESS_NARROWEST)
+            .min_w(ADDRESS_NARROWEST)
             .max_w(px(720.0))
             .child(field)
             .children(info)
@@ -3150,11 +3124,11 @@ fn dock_buttons(
         )
 }
 
-/// How wide the ends of the bar are: the window's own buttons and back,
-/// forward and home at the start, the menu at the end.
-const BAR_START: Pixels = px(208.0);
-const BAR_END: Pixels = px(40.0);
-
+/// The least room the tab being looked at takes: enough to read an
+/// address in, and to type one.
+const ADDRESS_NARROWEST: Pixels = px(320.0);
+/// The widest a tab that is not being looked at gets.
+const TAB_WIDEST: Pixels = px(240.0);
 /// How much of a glass bar is the page's tint; the rest is what is behind
 /// the window.
 const GLASS: f32 = 0.78;

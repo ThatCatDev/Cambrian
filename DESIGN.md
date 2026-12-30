@@ -163,7 +163,7 @@ Three things are not on the grid, on purpose: lines (a rule or an edge is 1, the
 
 Heights: the bar is 40. A control on the bar or in a panel is 32, leaving 4 above and below. A button that steps a number is 24, a control inside a field is 20, and the smallest thing that is drawn to be pressed is 16. Whatever its drawing, nothing that can be pressed takes less than 24 by 24 of the pointer.
 
-The address is always in the middle of the window, whichever tab it is: the tabs before it are on its left and the ones after it, then the new-tab button, on its right. It is a little over a third of the bar wide, between 240 and 720. The window's own buttons are centred in the bar's height. Tabs give way to each other, each down to its picture alone (32), before the strip scrolls, so the buttons after it are never pushed off.
+The tabs share the row evenly, in the order they were opened, so a tab is where it was left; the new-tab button follows the last. A tab that is not being looked at is at most 240 wide. The one being looked at is the address and never has less than 320, the room an address needs to be read and typed, up to 720. The window's own buttons are centred in the bar's height, twenty from the window's edge (nearer, and the system clips them). Tabs give way to each other, each down to its picture alone (40), before the strip scrolls, so the buttons after it are never pushed off.
 
 ## Elevation & Depth
 
@@ -177,7 +177,7 @@ Three durations, one ease-out (`design::motion`): 160 ms for a panel, 260 ms for
 
 ## Shapes
 
-Corners get rounder as things get bigger, on the same grid: 4 for marks and the smallest buttons, 8 for controls, 12 for panels. Controls are never full pills, with one exception: the address field is fully rounded, which marks it as the one place on the bar that is typed into. The only circles are the loading dot in a tab and the ends of a meter.
+Corners get rounder as things get bigger, on the same grid: 4 for marks and the smallest buttons, 8 for controls, 12 for panels. Controls are never full pills, with one exception: the tab row. Tabs and the address are fully rounded. A tab that is not being looked at has no fill and blends into the bar until the pointer comes; the one being looked at is the address, filled and edged. The only circles are the loading dot in a tab and the ends of a meter.
 
 Icons are drawn on a sixteen-point square with a 1.5-point line, round caps and joins, and are coloured like the text beside them. They are shown at 16 on the bar and at 12 inside a field or a tab. The files are in `crates/design/icons`.
 
@@ -195,7 +195,7 @@ Each is in `crates/design/src/parts.rs` and has a story in the gallery.
 `Field` is `pill` with an `edge`, which takes the accent while typing goes there and a signal's colour when something is wrong with what was typed. The address field starts with a `TrustMark`: a lock in `good` for a page that came over an encrypted connection, an open lock and the words "Not secure" in `warning` for one that did not, and a quiet mark for this machine.
 
 ### Tabs
-`Tab` is a tab that is not being looked at: the site's picture (or a dot in the accent while it loads), its title in `dim`, and a close button. At most 160 wide; a long title is cut off, and the close button shows only under the pointer, over the end of the title. A site with no picture has a globe; one kept from an earlier visit is shown before the tab loads. A tab can also say: a speaker while its page makes a sound and a crossed one when the tab has been silenced (`Sound`; the tab's own menu, or the speaker in the address field, silences it), a warning in place of the picture when the page has stopped working (`TabMark::Fault`), and pinned, when it is its picture alone at the start of the strip. The tab being looked at is the address field.
+`Tab` is a tab that is not being looked at: the site's picture (or a dot in the accent while it loads), its title in `dim`, and a close button. At most 240 wide; a long title is cut off, and the close button shows only under the pointer, over the end of the title. A site with no picture has a globe; one kept from an earlier visit is shown before the tab loads. A tab can also say: a speaker while its page makes a sound and a crossed one when the tab has been silenced (`Sound`; the tab's own menu, or the speaker in the address field, silences it), a warning in place of the picture when the page has stopped working (`TabMark::Fault`), and pinned, when it is its picture alone at the start of the strip. The tab being looked at is the address field.
 
 While the page on screen loads, a two-point line in the accent runs along the bottom of the bar.
 
