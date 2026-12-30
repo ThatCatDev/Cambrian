@@ -131,36 +131,7 @@ impl Entry {
     }
 
     pub(crate) fn commit(number: u64, batch: &[Mutation]) -> Self {
-        // How many of each kind of change, in the order they first appear.
-        let mut counts: Vec<(&str, usize)> = Vec::new();
-        for mutation in batch {
-            let name = match mutation {
-                Mutation::CreateNode { .. } => "create",
-                Mutation::SetText { .. } => "text",
-                Mutation::SetStyle { .. } => "style",
-                Mutation::SetStateStyle { .. } => "state style",
-                Mutation::SetSemantics { .. } => "semantics",
-                Mutation::SetDrawing { .. } => "drawing",
-                Mutation::SetLink { .. } => "link",
-                Mutation::AppendChild { .. } => "append",
-                Mutation::InsertBefore { .. } => "insert",
-                Mutation::Remove { .. } => "remove",
-                Mutation::Listen { .. } => "listen",
-                Mutation::Unlisten { .. } => "unlisten",
-            };
-            match counts.iter_mut().find(|(known, _)| *known == name) {
-                Some((_, count)) => *count += 1,
-                None => counts.push((name, 1)),
-            }
-        }
-        let kinds: Vec<String> = counts
-            .iter()
-            .map(|(name, count)| format!("{count} {name}"))
-            .collect();
-        let detail = match kinds.is_empty() {
-            true => "nothing changed".to_owned(),
-            false => kinds.join(", "),
-        };
+        let detail = kinds_of(batch);
         // The number is left out of the text so that a run of identical
         // commits folds into one line.
         let _ = number;
@@ -314,6 +285,7 @@ pub(crate) enum Pane {
     Console,
     Network,
     Debugger,
+    History,
 }
 
 /// One row of the tree pane.
@@ -345,6 +317,8 @@ pub struct DevTools {
     pub(crate) console: ConsoleView,
     /// How a paused app is being looked at.
     pub(crate) debugger: crate::debugger_pane::DebuggerView,
+    /// What is being typed to send to a node.
+    pub(crate) history: crate::history_pane::HistoryView,
     _watch: Option<Subscription>,
     _network_watch: Task<()>,
 }
@@ -365,6 +339,7 @@ impl DevTools {
             requests: NetworkView::new(cx),
             console: ConsoleView::new(cx),
             debugger: crate::debugger_pane::DebuggerView::new(cx),
+            history: crate::history_pane::HistoryView::new(cx),
         }
     }
 
@@ -418,6 +393,7 @@ impl DevTools {
             "tree" => Pane::Tree,
             "console" | "log" => Pane::Console,
             "debugger" => Pane::Debugger,
+            "history" => Pane::History,
             // The console, on what passes between a page and its server.
             "stream" => {
                 self.console.show = crate::console_pane::Show::Stream;
@@ -472,6 +448,7 @@ impl DevTools {
             .child(tab("Console", Pane::Console))
             .child(tab("Network", Pane::Network))
             .child(tab("Debugger", Pane::Debugger))
+            .child(tab("History", Pane::History))
     }
 
     /// The tools' frame around a pane's header and body.
@@ -626,6 +603,45 @@ fn details(id: NodeId, node: &Node, tree: &Tree, app: &AppView) -> Vec<(String, 
     lines
 }
 
+/// What kind of change a mutation is, in a word or two.
+pub(crate) fn kind_of_change(mutation: &Mutation) -> &'static str {
+    match mutation {
+        Mutation::CreateNode { .. } => "create",
+        Mutation::SetText { .. } => "text",
+        Mutation::SetStyle { .. } => "style",
+        Mutation::SetStateStyle { .. } => "state style",
+        Mutation::SetSemantics { .. } => "semantics",
+        Mutation::SetDrawing { .. } => "drawing",
+        Mutation::SetLink { .. } => "link",
+        Mutation::AppendChild { .. } => "append",
+        Mutation::InsertBefore { .. } => "insert",
+        Mutation::Remove { .. } => "remove",
+        Mutation::Listen { .. } => "listen",
+        Mutation::Unlisten { .. } => "unlisten",
+    }
+}
+
+/// A commit summed up: how many of each kind of change, in the order they
+/// first appear.
+pub(crate) fn kinds_of(batch: &[Mutation]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for mutation in batch {
+        let name = kind_of_change(mutation);
+        match counts.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((name, 1)),
+        }
+    }
+    let kinds: Vec<String> = counts
+        .iter()
+        .map(|(name, count)| format!("{count} {name}"))
+        .collect();
+    match kinds.is_empty() {
+        true => "nothing changed".to_owned(),
+        false => kinds.join(", "),
+    }
+}
+
 impl Render for DevTools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pane == Pane::Network {
@@ -650,6 +666,12 @@ impl Render for DevTools {
         let detail = selected
             .and_then(|id| Some((id, app.tree.node(id)?)))
             .map(|(id, node)| details(id, node, &app.tree, app));
+        // What can be done to the chosen node, and what has been.
+        let chosen = selected.and_then(|id| Some((id, app.tree.node(id)?.clone())));
+        let traced = selected
+            .map(|id| app.history.changes_to(id))
+            .unwrap_or_default();
+        let in_the_past = app.shown_commit().is_some();
         let plural = |count: u64, one: &str| match count {
             1 => format!("1 {one}"),
             count => format!("{count} {one}s"),
@@ -763,6 +785,9 @@ impl Render for DevTools {
                                     .child(name),
                             )
                             .child(div().min_w_0().child(value))
+                    }))
+                    .children(chosen.map(|(id, node)| {
+                        self.node_tools(id, &node, traced, in_the_past, window, cx)
                     }));
                 div().flex().flex_1().min_h_0().child(tree).child(detail)
             }
@@ -770,6 +795,7 @@ impl Render for DevTools {
             Pane::Network => div(),
             Pane::Console => self.render_console(window, cx),
             Pane::Debugger => self.render_debugger(window, cx),
+            Pane::History => self.render_history(cx),
         };
 
         Self::frame(header, stopped, body.into_any_element())

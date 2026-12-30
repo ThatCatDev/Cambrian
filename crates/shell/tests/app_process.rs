@@ -111,8 +111,19 @@ impl AppProcess {
         }
     }
 
-    /// The next update, noting on the way anything apps asked to store.
+    /// The next update other than what an app is called for and its
+    /// session, which the tests about those ask for with `next_told`.
     fn next_spoken(&mut self) -> (InstanceId, AppUpdate) {
+        loop {
+            match self.next_told() {
+                (_, AppUpdate::Heard(_) | AppUpdate::Session(_)) => {}
+                other => return other,
+            }
+        }
+    }
+
+    /// The next update, noting on the way anything apps asked to store.
+    fn next_told(&mut self) -> (InstanceId, AppUpdate) {
         loop {
             match self.next_message() {
                 (FromApp::Update { instance }, payload) => {
@@ -520,6 +531,100 @@ fn a_page_closed_while_its_app_is_held_lets_go_of_it() {
             other => panic!("expected the second app's page, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn an_app_is_started_again_from_its_session_in_the_browser_and_outside_it() {
+    let mut process = AppProcess::spawn();
+    let url = "http://localhost/counter-rs.wasm";
+    process.start(1, &counter(), url);
+    let mut tree = Tree::new();
+    tree.apply(process.commit(1)).unwrap();
+    let node = node_labelled(&tree, "Add one");
+    for _ in 0..2 {
+        let event = Event::Click;
+        process.send(
+            ToApp::Event {
+                instance: 1,
+                node,
+                event,
+            },
+            &[],
+        );
+        tree.apply(process.commit(1)).unwrap();
+    }
+    assert_eq!(texts(&tree)[1], "2");
+
+    // Asked, the app says everything it has been told.
+    process.send(ToApp::TellSession { instance: 1 }, &[]);
+    let session = loop {
+        match process.next_told() {
+            (1, AppUpdate::Session(session)) => break *session.expect("a session"),
+            (1, _) => {}
+            other => panic!("expected the session, got {other:?}"),
+        }
+    };
+    assert_eq!(session.steps.len(), 3);
+    process.send(ToApp::Close { instance: 1 }, &[]);
+
+    // A second copy, sent the session before it starts, comes to the
+    // same page and carries on from there.
+    process.send(ToApp::Session { instance: 2 }, &session.to_file());
+    process.start(2, &counter(), url);
+    let mut again = Tree::new();
+    loop {
+        match process.next_spoken() {
+            (2, AppUpdate::Commit(batch)) => again.apply(batch).unwrap(),
+            (2, AppUpdate::Notice(notice)) => {
+                break assert!(notice.contains("told the 3 things"), "{notice}");
+            }
+            other => panic!("expected the app to catch up, got {other:?}"),
+        }
+    }
+    assert!(again == tree);
+    let event = Event::Click;
+    process.send(
+        ToApp::Event {
+            instance: 2,
+            node,
+            event,
+        },
+        &[],
+    );
+    again.apply(process.commit(2)).unwrap();
+    assert_eq!(texts(&again)[1], "3");
+
+    // Saved to a file, the session runs with no browser at all.
+    let directory = std::env::temp_dir().join(format!("session-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let (app, saved) = (directory.join("app.wasm"), directory.join("app.session"));
+    std::fs::write(&app, counter()).unwrap();
+    std::fs::write(&saved, session.to_file()).unwrap();
+    let run = |session: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_browser-app"))
+            .arg("replay")
+            .arg(&app)
+            .arg(session)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let output = run(&saved);
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("told 3 things"), "{printed}");
+    assert!(
+        printed.contains(&format!("a click on node {node}")),
+        "{printed}"
+    );
+    assert!(printed.contains("commit 3: "), "{printed}");
+    assert!(
+        printed.contains("text #") && printed.contains(" \"2\""),
+        "{printed}"
+    );
+    // What is not a session is refused.
+    assert!(!run(&app).status.success());
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[test]

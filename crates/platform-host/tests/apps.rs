@@ -46,9 +46,17 @@ impl Running {
     }
 
     fn next_update(&mut self) -> AppUpdate {
-        self.updates
-            .recv_timeout(Duration::from_secs(60))
-            .expect("the app should say something")
+        loop {
+            let update = self
+                .updates
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the app should say something");
+            // What it is called for, and its session when it stops, are
+            // for the tests about those.
+            if !matches!(update, AppUpdate::Heard(_) | AppUpdate::Session(_)) {
+                return update;
+            }
+        }
     }
 
     /// Waits for the next commit and applies it.
@@ -553,6 +561,7 @@ fn an_app_rendered_ahead_of_time_builds_the_same_page_from_what_it_was_told() {
     let mut built = Tree::new();
     loop {
         match received.recv_timeout(Duration::from_secs(60)).unwrap() {
+            AppUpdate::Heard(_) => {}
             AppUpdate::Commit(batch) => built.apply(batch).unwrap(),
             AppUpdate::Notice(text) => {
                 assert_eq!(
@@ -586,7 +595,7 @@ fn an_app_being_debugged_is_held_where_it_crashed_and_can_be_looked_into() {
     // It says what it says, and then it is held, not stopped.
     let pause = loop {
         match next() {
-            AppUpdate::Said(..) => {}
+            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
             AppUpdate::Paused(pause) => break pause,
             other => panic!("expected the app to be paused, got {other:?}"),
         }
@@ -642,7 +651,7 @@ fn an_app_being_debugged_is_held_where_it_crashed_and_can_be_looked_into() {
     assert_eq!(next(), AppUpdate::Resumed);
     loop {
         match next() {
-            AppUpdate::Said(..) => {}
+            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
             AppUpdate::Stopped(reason) => break assert!(reason.starts_with("The app stopped")),
             other => panic!("expected the app to stop, got {other:?}"),
         }
@@ -667,7 +676,7 @@ fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
     let mut tree = Tree::new();
     loop {
         match next() {
-            AppUpdate::Said(..) => {}
+            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
             AppUpdate::Commit(batch) => break tree.apply(batch).expect("a valid batch"),
             other => panic!("expected a commit, got {other:?}"),
         }
@@ -687,7 +696,7 @@ fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
     app.send_event(button.expect("the button"), Event::Click);
     let pause = loop {
         match next() {
-            AppUpdate::Said(..) => {}
+            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
             AppUpdate::Paused(pause) => break pause,
             other => panic!("expected the app to be paused, got {other:?}"),
         }
@@ -703,9 +712,80 @@ fn an_app_being_debugged_that_never_returns_is_held_where_it_was() {
     assert_eq!(next(), AppUpdate::Resumed);
     loop {
         match next() {
-            AppUpdate::Said(..) => {}
+            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_) => {}
             AppUpdate::Stopped(reason) => break assert!(reason.contains("stopped responding")),
             other => panic!("expected the app to stop, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn an_app_told_again_what_it_was_told_comes_to_where_it_was() {
+    let bytes = build("examples/counter-rs", "counter_rs.wasm");
+    let mut counter = Running::start(bytes.clone(), "http://localhost/counter-rs.wasm");
+    counter.commit();
+    let add = counter.node_labelled("Add one");
+    for _ in 0..3 {
+        counter.app.send_event(add, Event::Click);
+        counter.commit();
+    }
+    assert_eq!(counter.texts()[1], "3");
+
+    // Asked, it says everything it was told: its start and three clicks.
+    counter.app.ask_session();
+    let session = loop {
+        match counter.updates.recv_timeout(Duration::from_secs(60)) {
+            Ok(AppUpdate::Session(session)) => break *session.expect("a session"),
+            Ok(_) => {}
+            Err(_) => panic!("the app should say its session"),
+        }
+    };
+    assert_eq!(session.url, "http://localhost/counter-rs.wasm");
+    let heard: Vec<String> = session
+        .steps
+        .iter()
+        .map(|step| step.heard.summary())
+        .collect();
+    let click = format!("a click on node {add}");
+    assert_eq!(heard, ["the start", &click, &click, &click]);
+    // It survives being saved, and what is not a session is refused.
+    let saved = session.to_file();
+    assert_eq!(
+        platform_host::replay::Session::from_file(&saved),
+        Ok(session.clone())
+    );
+    assert!(platform_host::replay::Session::from_file(&saved[3..]).is_err());
+
+    // A fresh copy of the app, told the same, builds the same page.
+    let (sender, updates) = channel();
+    let url = "http://localhost/counter-rs.wasm".to_owned();
+    let host = move |update| {
+        let _ = sender.send(update);
+    };
+    let app = platform_host::start_from_session(bytes, url, host, session, false);
+    let mut again = Running {
+        app,
+        updates,
+        tree: Tree::new(),
+    };
+    let mut heard = Vec::new();
+    loop {
+        match again.updates.recv_timeout(Duration::from_secs(60)).unwrap() {
+            AppUpdate::Heard(what) => heard.push(what),
+            AppUpdate::Commit(batch) => again.tree.apply(batch).unwrap(),
+            AppUpdate::Notice(notice) => {
+                break assert_eq!(
+                    notice,
+                    "The app was started again and told the 4 things it had been told."
+                );
+            }
+            other => panic!("expected the replay, got {other:?}"),
+        }
+    }
+    assert_eq!(heard.len(), 4);
+    assert_eq!(again.texts(), counter.texts());
+    // And carries on from there.
+    again.app.send_event(add, Event::Click);
+    again.commit();
+    assert_eq!(again.texts()[1], "4");
 }

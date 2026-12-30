@@ -60,6 +60,14 @@ pub enum ToApp {
     /// The answer to a request an app made. The payload is an encoded
     /// `Result<Response, String>`.
     Response { instance: InstanceId, id: u32 },
+    /// Everything an app was told the last time it ran, sent before the
+    /// app, which is then started by being told it all again
+    /// ([`crate::start_from_session`]). The payload is the session as a
+    /// file ([`crate::replay::Session::to_file`]).
+    Session { instance: InstanceId },
+    /// Asks an app for everything it has been told
+    /// ([`crate::AppUpdate::Session`]).
+    TellSession { instance: InstanceId },
     /// Something for an app that is being debugged and is paused.
     Debug {
         instance: InstanceId,

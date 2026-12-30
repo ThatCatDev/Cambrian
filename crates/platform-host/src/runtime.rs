@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
-use crate::replay::{Inputs, MAX_ANSWERS, Recording};
+use crate::replay::{Heard, Inputs, MAX_ANSWERS, MAX_SESSION, Recording, Session, Step};
 use crate::tree::{Mutation, NodeId};
 use crate::{DrawCommand, Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
 
@@ -83,6 +83,13 @@ pub enum AppUpdate {
     Memory(MemoryPart),
     /// A paused app goes on.
     Resumed,
+    /// The app is about to be called for this, said in a few words. What
+    /// it commits until the next of these comes of it.
+    Heard(String),
+    /// Everything the app has been told since it started, as asked for
+    /// ([`AppHandle::ask_session`]) or because the app is about to stop.
+    /// `None` if that was more than is kept.
+    Session(Option<Box<Session>>),
 }
 
 /// Where an app that is being debugged was stopped, and what could be seen
@@ -201,6 +208,8 @@ enum Input {
     /// Events from before the app started, oldest first.
     Kept(Vec<(NodeId, Event)>),
     Response(u32, Result<Response, String>),
+    /// The browser asks for the session so far.
+    TellSession,
 }
 
 /// A running app. Dropping this ends it.
@@ -214,6 +223,12 @@ impl AppHandle {
     /// is not being debugged or is not paused.
     pub fn send_debug(&self, command: DebugCommand) {
         let _ = self.debug.send(command);
+    }
+
+    /// Asks for everything the app has been told ([`AppUpdate::Session`]).
+    /// An app that has stopped has already said.
+    pub fn ask_session(&self) {
+        let _ = self.inputs.send(Input::TellSession);
     }
 
     /// Queues an event for the app. Has no effect once the app has stopped.
@@ -246,7 +261,22 @@ pub fn start_replaying(
     host: impl AppHost,
     recording: Option<Recording>,
 ) -> AppHandle {
-    start_with(bytes, url, host, recording, false)
+    start_with(bytes, url, host, recording, None, false)
+}
+
+/// Starts an app and tells it, in order, everything in `session`: what it
+/// was told the last time, so that it comes to where it was. The requests
+/// it makes on the way are answered from the session and not made again;
+/// those the session has no answer for are made once it has caught up.
+/// From there it carries on as any app.
+pub fn start_from_session(
+    bytes: Vec<u8>,
+    url: String,
+    host: impl AppHost,
+    session: Session,
+    debug: bool,
+) -> AppHandle {
+    start_with(bytes, url, host, None, Some(session), debug)
 }
 
 /// Starts an app as [`start`] does, to be debugged: it is compiled so that
@@ -254,7 +284,7 @@ pub fn start_replaying(
 /// goes wrong it is paused where it is ([`AppUpdate::Paused`]) instead of
 /// being stopped at once.
 pub fn start_debugging(bytes: Vec<u8>, url: String, host: impl AppHost) -> AppHandle {
-    start_with(bytes, url, host, None, true)
+    start_with(bytes, url, host, None, None, true)
 }
 
 fn start_with(
@@ -262,6 +292,7 @@ fn start_with(
     url: String,
     host: impl AppHost,
     recording: Option<Recording>,
+    session: Option<Session>,
     debug: bool,
 ) -> AppHandle {
     let (inputs, queue) = channel();
@@ -275,7 +306,14 @@ fn start_with(
             Err((host, error)) => return host.update(AppUpdate::Stopped(error)),
         };
         drop(bytes);
-        let mut result = app.call(Call::Init(&url));
+        app.store.data_mut().session = Some((Session::default(), 0));
+        if let Some((session, _)) = &mut app.store.data_mut().session {
+            session.url = url.clone();
+        }
+        let mut result = match session {
+            Some(session) => app.replay(&url, session),
+            None => app.call(Call::Init(&url)),
+        };
         // Starting includes hearing the answers that were recorded. Each is
         // given once, so this ends.
         while result.is_ok()
@@ -316,10 +354,21 @@ fn start_with(
                     state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
                     app.call(Call::Response(id, &response))
                 }
+                Input::TellSession => {
+                    let state = app.store.data();
+                    let session = state.session.as_ref().map(|(session, _)| session.clone());
+                    state.host.update(AppUpdate::Session(session.map(Box::new)));
+                    Ok(())
+                }
             };
         }
         if let Err(error) = result {
-            app.store.data().host.update(AppUpdate::Stopped(error));
+            // Nobody can ask it once it has stopped, and what led up to
+            // its stopping is what is most wanted.
+            let state = app.store.data_mut();
+            let session = state.session.take().map(|(session, _)| Box::new(session));
+            state.host.update(AppUpdate::Session(session));
+            state.host.update(AppUpdate::Stopped(error));
         }
     };
     let spawned = std::thread::Builder::new().name("app".into()).spawn(run);
@@ -434,6 +483,20 @@ pub(crate) struct State {
     /// Requests answered from a recording, waiting to be given to the app.
     replayed: VecDeque<(u32, Result<Response, String>)>,
     output: Output,
+    /// Everything the app has been told and how much that weighs, while
+    /// it is being written down.
+    session: Option<(Session, usize)>,
+    /// What the app was given during the call it is in.
+    given: Step,
+    /// While a session is replayed: what the app finds when it reads its
+    /// store, and the requests it has made that are yet to be answered.
+    replaying: Option<Replaying>,
+}
+
+#[derive(Default)]
+struct Replaying {
+    storage: VecDeque<Option<Vec<u8>>>,
+    asked: Vec<(u32, Request)>,
 }
 
 /// What the app has printed and not yet finished a line of, and how much it
@@ -572,6 +635,9 @@ impl RunningApp {
             answers,
             replayed: VecDeque::new(),
             output: Output::default(),
+            session: None,
+            given: Step::new(Heard::Start),
+            replaying: None,
         };
         // Which compiler made the app decides which engine it runs on. An
         // app to be debugged is compiled for that every time: its code is
@@ -629,6 +695,25 @@ impl RunningApp {
 
     /// Calls into the app with a fresh allowance of fuel.
     fn call(&mut self, call: Call<'_>) -> Result<(), String> {
+        let state = self.store.data_mut();
+        // Only what is needed to tell it again, and only while that is
+        // still being kept.
+        let heard = match &call {
+            Call::Init(_) => Heard::Start,
+            Call::Event(node, event) => Heard::Event(*node, (*event).clone()),
+            Call::Response(id, Ok(response)) if state.session.is_none() => {
+                // Its status is all that is said of it.
+                let response = Response {
+                    status: response.status,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                };
+                Heard::Response(*id, Ok(response))
+            }
+            Call::Response(id, response) => Heard::Response(*id, (*response).clone()),
+        };
+        state.host.update(AppUpdate::Heard(heard.summary()));
+        state.given = Step::new(heard);
         let _ = self.store.set_fuel(FUEL_PER_CALL);
         self.store.set_epoch_deadline(TICKS_PER_CALL);
         let (app, store) = (&self.app, &mut self.store);
@@ -644,7 +729,74 @@ impl RunningApp {
         });
         let state = self.store.data_mut();
         state.finish_lines();
+        let step = std::mem::replace(&mut state.given, Step::new(Heard::Start));
+        if let Some((session, weight)) = &mut state.session {
+            *weight += step.weight();
+            match *weight <= MAX_SESSION {
+                true => session.steps.push(step),
+                // Half a session cannot be replayed, so none is kept.
+                false => state.session = None,
+            }
+        }
         result.map_err(|error| describe(&error, state))
+    }
+
+    /// Tells the app everything in `session`, as it was told before.
+    fn replay(&mut self, url: &str, session: Session) -> Result<(), String> {
+        self.store.data_mut().replaying = Some(Replaying::default());
+        let mut steps = session.steps.into_iter().peekable();
+        // However the session begins, the app has to be started.
+        if !matches!(steps.peek().map(|step| &step.heard), Some(Heard::Start)) {
+            self.call(Call::Init(url))?;
+        }
+        let (mut told, mut skipped) = (0, 0);
+        for step in steps {
+            let state = self.store.data_mut();
+            let recording = Recording {
+                random: step.random,
+                clock: step.clock,
+                answers: Vec::new(),
+            };
+            state.answers = Inputs::replaying_from(recording, state.answers.clock_ahead());
+            let replaying = state.replaying.get_or_insert_default();
+            replaying.storage = step.storage.into();
+            match step.heard {
+                Heard::Start => self.call(Call::Init(url))?,
+                Heard::Event(node, event) => self.call(Call::Event(node, &event))?,
+                Heard::Response(id, response) => {
+                    // An app that has changed may not have asked.
+                    let asked = &mut replaying.asked;
+                    let Some(at) = asked.iter().position(|(asked, _)| *asked == id) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    asked.remove(at);
+                    state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
+                    self.call(Call::Response(id, &response))?;
+                }
+            }
+            told += 1;
+        }
+        // From here on it is told what is so now.
+        let state = self.store.data_mut();
+        state.answers.go_live();
+        let asked = state.replaying.take().map(|replaying| replaying.asked);
+        for (id, request) in asked.unwrap_or_default() {
+            state.host.fetch(id, request);
+        }
+        let mut notice = match told {
+            1 => "The app was started again and told the one thing it had been told.".to_owned(),
+            told => {
+                format!("The app was started again and told the {told} things it had been told.")
+            }
+        };
+        if skipped > 0 {
+            notice.push_str(&format!(
+                " {skipped} answers were left out: it no longer made the requests they were for."
+            ));
+        }
+        state.host.update(AppUpdate::Notice(notice));
+        Ok(())
     }
 }
 
@@ -693,10 +845,15 @@ fn random_bytes(
     store: &mut wasmtime::StoreContextMut<'_, State>,
     bytes: &mut [u8],
 ) -> wasmtime::Result<()> {
-    let answers = &mut store.data_mut().answers;
-    answers
+    let state = store.data_mut();
+    state
+        .answers
         .random(bytes)
-        .map_err(|error| wasmtime::format_err!("{error}"))
+        .map_err(|error| wasmtime::format_err!("{error}"))?;
+    if state.session.is_some() {
+        state.given.random.extend_from_slice(bytes);
+    }
+    Ok(())
 }
 
 /// Provides the time since the app started, to the millisecond. Language
@@ -711,7 +868,11 @@ fn add_elapsed_time(linker: &mut Linker<State>, component: &Component) -> wasmti
     clock.func_wrap("now", |mut store, ()| {
         let state = store.data_mut();
         let elapsed = state.started.elapsed().as_nanos() as u64;
-        Ok((state.answers.clock(elapsed / MILLISECOND * MILLISECOND),))
+        let read = state.answers.clock(elapsed / MILLISECOND * MILLISECOND);
+        if state.session.is_some() {
+            state.given.clock.push(read);
+        }
+        Ok((read,))
     })?;
     clock.func_wrap("resolution", |_, ()| Ok((MILLISECOND,)))?;
     Ok(())
@@ -1048,7 +1209,12 @@ impl http::Host for State {
             return Ok(());
         }
         self.requests_in_flight += 1;
-        self.host.fetch(id, request);
+        // While a session is replayed nothing is asked of the network: the
+        // answer is in the session, or the request is made afterwards.
+        match &mut self.replaying {
+            Some(replaying) => replaying.asked.push((id, request)),
+            None => self.host.fetch(id, request),
+        }
         Ok(())
     }
 }
@@ -1071,7 +1237,17 @@ impl console::Host for State {
 
 impl storage::Host for State {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<Vec<u8>>> {
-        Ok(self.host.storage_get(&key))
+        // In a replay it finds what it found then, for as long as it asks
+        // as often as it did.
+        let recorded = self
+            .replaying
+            .as_mut()
+            .and_then(|replaying| replaying.storage.pop_front());
+        let found = recorded.unwrap_or_else(|| self.host.storage_get(&key));
+        if self.session.is_some() {
+            self.given.storage.push(found.clone());
+        }
+        Ok(found)
     }
 
     fn set(&mut self, key: String, value: Vec<u8>) -> wasmtime::Result<Result<(), String>> {
@@ -1126,6 +1302,9 @@ mod tests {
             answers: Inputs::live(),
             replayed: VecDeque::new(),
             output: Output::default(),
+            session: None,
+            given: Step::new(Heard::Start),
+            replaying: None,
         };
         // A line is passed on when it ends, however it was written.
         state.wrote(0, b"one\ntw");

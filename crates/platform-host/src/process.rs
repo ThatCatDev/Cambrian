@@ -481,6 +481,8 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     let mut apps: HashMap<InstanceId, AppHandle> = HashMap::new();
     // Documents that are still arriving, or waiting for their app.
     let mut documents: HashMap<InstanceId, Document> = HashMap::new();
+    // Sessions for apps that are about to be started.
+    let mut sessions: HashMap<InstanceId, crate::replay::Session> = HashMap::new();
     // This process has no files: what it compiles, the browser keeps.
     let keeper = browser.clone();
     crate::code::on_compiled(move |key, code| {
@@ -508,16 +510,22 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     browser: browser.clone(),
                     storage: storage.clone(),
                 };
-                match program {
-                    Program::App => {
+                let session = sessions.remove(&instance);
+                match (program, session) {
+                    (Program::App | Program::AppDebugged, Some(session)) => {
+                        let debug = program == Program::AppDebugged;
+                        let app = crate::start_from_session(payload, url, host, session, debug);
+                        apps.insert(instance, app);
+                    }
+                    (Program::App, None) => {
                         apps.insert(instance, start(payload, url, host));
                     }
-                    Program::AppDebugged => {
+                    (Program::AppDebugged, None) => {
                         apps.insert(instance, crate::start_debugging(payload, url, host));
                     }
                     // Read here, where a flaw in the reading could reach
                     // nothing, and shown piece by piece as it arrives.
-                    Program::Document(format) => {
+                    (Program::Document(format), _) => {
                         let mut reader = Reader::new(format);
                         let read = reader.feed(&payload);
                         let mut document = Document {
@@ -645,6 +653,18 @@ fn serve(socket: UnixStream) -> io::Result<()> {
                     about = Some((instance, document));
                 }
             }
+            ToApp::Session { instance } => {
+                // One that cannot be read is left out, and the app starts
+                // as any app does.
+                if let Ok(session) = crate::replay::Session::from_file(&payload) {
+                    sessions.insert(instance, session);
+                }
+            }
+            ToApp::TellSession { instance } => {
+                if let Some(app) = apps.get(&instance) {
+                    app.ask_session();
+                }
+            }
             ToApp::Debug { instance, command } => {
                 if let Some(app) = apps.get(&instance) {
                     app.send_debug(command);
@@ -665,4 +685,124 @@ fn serve(socket: UnixStream) -> io::Result<()> {
             }
         }
     }
+}
+
+/// `browser-app replay <app> <session>`: starts the app in the file `app`
+/// and tells it everything in the saved session, with no browser, no
+/// window and no network, and says what it did: for a report of what went
+/// wrong on somebody else's machine, or as a test.
+///
+/// The app is as confined as in the browser: both files are read before
+/// anything of theirs is looked at, and then the sandbox is entered. What
+/// the app stores goes nowhere, and what it found in its store is what the
+/// session says it found. Requests it makes that the session has no
+/// answer for are named and left unanswered.
+///
+/// The exit status says whether the app got to the end of the session.
+pub fn replay(app: &str, session: &str) -> ExitCode {
+    let read = |path: &str| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
+    let files = read(app).and_then(|bytes| Ok((bytes, read(session)?)));
+    let (bytes, saved) = match files {
+        Ok(files) => files,
+        Err(error) => {
+            eprintln!("browser-app: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match sandbox::enter(sandbox::Profile::App) {
+        Ok(()) | Err(sandbox::Error::Unsupported) => {}
+        Err(error) => {
+            eprintln!("browser-app: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let session = match crate::replay::Session::from_file(&saved) {
+        Ok(session) => session,
+        Err(error) => {
+            eprintln!("browser-app: {session}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    /// Passes on what the app does, and takes what it stores.
+    struct Watch(Mutex<std::sync::mpsc::Sender<Told>>);
+    enum Told {
+        Update(AppUpdate),
+        Asked(Request),
+    }
+    impl Watch {
+        fn tell(&self, told: Told) {
+            let _ = lock(&self.0).send(told);
+        }
+    }
+    impl AppHost for Watch {
+        fn update(&self, update: AppUpdate) {
+            self.tell(Told::Update(update));
+        }
+        fn fetch(&self, _id: u32, request: Request) {
+            self.tell(Told::Asked(request));
+        }
+        fn storage_set(&self, _key: String, _value: Vec<u8>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let url = session.url.clone();
+    let steps = session.steps.len();
+    println!("{url}, told {steps} things:");
+    let (sender, told) = std::sync::mpsc::channel();
+    let host = Watch(Mutex::new(sender));
+    let _app = crate::start_from_session(bytes, url, host, session, false);
+    let mut tree = Tree::new();
+    let (mut step, mut commits) = (0, 0);
+    let stopped = loop {
+        let Ok(next) = told.recv() else {
+            break Some("The app went away.".to_owned());
+        };
+        match next {
+            Told::Update(AppUpdate::Heard(cause)) => {
+                step += 1;
+                println!("{step:>4}  {cause}");
+            }
+            Told::Update(AppUpdate::Commit(batch)) => {
+                commits += 1;
+                println!("        commit {commits}: {} changes", batch.len());
+                if let Err(error) = tree.apply(batch) {
+                    break Some(format!("The app was stopped: {error}."));
+                }
+            }
+            Told::Update(AppUpdate::Said(voice, text)) => {
+                let voice = format!("{voice:?}").to_lowercase();
+                println!("        {voice}: {text}");
+            }
+            Told::Asked(request) => {
+                println!("        asks for {} and is not answered", request.url);
+            }
+            Told::Update(AppUpdate::Stopped(reason)) => break Some(reason),
+            // The session is told: this is where it ends.
+            Told::Update(AppUpdate::Notice(_)) => break None,
+            Told::Update(_) => {}
+        }
+    };
+    // Requests made at the very end are said just after.
+    while let Ok(Told::Asked(request)) = told.recv_timeout(std::time::Duration::from_millis(50)) {
+        println!("        asks for {} and is not answered", request.url);
+    }
+    if let Some(reason) = stopped {
+        println!("{reason}");
+        return ExitCode::FAILURE;
+    }
+    println!("It ends with this page, of {} nodes:", tree.len());
+    let mut stack = vec![(crate::ROOT, 0)];
+    while let Some((id, depth)) = stack.pop() {
+        let Some(node) = tree.node(id) else { continue };
+        let kind = format!("{:?}", node.kind).to_lowercase();
+        let text = match node.text.is_empty() {
+            true => String::new(),
+            false => format!(" {:?}", node.text),
+        };
+        println!("{:indent$}{kind} #{id}{text}", "", indent = 2 + depth * 2);
+        stack.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
+    }
+    ExitCode::SUCCESS
 }

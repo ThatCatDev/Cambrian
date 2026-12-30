@@ -8,6 +8,8 @@ mod console_pane;
 mod debugger_pane;
 mod devtools;
 mod find;
+mod history;
+mod history_pane;
 pub mod network;
 mod network_pane;
 mod select;
@@ -79,6 +81,27 @@ pub struct ConnectionLost;
 pub struct DebugWanted(pub bool);
 
 impl gpui::EventEmitter<DebugWanted> for AppView {}
+
+/// The developer tools ask for the app to be fetched and started again and
+/// told everything in this session, so that it comes back to where it is.
+pub struct ReplayWanted(pub platform_host::replay::Session);
+
+impl gpui::EventEmitter<ReplayWanted> for AppView {}
+
+/// What a session that has been asked for is wanted for.
+pub(crate) enum SessionFor {
+    /// To be written to this file.
+    Saving(std::path::PathBuf),
+    /// To start the app again with.
+    StartingAgain,
+}
+
+/// A commit from before, shown in place of the page as it is now.
+struct Past {
+    number: u64,
+    /// The page as it is now, which goes on changing out of sight.
+    now: Tree,
+}
 
 impl gpui::EventEmitter<ConnectionLost> for AppView {}
 
@@ -169,6 +192,24 @@ pub struct AppView {
     pauses: u64,
     /// The part of a paused app's memory that was asked for last.
     memory: Option<platform_host::MemoryPart>,
+    /// Every commit, for the developer tools to go back through.
+    history: history::History,
+    /// What the app was last called for, in a few words.
+    cause: String,
+    /// Which earlier commit is being shown, if one is.
+    past: Option<Past>,
+    /// Asks the app for everything it has been told.
+    ask_session: Box<dyn Fn()>,
+    /// What the session is wanted for, when it comes.
+    session_for: Vec<SessionFor>,
+    /// The session a stopped app left.
+    session: Option<platform_host::replay::Session>,
+    /// An earlier commit to show as soon as there is a later one.
+    show_when_passed: Option<u64>,
+    /// How many of the server's changes have come since the last commit.
+    changes_heard: u32,
+    /// What came of the last session asked for, for the tools to show.
+    session_said: Option<String>,
     /// When the page was opened, which the journal's times count from.
     opened: std::time::Instant,
     /// How many commits the app has made.
@@ -247,6 +288,15 @@ impl AppView {
             pause: None,
             pauses: 0,
             memory: None,
+            history: history::History::new(),
+            cause: "the start".to_owned(),
+            past: None,
+            ask_session: Box::new(|| {}),
+            session_for: Vec::new(),
+            session: None,
+            session_said: None,
+            show_when_passed: None,
+            changes_heard: 0,
             opened: std::time::Instant::now(),
             commits: 0,
             inspected: None,
@@ -257,6 +307,11 @@ impl AppView {
 
     /// Sends the app an event, noting it for the developer tools.
     fn send(&mut self, id: NodeId, event: Event) {
+        // The page as it was is only looked at: the app is where it is
+        // now, and what is done to an old page would mean nothing to it.
+        if self.past.is_some() {
+            return;
+        }
         self.note(devtools::Entry::event(id, &event));
         (self.send_event)(id, event);
     }
@@ -273,6 +328,118 @@ impl AppView {
     pub fn set_debugger(&mut self, debugged: bool, send: Box<dyn Fn(platform_host::DebugCommand)>) {
         self.debugging = Some(debugged);
         self.send_debug = send;
+    }
+
+    /// Says how the app is asked for everything it has been told.
+    pub fn set_session_asker(&mut self, ask: Box<dyn Fn()>) {
+        self.ask_session = ask;
+    }
+
+    /// Sends the app an event as if the page had: from the developer tools.
+    pub(crate) fn send_from_tools(&mut self, id: NodeId, event: Event, cx: &mut Context<Self>) {
+        if matches!(event, Event::TextChanged(_)) {
+            // What is typed is the browser's to hold, as when it is typed.
+            if let Event::TextChanged(text) = &event {
+                self.tree.set_input_text(id, text.clone());
+            }
+        }
+        self.send(id, event);
+        cx.notify();
+    }
+
+    /// Shows the page as it was after commit `number` as soon as the app
+    /// has committed again after it: `--at-commit` on the command line.
+    pub fn show_commit_once_passed(&mut self, number: u64) {
+        self.show_when_passed = Some(number);
+    }
+
+    /// Which earlier commit is shown in place of the page, if one is.
+    pub(crate) fn shown_commit(&self) -> Option<u64> {
+        self.past.as_ref().map(|past| past.number)
+    }
+
+    /// Shows the page as it was after commit `number`, or with `None` as
+    /// it is now. A commit no longer kept changes nothing.
+    pub fn show_commit(&mut self, number: Option<u64>, cx: &mut Context<Self>) {
+        let then = match number {
+            // The newest commit is the page as it is now.
+            Some(number) if number < self.commits || self.stopped.is_some() => {
+                match self.history.tree_at(number) {
+                    Some(tree) => Some((number, tree)),
+                    None => return,
+                }
+            }
+            _ => None,
+        };
+        let now = match self.past.take() {
+            Some(past) => past.now,
+            None => std::mem::replace(&mut self.tree, Tree::new()),
+        };
+        match then {
+            Some((number, tree)) => {
+                self.tree = tree;
+                self.past = Some(Past { number, now });
+            }
+            None => self.tree = now,
+        }
+        self.tree_changed();
+        cx.notify();
+    }
+
+    /// Has the app fetched and started again and told what it has been
+    /// told, so that it comes back to where it is ([`ReplayWanted`]).
+    /// Nothing happens for a document, which runs nothing.
+    pub fn start_again(&mut self, cx: &mut Context<Self>) {
+        if self.debugging.is_some() {
+            self.want_session(SessionFor::StartingAgain, cx);
+        }
+    }
+
+    /// Asks for everything the app has been told, for `purpose`.
+    pub(crate) fn want_session(&mut self, purpose: SessionFor, cx: &mut Context<Self>) {
+        self.session_for.push(purpose);
+        match (&self.stopped, self.session.clone()) {
+            // A stopped app said as it went.
+            (Some(_), session) => self.session_came(session, cx),
+            (None, _) => (self.ask_session)(),
+        }
+    }
+
+    /// Does with a session what it was asked for.
+    fn session_came(
+        &mut self,
+        session: Option<platform_host::replay::Session>,
+        cx: &mut Context<Self>,
+    ) {
+        for purpose in std::mem::take(&mut self.session_for) {
+            let said = match (&session, purpose) {
+                (None, _) => {
+                    "The app has been told more than is kept, so there is no session of it."
+                        .to_owned()
+                }
+                (Some(session), SessionFor::Saving(path)) => {
+                    match std::fs::write(&path, session.to_file()) {
+                        Ok(()) => format!("Session saved to {}", path.display()),
+                        Err(error) => format!("The session was not saved: {error}"),
+                    }
+                }
+                (Some(session), SessionFor::StartingAgain) => {
+                    cx.emit(ReplayWanted(session.clone()));
+                    "Starting the app again.".to_owned()
+                }
+            };
+            self.note(devtools::Entry::notice(&said));
+            self.session_said = Some(said);
+        }
+        cx.notify();
+    }
+
+    /// The page as it is now, whichever is shown.
+    fn now(&mut self) -> &mut Tree {
+        match &mut self.past {
+            Some(past) => &mut past.now,
+            None => &mut self.tree,
+        }
     }
 
     /// Empties the developer tools' console.
@@ -407,35 +574,71 @@ impl AppView {
             AppUpdate::Commit(batch) => {
                 self.commits += 1;
                 self.note(devtools::Entry::commit(self.commits, &batch));
-                if let Err(error) = self.tree.apply(batch) {
+                let at = self.opened.elapsed();
+                self.history
+                    .push(self.commits, at, &self.cause, &batch, false);
+                if let Err(error) = self.now().apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
-                self.tree_changed();
+                // An earlier page being looked at stays as it is.
+                if self.past.is_none() {
+                    self.tree_changed();
+                }
+                self.changes_heard = 0;
+                if self
+                    .show_when_passed
+                    .is_some_and(|number| number < self.commits)
+                {
+                    let number = self.show_when_passed.take();
+                    self.show_commit(number, cx);
+                }
             }
             AppUpdate::Takeover(batch) => {
                 self.commits += 1;
                 self.note(devtools::Entry::takeover(&batch));
+                let at = self.opened.elapsed();
+                self.history
+                    .push(self.commits, at, "the page's app taking over", &batch, true);
                 // The page is built anew in one go. What the browser holds
                 // about a node (where it is scrolled to, what was typed in
                 // it) stays with the node of the same number.
-                let before = std::mem::replace(&mut self.tree, Tree::new());
-                if let Err(error) = self.tree.apply(batch) {
+                let before = std::mem::replace(self.now(), Tree::new());
+                if let Err(error) = self.now().apply(batch) {
                     self.stop(format!("The app was stopped: {error}."));
                 }
                 // What the app built differently from the page it took
                 // over is what the page got wrong.
-                for difference in devtools::differences(&before, &self.tree) {
+                for difference in devtools::differences(&before, self.now()) {
                     self.note(devtools::Entry::notice(&difference));
                 }
                 for (id, node) in before.nodes() {
                     if node.kind == NodeKind::TextInput {
-                        self.tree.set_input_text(id, node.text.clone());
+                        self.now().set_input_text(id, node.text.clone());
                     }
                 }
-                self.tree_changed();
+                if self.past.is_none() {
+                    self.tree_changed();
+                }
+            }
+            AppUpdate::Heard(cause) => self.cause = cause,
+            AppUpdate::Session(session) => {
+                let session = session.map(|session| *session);
+                self.session = session.clone();
+                self.session_came(session, cx);
             }
             AppUpdate::Notice(text) => self.note(devtools::Entry::notice(&text)),
-            AppUpdate::Said(voice, text) => self.note(devtools::Entry::said(voice, &text)),
+            AppUpdate::Said(voice, text) => {
+                // A live page's commits come of what its server sent.
+                if voice == platform_host::Voice::Change {
+                    self.cause = match self.changes_heard {
+                        0 => format!("the server sending `{text}`"),
+                        1 => format!("{} and more", self.cause),
+                        _ => std::mem::take(&mut self.cause),
+                    };
+                    self.changes_heard += 1;
+                }
+                self.note(devtools::Entry::said(voice, &text));
+            }
             AppUpdate::Paused(pause) => {
                 self.note(devtools::Entry::notice(&format!(
                     "The app is held where it is, in the Debugger. {}",
@@ -514,8 +717,10 @@ impl AppView {
         self.inspected_bounds = None;
         self.picking = false;
         self.stopped = Some(reason);
-        // Nothing more goes to the app, and what it drew is discarded.
+        // Nothing more goes to the app, and what it drew is discarded. The
+        // pages it made before can still be gone back to.
         self.send_event = Box::new(|_, _| {});
+        self.past = None;
         self.tree = Tree::new();
         self.input_focus.clear();
         self.surface_bounds.clear();
@@ -1136,14 +1341,35 @@ impl Render for AppView {
                     });
                 }),
             );
-        match &self.stopped {
+        // An earlier page is shown even of an app that has since stopped.
+        match self.stopped.as_ref().filter(|_| self.past.is_none()) {
             Some(reason) => page
                 .flex()
                 .items_center()
                 .justify_center()
                 .p_8()
                 .child(SharedString::from(reason.clone())),
-            None => page.children(self.render_node(ROOT, 0, window, cx)),
+            None => {
+                let past = self.shown_commit();
+                page.relative()
+                    .children(self.render_node(ROOT, 0, window, cx))
+                    .children(past.map(|number| {
+                        // Over the page, so that it is not taken for now.
+                        div()
+                            .absolute()
+                            .top_2()
+                            .right_2()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(gpui::rgb(0x264f78))
+                            .text_color(gpui::white())
+                            .text_size(window.rem_size() * 0.8)
+                            .child(format!(
+                                "The page as it was after commit {number}. Nothing done here is passed on."
+                            ))
+                    }))
+            }
         }
     }
 }
@@ -2343,5 +2569,152 @@ mod tests {
         harness.commit(batch);
         assert_eq!(harness.stopped(), None);
         harness.click_middle();
+    }
+
+    /// A page of one line of text that listens for clicks.
+    fn a_line(text: &str) -> Vec<Mutation> {
+        let mut batch = filling(NodeKind::Text);
+        batch.push(Mutation::SetText {
+            id: 1,
+            text: text.into(),
+        });
+        batch.push(Mutation::Listen {
+            id: 1,
+            kind: EventKind::Click,
+        });
+        batch
+    }
+
+    fn rewrite(text: &str) -> Vec<Mutation> {
+        vec![Mutation::SetText {
+            id: 1,
+            text: text.into(),
+        }]
+    }
+
+    #[gpui::test]
+    fn an_earlier_page_is_shown_without_the_app_hearing_of_it(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(a_line("one"));
+        let heard = AppUpdate::Heard("a click on node 1".into());
+        harness.updates.unbounded_send(heard).unwrap();
+        harness.commit(rewrite("two"));
+        harness.commit(rewrite("three"));
+
+        // Back to the first commit: the page is as it was.
+        let view = harness.view.clone();
+        view.update(harness.cx, |view, cx| view.show_commit(Some(1), cx));
+        assert_eq!(harness.text_of(1), "one");
+        // What is done to it goes nowhere.
+        harness.click_middle();
+        assert_eq!(harness.events(), []);
+        // The app runs on meanwhile, out of sight.
+        harness.commit(rewrite("four"));
+        assert_eq!(harness.text_of(1), "one");
+        view.update(harness.cx, |view, cx| view.show_commit(Some(2), cx));
+        assert_eq!(harness.text_of(1), "two");
+        // Back to now: everything it has done since is there, and it
+        // hears again.
+        view.update(harness.cx, |view, cx| view.show_commit(None, cx));
+        assert_eq!(harness.text_of(1), "four");
+        harness.click_middle();
+        assert_eq!(harness.events(), [(1, Event::Click)]);
+        // The newest commit is now, not the past.
+        view.update(harness.cx, |view, cx| view.show_commit(Some(4), cx));
+        assert_eq!(
+            view.read_with(harness.cx, |view, _| view.shown_commit()),
+            None
+        );
+
+        // Each commit is traced to what the app had just been told.
+        let traced = view.read_with(harness.cx, |view, _| view.history.changes_to(1));
+        let causes: Vec<(u64, &str)> = traced
+            .iter()
+            .map(|change| (change.number, change.cause.as_str()))
+            .collect();
+        assert_eq!(
+            causes,
+            [
+                (4, "a click on node 1"),
+                (3, "a click on node 1"),
+                (2, "a click on node 1"),
+                (1, "the start"),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_stopped_app_s_earlier_pages_can_still_be_looked_at(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(a_line("one"));
+        harness.commit(rewrite("two"));
+        let stopped = AppUpdate::Stopped("It crashed.".into());
+        harness.updates.unbounded_send(stopped).unwrap();
+        harness.cx.run_until_parked();
+        assert!(harness.stopped().is_some());
+        let view = harness.view.clone();
+        // Even the last one, which is no longer what is shown.
+        view.update(harness.cx, |view, cx| view.show_commit(Some(2), cx));
+        assert_eq!(harness.text_of(1), "two");
+        view.update(harness.cx, |view, cx| view.show_commit(None, cx));
+        assert!(view.read_with(harness.cx, |view, _| view.tree.node(1).is_none()));
+    }
+
+    #[gpui::test]
+    fn starting_again_asks_the_app_for_its_session_and_passes_it_on(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let asked = Rc::new(RefCell::new(0));
+        let wanted = Rc::new(RefCell::new(Vec::new()));
+        let view = harness.view.clone();
+        let _subscription = harness.cx.update(|_, cx| {
+            let record = wanted.clone();
+            cx.subscribe(&view, move |_, replay: &ReplayWanted, _| {
+                record.borrow_mut().push(replay.0.clone());
+            })
+        });
+        harness.commit(a_line("one"));
+        // A document runs nothing, so there is nothing to start again.
+        view.update(harness.cx, |view, cx| view.start_again(cx));
+        assert!(view.read_with(harness.cx, |view, _| view.session_for.is_empty()));
+
+        view.update(harness.cx, |view, cx| {
+            let count = asked.clone();
+            view.set_session_asker(Box::new(move || *count.borrow_mut() += 1));
+            view.set_debugger(false, Box::new(|_| {}));
+            view.start_again(cx);
+        });
+        assert_eq!(*asked.borrow(), 1);
+        assert!(wanted.borrow().is_empty());
+        // When the app answers, the session goes to whoever starts apps.
+        let session = platform_host::replay::Session {
+            url: "http://localhost/app.wasm".into(),
+            steps: Vec::new(),
+        };
+        let answer = AppUpdate::Session(Some(Box::new(session.clone())));
+        harness.updates.unbounded_send(answer).unwrap();
+        harness.cx.run_until_parked();
+        assert_eq!(wanted.take(), [session]);
+
+        // An app told more than is kept has no session to start from.
+        view.update(harness.cx, |view, cx| view.start_again(cx));
+        harness
+            .updates
+            .unbounded_send(AppUpdate::Session(None))
+            .unwrap();
+        harness.cx.run_until_parked();
+        assert!(wanted.borrow().is_empty());
+        let said = view.read_with(harness.cx, |view, _| view.session_said.clone());
+        assert!(said.unwrap().contains("more than is kept"));
+    }
+
+    #[gpui::test]
+    fn the_tools_can_send_a_node_what_the_page_would(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(a_line("one"));
+        let view = harness.view.clone();
+        view.update(harness.cx, |view, cx| {
+            view.send_from_tools(1, Event::Click, cx)
+        });
+        assert_eq!(harness.events(), [(1, Event::Click)]);
     }
 }

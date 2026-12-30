@@ -16,10 +16,15 @@
 //! could not have told it some other way. An app that makes a secret out of
 //! random numbers while it starts would get one its server already knows:
 //! such an app should make it later, or not be rendered ahead of time.
+//!
+//! A [`Session`] is the same idea for an app's whole life: everything it
+//! was called for and given, kept by the runtime as it happens, so that
+//! the developer tools can start the app again and bring it to where it
+//! was, or save what it was told for somebody else to run.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Request, Response};
+use crate::{Event, NodeId, Request, Response};
 
 /// The most random bytes a recording holds.
 const MAX_RANDOM: usize = 64 << 10;
@@ -55,6 +60,134 @@ impl Recording {
     }
 }
 
+/// The most a session may hold, counted roughly in bytes. An app told
+/// more than this is no longer written down, and cannot be replayed.
+pub const MAX_SESSION: usize = 4 << 20;
+
+/// What begins a file a session is saved in.
+const SESSION_MAGIC: &[u8] = b"app-session 1\n";
+
+/// Everything an app was told since it started, in order: enough to start
+/// it again and bring it to where it was, or to see on another machine
+/// what it did on this one.
+///
+/// An app learns about the world only through the browser, so this is all
+/// of it: each thing it was called for, and what it was given when it
+/// asked for random numbers, the time or something stored while it dealt
+/// with that.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    /// The address the app was started from.
+    pub url: String,
+    pub steps: Vec<Step>,
+}
+
+/// One call into an app, and what it was given while it ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub heard: Heard,
+    /// The random bytes it took, in order.
+    pub random: Vec<u8>,
+    /// Each reading of the clock.
+    pub clock: Vec<u64>,
+    /// What it found each time it read its store.
+    pub storage: Vec<Option<Vec<u8>>>,
+}
+
+/// What an app was called for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Heard {
+    /// To start.
+    Start,
+    Event(NodeId, Event),
+    /// The answer to the request it numbered so.
+    Response(u32, Result<Response, String>),
+}
+
+impl Heard {
+    /// In a few words, for the developer tools.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Start => "the start".to_owned(),
+            Self::Event(node, event) => {
+                let what = match event {
+                    Event::Click => "a click",
+                    Event::TextChanged(_) => "typing",
+                    Event::Resized(_) => "a new size",
+                    Event::PointerDown(_) => "a press",
+                    Event::PointerUp(_) => "a release",
+                    Event::PointerMoved(_) => "the pointer moving",
+                };
+                format!("{what} on node {node}")
+            }
+            Self::Response(id, Ok(response)) => {
+                format!("the answer to request {id} ({})", response.status)
+            }
+            Self::Response(id, Err(_)) => format!("request {id} failing"),
+        }
+    }
+}
+
+impl Step {
+    pub fn new(heard: Heard) -> Self {
+        Self {
+            heard,
+            random: Vec::new(),
+            clock: Vec::new(),
+            storage: Vec::new(),
+        }
+    }
+
+    /// Roughly how many bytes the step takes to keep.
+    pub fn weight(&self) -> usize {
+        let heard = match &self.heard {
+            Heard::Start => 0,
+            Heard::Event(_, Event::TextChanged(text)) => text.len(),
+            Heard::Event(..) => 16,
+            Heard::Response(_, Ok(response)) => {
+                let headers = response.headers.iter();
+                response.body.len()
+                    + headers
+                        .map(|(name, value)| name.len() + value.len())
+                        .sum::<usize>()
+            }
+            Heard::Response(_, Err(error)) => error.len(),
+        };
+        let stored = self.storage.iter().flatten().map(Vec::len).sum::<usize>();
+        32 + heard + self.random.len() + self.clock.len() * 8 + stored + self.storage.len()
+    }
+}
+
+impl Session {
+    /// The session as the bytes of a file.
+    pub fn to_file(&self) -> Vec<u8> {
+        let mut bytes = SESSION_MAGIC.to_vec();
+        // Encoding these types to memory has no way to fail.
+        bytes.extend(postcard::to_allocvec(self).unwrap_or_default());
+        bytes
+    }
+
+    /// Reads a session from the bytes of a file it was saved in.
+    pub fn from_file(bytes: &[u8]) -> Result<Self, String> {
+        let rest = bytes
+            .strip_prefix(SESSION_MAGIC)
+            .ok_or("this is not a saved session")?;
+        let session: Self =
+            postcard::from_bytes(rest).map_err(|_| "the saved session is damaged")?;
+        session.check()?;
+        Ok(session)
+    }
+
+    /// Whether the session is within what one may hold.
+    pub fn check(&self) -> Result<(), String> {
+        let weight: usize = self.steps.iter().map(Step::weight).sum();
+        match weight <= MAX_SESSION {
+            true => Ok(()),
+            false => Err("the session is too large".into()),
+        }
+    }
+}
+
 /// Where an app's answers come from.
 pub(crate) enum Inputs {
     /// From the machine. The clock is read this much ahead, so that it
@@ -78,12 +211,25 @@ impl Inputs {
     }
 
     pub fn replaying(recording: Recording) -> Self {
+        Self::replaying_from(recording, 0)
+    }
+
+    /// As [`Inputs::replaying`], with a clock that is already ahead.
+    pub fn replaying_from(recording: Recording, clock_ahead: u64) -> Self {
         Self::Replaying {
             given: vec![false; recording.answers.len()],
             recording,
             random_at: 0,
             clock_at: 0,
-            clock_ahead: 0,
+            clock_ahead,
+        }
+    }
+
+    /// How far ahead of the machine's the clock reads.
+    pub fn clock_ahead(&self) -> u64 {
+        match self {
+            Self::Live { clock_ahead } | Self::Replaying { clock_ahead, .. } => *clock_ahead,
+            Self::Recording(_) => 0,
         }
     }
 
@@ -135,7 +281,7 @@ impl Inputs {
                     *clock_at += 1;
                     // The clock never goes back, so from here on it reads
                     // at least what the recording said.
-                    *clock_ahead = recorded.saturating_sub(now);
+                    *clock_ahead = (*clock_ahead).max(recorded.saturating_sub(now));
                     recorded
                 }
                 None => now + *clock_ahead,

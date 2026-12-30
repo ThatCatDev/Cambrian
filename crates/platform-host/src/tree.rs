@@ -80,7 +80,7 @@ pub enum Mutation {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub kind: NodeKind,
     pub text: String,
@@ -177,7 +177,7 @@ impl fmt::Display for TreeError {
 
 impl std::error::Error for TreeError {}
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tree {
     nodes: HashMap<NodeId, Node>,
 }

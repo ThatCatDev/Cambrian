@@ -39,7 +39,7 @@ use platform_render::network::NetworkLog;
 use platform_render::text_edit::{self, TextEdit};
 use platform_render::{
     AppView, ConnectionLost, DebugWanted, DevTools, FindStatus, LinkFollowed, LinkHovered,
-    LinkOpenedAside, MenuAsked, PageColourChanged,
+    LinkOpenedAside, MenuAsked, PageColourChanged, ReplayWanted,
 };
 
 const HOME_URL: &str = "https://www.wikipedia.org/";
@@ -124,10 +124,14 @@ fn start_apps_in_processes() -> AppStarter {
                 // Only an app has anything to debug: a document runs nothing.
                 match program {
                     Program::Document(_) => {}
-                    Program::App | Program::AppDebugged => view.set_debugger(
-                        program == Program::AppDebugged,
-                        Box::new(move |command| app.send_debug(command)),
-                    ),
+                    Program::App | Program::AppDebugged => {
+                        let asked = app.clone();
+                        view.set_session_asker(Box::new(move || asked.ask_session()));
+                        view.set_debugger(
+                            program == Program::AppDebugged,
+                            Box::new(move |command| app.send_debug(command)),
+                        );
+                    }
                 }
                 view
             }
@@ -246,6 +250,10 @@ struct Browser {
     /// When each tab last lost touch with its page's server, and how many
     /// times running, to space out asking again.
     lost: std::collections::HashMap<TabId, (std::time::Instant, u32)>,
+    /// The sessions tabs' apps are about to be started again from.
+    replays: std::collections::HashMap<TabId, platform_host::replay::Session>,
+    /// An earlier commit the first app or document is to be shown at.
+    at_commit: Option<u64>,
     /// The tabs whose apps are started to be debugged.
     debugged: std::collections::HashSet<TabId>,
     /// Whether every app is, as `--debug` asks.
@@ -292,6 +300,8 @@ impl Browser {
             session_file: None,
             session_saved: String::new(),
             lost: Default::default(),
+            replays: Default::default(),
+            at_commit: None,
             debugged: Default::default(),
             debug_apps: false,
             dock: Dock::Bottom,
@@ -783,6 +793,35 @@ impl Browser {
         }
     }
 
+    /// The developer tools asked for a tab's app to be fetched and started
+    /// again, and told what it was told, so that it comes back to where
+    /// it is: with new code, if its code has changed.
+    fn replay_wanted(
+        &mut self,
+        view: &gpui::Entity<AppView>,
+        wanted: &ReplayWanted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.app() == Some(view)) else {
+            return;
+        };
+        let id = self.tabs[index].id;
+        self.replays.insert(id, wanted.0.clone());
+        let url = self.tabs[index].display_url().to_owned();
+        self.navigate(index, url, false, window, cx);
+    }
+
+    /// Starts again, from where it is, each app that is showing: what
+    /// `--watch` does when the file it watches changes.
+    fn start_apps_again(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let Some(app) = tab.app() {
+                app.update(cx, |app, cx| app.start_again(cx));
+            }
+        }
+    }
+
     /// The developer tools asked for a tab's app to be started again to be
     /// debugged, or to be started again as usual.
     fn debug_wanted(
@@ -925,7 +964,13 @@ impl Browser {
                                 true => Program::AppDebugged,
                                 false => Program::App,
                             };
-                            (Some(Source::Whole(bytes)), program)
+                            // Started again from where it was, if that
+                            // is what the tab is being loaded for.
+                            let source = match this.replays.remove(&id) {
+                                Some(session) => Source::Again(bytes, Box::new(session)),
+                                None => Source::Whole(bytes),
+                            };
+                            (Some(source), program)
                         }
                         Content::Document(format, body) => {
                             (Some(Source::Arriving(body)), Program::Document(format))
@@ -943,6 +988,10 @@ impl Browser {
                     cx.subscribe_in(&view, window, Self::connection_lost)
                         .detach();
                     cx.subscribe_in(&view, window, Self::debug_wanted).detach();
+                    cx.subscribe_in(&view, window, Self::replay_wanted).detach();
+                    if let Some(number) = this.at_commit.take() {
+                        view.update(cx, |view, _| view.show_commit_once_passed(number));
+                    }
                     // Where the link under the pointer goes is shown.
                     cx.subscribe(&view, |_, _, _: &LinkHovered, cx| cx.notify())
                         .detach();
@@ -2954,6 +3003,39 @@ fn open_window(first: bool, cx: &mut App) {
                 // `--debug` starts every app to be debugged, as the tools'
                 // Debugger pane does for one tab.
                 browser.debug_apps = flags.iter().any(|flag| flag == "--debug");
+                // `--at-commit=3` shows the first page as it was after its
+                // third commit, once it has made a fourth.
+                browser.at_commit = flags
+                    .iter()
+                    .find_map(|flag| flag.strip_prefix("--at-commit=")?.parse().ok());
+                // `--watch=FILE` starts each app again from where it is
+                // whenever the file changes: an app's own file, while it
+                // is being worked on.
+                let watched = flags.iter().find_map(|flag| flag.strip_prefix("--watch="));
+                if let Some(path) = watched.map(std::path::PathBuf::from) {
+                    let changed = |path: &std::path::Path| {
+                        let file = std::fs::metadata(path).ok()?;
+                        Some((file.modified().ok()?, file.len()))
+                    };
+                    cx.spawn(async move |this, cx| {
+                        let mut seen = changed(&path);
+                        loop {
+                            let wait = std::time::Duration::from_millis(400);
+                            cx.background_executor().timer(wait).await;
+                            let now = changed(&path);
+                            // A file that is gone is being written anew.
+                            if now.is_none() || now == seen {
+                                continue;
+                            }
+                            seen = now;
+                            let told = this.update(cx, |this, cx| this.start_apps_again(cx));
+                            if told.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }
                 browser.menu_open = flags.iter().any(|flag| flag == "--menu");
                 browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
                 // `--sheet=history` (or `bookmarks`, `settings`) starts on
@@ -3754,6 +3836,9 @@ mod tests {
         events: UnboundedSender<EngineEvent>,
     }
 
+    /// How an app was started, and from which session if from one.
+    type Started = (Program, Option<platform_host::replay::Session>);
+
     /// A browser window whose tabs get fake engines, in the order the tabs were opened.
     struct Harness<'a> {
         browser: Entity<Browser>,
@@ -3761,6 +3846,8 @@ mod tests {
         engines: Rc<RefCell<Vec<FakeEngine>>>,
         /// Where to say what each app started so far does, oldest first.
         apps: Rc<RefCell<Vec<futures::channel::mpsc::UnboundedSender<platform_host::AppUpdate>>>>,
+        /// How each app was started, and from which session if from one.
+        starts: Rc<RefCell<Vec<Started>>>,
     }
 
     impl<'a> Harness<'a> {
@@ -3785,12 +3872,21 @@ mod tests {
             // Apps here are views with nothing running behind them: a real
             // app runs on its own thread, outside the test's control.
             let apps = Rc::new(RefCell::new(Vec::new()));
+            let starts = Rc::new(RefCell::new(Vec::new()));
             let start_app: AppStarter = Box::new({
                 let apps = apps.clone();
-                move |_, _, _, _, cx| {
+                let starts = starts.clone();
+                move |source, _, program, _, cx| {
                     let (sender, updates) = futures::channel::mpsc::unbounded();
                     apps.borrow_mut().push(sender);
-                    AppView::new(updates, Box::new(|_, _| {}), cx)
+                    let session = match source {
+                        Source::Again(_, session) => Some(*session),
+                        _ => None,
+                    };
+                    starts.borrow_mut().push((program, session));
+                    let mut view = AppView::new(updates, Box::new(|_, _| {}), cx);
+                    view.set_debugger(program == Program::AppDebugged, Box::new(|_| {}));
+                    view
                 }
             });
             let (browser, cx) = cx.add_window_view(|window, cx| {
@@ -3801,6 +3897,7 @@ mod tests {
                 cx,
                 engines,
                 apps,
+                starts,
             };
             harness.engine_says(0, FromEngine::Ready);
             harness
@@ -4228,6 +4325,53 @@ mod tests {
             .browser
             .read_with(harness.cx, |browser, _| browser.active_tab().can_go_back());
         assert!(!can_go_back);
+    }
+
+    #[gpui::test]
+    fn the_tools_have_an_app_started_again_from_where_it_is_or_to_be_debugged(
+        cx: &mut TestAppContext,
+    ) {
+        let mut harness = Harness::new(cx);
+        harness.engine_says(
+            0,
+            FromEngine::OpenTab {
+                url: "https://apps.example/a.wasm".into(),
+            },
+        );
+        harness.engine_says(1, FromEngine::Ready);
+        let view = |harness: &mut Harness| {
+            harness.browser.read_with(harness.cx, |browser, _| {
+                browser.active_tab().app().expect("an app").clone()
+            })
+        };
+        assert_eq!(harness.starts.take(), [(Program::App, None)]);
+
+        // Asked to start again, the app says what it has been told, and
+        // the tab loads it again and starts it from that.
+        let session = platform_host::replay::Session {
+            url: "https://apps.example/a.wasm".into(),
+            steps: vec![platform_host::replay::Step::new(
+                platform_host::replay::Heard::Start,
+            )],
+        };
+        let first = view(&mut harness);
+        first.update(harness.cx, |view, cx| view.start_again(cx));
+        let answer = platform_host::AppUpdate::Session(Some(Box::new(session.clone())));
+        harness.apps.borrow()[0].unbounded_send(answer).unwrap();
+        harness.cx.run_until_parked();
+        assert_eq!(harness.starts.take(), [(Program::App, Some(session))]);
+        assert!(view(&mut harness) != first);
+
+        // Asked to debug it, the tab starts it again to be debugged, and
+        // keeps doing so until asked otherwise.
+        let second = view(&mut harness);
+        second.update(harness.cx, |_, cx| cx.emit(DebugWanted(true)));
+        harness.cx.run_until_parked();
+        assert_eq!(harness.starts.take(), [(Program::AppDebugged, None)]);
+        let third = view(&mut harness);
+        third.update(harness.cx, |_, cx| cx.emit(DebugWanted(false)));
+        harness.cx.run_until_parked();
+        assert_eq!(harness.starts.take(), [(Program::App, None)]);
     }
 
     #[gpui::test]

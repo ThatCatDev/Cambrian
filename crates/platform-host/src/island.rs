@@ -678,7 +678,9 @@ impl<H: AppHost> AppHost for IslandHost<H> {
             | AppUpdate::Owner { .. }
             | AppUpdate::Paused(_)
             | AppUpdate::Memory(_)
-            | AppUpdate::Resumed => return,
+            | AppUpdate::Resumed
+            | AppUpdate::Heard(_)
+            | AppUpdate::Session(_) => return,
         };
         if matches!(state.phase, Phase::Stopped) {
             return;

@@ -40,6 +40,9 @@ pub enum Source {
     Whole(Vec<u8>),
     /// Still arriving: read as they come, off the main thread.
     Arriving(Box<dyn Read + Send>),
+    /// All of an app, to be started by telling it again everything in a
+    /// session of it.
+    Again(Vec<u8>, Box<platform_host::replay::Session>),
 }
 
 /// The app processes that are running, by the origin they serve.
@@ -163,6 +166,11 @@ impl AppProcesses {
                     link.send(&ToApp::End { instance, complete }, &[])?;
                 }
             }
+            Source::Again(bytes, session) => {
+                link.offer_code(&bytes);
+                link.send(&ToApp::Session { instance }, &session.to_file())?;
+                link.send(&start, &bytes)?;
+            }
             Source::Arriving(body) => {
                 link.send(&start, &[])?;
                 let link = link.clone();
@@ -192,6 +200,15 @@ impl RunningApp {
             .process
             .link
             .send(&ToApp::Debug { instance, command }, &[]);
+    }
+
+    /// Asks the app for everything it has been told since it started.
+    pub fn ask_session(&self) {
+        let instance = self.instance;
+        let _ = self
+            .process
+            .link
+            .send(&ToApp::TellSession { instance }, &[]);
     }
 
     pub fn send_event(&self, node: NodeId, event: Event) {
@@ -575,8 +592,15 @@ mod tests {
 
     use super::*;
 
+    /// The next update, other than what an app is called for and the
+    /// session it leaves, which are for the developer tools.
     fn next(updates: &mut UnboundedReceiver<AppUpdate>) -> AppUpdate {
-        futures::executor::block_on(updates.next()).expect("an update")
+        loop {
+            let update = futures::executor::block_on(updates.next()).expect("an update");
+            if !matches!(update, AppUpdate::Heard(_) | AppUpdate::Session(_)) {
+                return update;
+            }
+        }
     }
 
     /// Whether the kernel is confining the process.
