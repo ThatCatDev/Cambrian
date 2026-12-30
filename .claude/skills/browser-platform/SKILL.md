@@ -165,7 +165,8 @@ browser draws the frames; no code runs while something moves.
 - `offset-x`, `offset-y` draw a node away from where it is laid out; they
   are how something is moved.
 - `clip=true` cuts a node's contents off at its edges (a track for a
-  sliding bar).
+  sliding bar). The cut follows round corners only where the node sits
+  on one plain opaque colour.
 - `rotate=DEG` turns shapes only, about their middle: a box with nothing
   in it, or what a surface draws other than text.
 

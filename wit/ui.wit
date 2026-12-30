@@ -237,8 +237,9 @@ interface types {
         /// The same, downwards.
         offset-y(f32),
         /// Whether what is in the node is cut off at its edges where it
-        /// would otherwise show beyond them. The cut is square, whatever
-        /// the node's corners.
+        /// would otherwise show beyond them. The cut follows the node's
+        /// round corners where what is behind the node is one plain
+        /// colour, and is square elsewhere.
         clip(bool),
         /// Turns what the node draws this many degrees clockwise about its
         /// middle. Only shapes turn: what a surface draws other than its

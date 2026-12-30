@@ -1161,6 +1161,9 @@ impl AppView {
         // turned, what it is to be drawn as.
         let mut turn = 0.0;
         let mut turned_box = None;
+        // A node that cuts its contents off and has round corners cuts
+        // them round, as far as that can be done.
+        let round_cut = round_cut(&self.tree, id);
         if motion::Motion::concerns(node) {
             // A node that eases is drawn where it has got to. What it is
             // to look like under the pointer is where it heads for, so
@@ -1473,6 +1476,23 @@ impl AppView {
             .filter_map(|child| self.render_node(child, depth + 1, window, cx))
             .collect();
         let element = element.children(children);
+        let element = match round_cut {
+            Some((radius, behind)) => element.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        let frame = surface::Frame::new(bounds, zoom, 0.0);
+                        let corners = corner_pieces(bounds, zoom, radius, behind);
+                        surface::paint(&corners, frame, false, window, cx);
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            ),
+            None => element,
+        };
         // Where the tab key stops here, if the tools are showing that. The
         // mark is the tools' and not the page's, so it is in their colours.
         let element = match self.tab_numbers.get(&id) {
@@ -1702,6 +1722,94 @@ fn pixels(value: f32) -> gpui::Pixels {
     } else {
         0.0
     })
+}
+
+/// The corner radius of a node that cuts its contents off round, and the
+/// colour to cut with. The toolkit can only cut along straight edges, so
+/// a round cut is the square one with each corner painted over in the
+/// colour behind the node. That colour is known only where the nearest
+/// ground behind it is a plain opaque one; elsewhere the cut stays square.
+fn round_cut(tree: &Tree, id: NodeId) -> Option<(f32, platform_host::Color)> {
+    let node = tree.node(id)?;
+    let last = |style: &[StyleProp], which: fn(&StyleProp) -> Option<f32>| {
+        style.iter().rev().find_map(which)
+    };
+    let cuts = node.style.iter().rev().find_map(|prop| match prop {
+        StyleProp::Clip(cuts) => Some(*cuts),
+        _ => None,
+    })?;
+    let radius = last(&node.style, |prop| match prop {
+        StyleProp::CornerRadius(radius) => Some(*radius),
+        _ => None,
+    })?;
+    if !cuts || !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let mut above = tree.parent(id);
+    while let Some(ancestor) = above {
+        let node = tree.node(ancestor)?;
+        let ground = node.style.iter().rev().find_map(|prop| match prop {
+            StyleProp::Background(ground) => Some(*ground),
+            _ => None,
+        });
+        match ground {
+            Some(ground) if ground.a == 255 => {
+                // One that changes by itself or under the pointer is not
+                // known from its style alone.
+                let changes = motion::Motion::concerns(node) || !node.hover_style.is_empty();
+                return (!changes).then_some((radius, ground));
+            }
+            Some(ground) if ground.a > 0 => return None,
+            _ => above = tree.parent(ancestor),
+        }
+    }
+    None
+}
+
+/// What lies between a rectangle's corners and its round ones, as four
+/// shapes of one colour.
+fn corner_pieces(
+    bounds: gpui::Bounds<Pixels>,
+    zoom: f32,
+    radius: f32,
+    colour: platform_host::Color,
+) -> Vec<platform_host::DrawCommand> {
+    use platform_host::{DrawCommand, FilledPath, PathSegment, Point};
+    let zoom = zoom.max(f32::EPSILON);
+    let (width, height) = (
+        f32::from(bounds.size.width) / zoom,
+        f32::from(bounds.size.height) / zoom,
+    );
+    let radius = radius.min(width.min(height) / 2.0);
+    let reach = radius * (1.0 - 0.552_284_8);
+    // A little beyond the edge, so that none of what is cut shows as a
+    // line along it.
+    let out = 0.5;
+    [
+        (0.0, 0.0, 1.0, 1.0),
+        (width, 0.0, -1.0, 1.0),
+        (width, height, -1.0, -1.0),
+        (0.0, height, 1.0, -1.0),
+    ]
+    .into_iter()
+    .map(|(x, y, right, down)| {
+        let at = |along: f32, across: f32| Point {
+            x: x + along * right,
+            y: y + across * down,
+        };
+        DrawCommand::FillPath(FilledPath {
+            segments: vec![
+                PathSegment::MoveTo(at(-out, -out)),
+                PathSegment::LineTo(at(radius, -out)),
+                PathSegment::LineTo(at(radius, 0.0)),
+                PathSegment::CubicTo((at(reach, 0.0), at(0.0, reach), at(0.0, radius))),
+                PathSegment::LineTo(at(-out, radius)),
+                PathSegment::Close,
+            ],
+            color: colour,
+        })
+    })
+    .collect()
 }
 
 /// A box with that look and those bounds, as something to draw.
