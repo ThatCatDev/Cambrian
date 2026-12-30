@@ -1,8 +1,8 @@
 //! The colours of the browser's own interface.
 //!
-//! There is no fixed light or dark theme. The bar takes a shade of the page
-//! under it, and every other colour is worked out from that shade, so a
-//! [`Theme`] is made from a page colour with [`Theme::of`].
+//! The interface follows the system's light or dark and takes a tint from
+//! the page under it: [`Theme::tinted`]. Every other colour is worked out
+//! from the bar's.
 
 use gpui::Rgba;
 
@@ -13,6 +13,9 @@ pub type Rgb = (u8, u8, u8);
 pub const NIGHT: Rgb = (11, 13, 17);
 /// The browser's own light, for the same when the system is set to light.
 pub const DAY: Rgb = (255, 255, 255);
+
+/// The bar in light with no tint: a little greyer than a white page.
+const DAY_BAR: Rgb = (242, 242, 242);
 
 const BLACK: Rgb = (0, 0, 0);
 const WHITE: Rgb = (255, 255, 255);
@@ -71,6 +74,33 @@ impl Theme {
             brightness if brightness < 0.02 => mix(page, WHITE, 0.04),
             _ => mix(page, BLACK, 0.22),
         };
+        Self::on(bar)
+    }
+
+    /// The colours for an interface in the system's light or dark, tinted
+    /// by the page under it. Dark stays dark and light stays light,
+    /// whatever the page: the page gives its hue, and more of it the more
+    /// colour it has. With no page it is the system's colour alone.
+    pub fn tinted(page: Option<Rgb>, dark: bool) -> Self {
+        let Some(page) = page else {
+            return Self::of_system(dark);
+        };
+        let (most, least) = (
+            page.0.max(page.1).max(page.2),
+            page.0.min(page.1).min(page.2),
+        );
+        let colour = match most {
+            0 => 0.0,
+            most => f32::from(most - least) / f32::from(most),
+        };
+        Self::on(match dark {
+            true => mix(NIGHT, page, 0.06 + 0.2 * colour),
+            false => mix(DAY_BAR, page, 0.03 + 0.15 * colour),
+        })
+    }
+
+    /// Every colour, worked out from the bar's.
+    fn on(bar: Rgb) -> Self {
         // Text is whichever of the two inks reads better on the bar, and it
         // has to read on a field and a panel too. A page of a middling
         // colour gives a bar that neither ink reads on, so the bar is
@@ -335,5 +365,25 @@ mod tests {
             assert_ne!(look.warning, look.text, "{page:?}");
             assert_ne!(look.danger, look.text, "{page:?}");
         }
+    }
+
+    #[test]
+    fn a_tinted_bar_keeps_to_the_systems_light_or_dark() {
+        for page in [
+            (255, 255, 255),
+            (0, 0, 0),
+            (232, 85, 45),
+            (250, 204, 21),
+            (128, 128, 128),
+        ] {
+            let dark = Theme::tinted(Some(page), true);
+            let light = Theme::tinted(Some(page), false);
+            assert!(!dark.light, "{page:?} gave a pale bar in dark");
+            assert!(light.light, "{page:?} gave a deep bar in light");
+        }
+        // A page with a colour shows in the bar; one without does not.
+        let ember = Theme::tinted(Some((232, 85, 45)), true).bar;
+        assert!(ember.r > ember.b);
+        assert_eq!(Theme::tinted(None, true), Theme::of_system(true));
     }
 }

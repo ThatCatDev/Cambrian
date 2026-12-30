@@ -1,6 +1,6 @@
 ---
 name: Browser
-description: One quiet bar that takes the colour of the page, so the window is the page.
+description: One quiet bar in the system's light or dark, tinted by the page under it.
 colors:
   night-bar: "#15171b"
   night-pill: "#282a2d"
@@ -125,7 +125,7 @@ It is an interface for getting somewhere and then getting out of the way. Precis
 
 ## Colors
 
-There is no fixed light or dark theme. `Theme::of(page)` takes the colour of the top of the page and works every other colour out from it. The frontmatter lists the result at the two ends: `night-*` with no page while the system is dark and `white-*` over a white page.
+The bar follows the system's light or dark and is tinted by the page: `Theme::tinted(page, dark)`. Dark stays dark and light stays light whatever the page; the page gives its hue, and more of it the more colour it has (a white or black page gives none). Every other colour is worked out from the bar's. `Theme::of(page)`, a bar that is a shade of the page itself, is what the tint replaced and is kept for the swatches below. The frontmatter lists the result at the two ends: `night-*` with no page while the system is dark and `white-*` over a white page.
 
 Where the page's colour comes from, in order: the colour the page names for the browser (`<meta name="theme-color">`, with its light and dark variants, followed as it changes); the background an app or document gives its outermost node; the colour seen at the page's top edge; and with none of those (a new tab, the browser's own pages), `Theme::of_system(dark)`, the system's light or dark. The developer tools are always in the system's. When the page changes, the bar eases from one colour to the next.
 

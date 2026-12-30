@@ -35,6 +35,8 @@ const PAGES: &[(&str, Option<Rgb>)] = &[
 struct Gallery {
     story: Story,
     page: Option<Rgb>,
+    /// Whether the system is taken to be set to dark.
+    dark: bool,
 }
 
 impl Gallery {
@@ -43,6 +45,7 @@ impl Gallery {
         let mut gallery = Self {
             story: Story::ALL[0],
             page: None,
+            dark: true,
         };
         for argument in arguments {
             if let Some(name) = argument.strip_prefix("--story=") {
@@ -52,6 +55,12 @@ impl Gallery {
                         "no story called {name}; there are: {}",
                         Story::ALL.map(Story::slug).join(", ")
                     ),
+                }
+            } else if let Some(mode) = argument.strip_prefix("--mode=") {
+                match mode {
+                    "light" => gallery.dark = false,
+                    "dark" => gallery.dark = true,
+                    _ => eprintln!("--mode takes light or dark, not {mode}"),
                 }
             } else if let Some(colour) = argument.strip_prefix("--page=") {
                 match parse_colour(colour) {
@@ -90,7 +99,28 @@ impl Render for Gallery {
         // The gallery's own frame is the browser's dark, whatever page the
         // parts are being tried over.
         let frame = Theme::default();
-        let look = Theme::of(self.page);
+        let look = Theme::tinted(self.page, self.dark);
+
+        let modes = [("Dark", true), ("Light", false)].map(|(name, dark)| {
+            let chosen = dark == self.dark;
+            div()
+                .id(name)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(size::STEP)
+                .px(space::BASE)
+                .rounded(radius::CONTROL)
+                .text_size(text::SMALL)
+                .text_color(if chosen { frame.text } else { frame.dim })
+                .when(chosen, |mode| mode.bg(frame.pill))
+                .hover(|style| style.bg(frame.pill))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dark = dark;
+                    cx.notify();
+                }))
+                .child(name)
+        });
 
         let pages = PAGES.iter().enumerate().map(|(index, (name, page))| {
             let chosen = *page == self.page;
@@ -212,6 +242,8 @@ impl Render for Gallery {
                             .text_color(frame.dim)
                             .child("Over a page that is"),
                     )
+                    .children(modes)
+                    .child(div().flex_none().w(space::BASE))
                     .children(pages),
             )
             .child(

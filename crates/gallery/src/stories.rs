@@ -1468,7 +1468,7 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
         specimen(
             frame,
             "Over the page chosen above",
-            "The bar is a shade of the page, so the two read as one thing and the page seems to fill the window.",
+            "The bar is the system's light or dark, chosen above, tinted by the page under it.",
             window(whole_bar(
                 look,
                 page,
@@ -1481,9 +1481,9 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
         specimen(
             frame,
             "Over a white page",
-            "A pale page gives a slightly greyer bar, so the bar can still be told from it.",
+            "The bar keeps to the system's light or dark. A page with no colour of its own gives it no tint.",
             window(whole_bar(
-                Theme::of(Some((255, 255, 255))),
+                Theme::tinted(Some((255, 255, 255)), !look.light),
                 theme::rgba((255, 255, 255)),
                 Trust::NotSecure,
                 "old.example.net",
@@ -1494,9 +1494,9 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
         specimen(
             frame,
             "Over a coloured page",
-            "A colour gives a deeper bar. Signals that would not be read on it give way to the text colour.",
+            "The page's colour tints the bar, more the more colour the page has, without taking it out of light or dark.",
             window(whole_bar(
-                Theme::of(Some((232, 85, 45))),
+                Theme::tinted(Some((232, 85, 45)), !look.light),
                 theme::rgba((232, 85, 45)),
                 Trust::Secure,
                 "example.org",
@@ -1507,10 +1507,10 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
         specimen(
             frame,
             "With no page",
-            "The browser's own dark, for a new tab and the browser's own pages.",
+            "The system's light or dark with no tint, for a new tab and the browser's own pages.",
             window(whole_bar(
-                Theme::default(),
-                theme::rgba(theme::NIGHT),
+                Theme::of_system(!look.light),
+                Theme::of_system(!look.light).bar,
                 Trust::Local,
                 "localhost:8765",
                 "Counter",

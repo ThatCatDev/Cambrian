@@ -1655,7 +1655,9 @@ impl Browser {
 
     fn palette(&self, cx: &Context<Self>) -> Palette {
         let page = self.bar_colour_now().unwrap_or(self.page_under_bar(cx));
-        let look = Palette::of(Some(page));
+        // The system's light or dark, tinted by the page: as the gallery's
+        // bar shows it.
+        let look = Palette::tinted(Some(page), self.dark);
         match self.in_use {
             true => look,
             false => look.resting(),
