@@ -435,7 +435,7 @@ impl DevTools {
             let close = time >= 0.5 || fuel >= 0.5;
             div()
                 .flex()
-                .gap_2()
+                .gap(design::space::BASE)
                 .when(close, |row| row.text_color(theme.warning))
                 .child(div().w(px(80.0)).flex_none().child(span(cost.micros)))
                 .child(
@@ -490,7 +490,7 @@ impl DevTools {
             .relative()
             .w_full()
             .h(px(rows as f32 * ROW))
-            .text_size(px(11.0))
+            .text_size(design::text::SMALL)
             .children(bars.iter().map(|bar| {
                 let frame = &profile.frames[bar.frame as usize];
                 let index = bar.frame;
@@ -501,7 +501,7 @@ impl DevTools {
                     .w(relative(bar.width))
                     .top(px(bar.depth as f32 * ROW))
                     .h(px(ROW - 1.0))
-                    .px_1()
+                    .px(design::space::TIGHT)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .border_r(design::EDGE)
@@ -606,13 +606,13 @@ impl DevTools {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_2()
+                    .p(design::space::BASE)
                     .child(drawn)
                     .child(heading("Most time in the function itself", theme))
                     .children(heavy.into_iter().map(|(name, own)| {
                         div()
                             .flex()
-                            .gap_2()
+                            .gap(design::space::BASE)
                             .child(div().w(px(80.0)).flex_none().child(span(own)))
                             .child(
                                 div()

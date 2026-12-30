@@ -290,7 +290,7 @@ impl DevTools {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.console.scroll)
-            .py_1()
+            .py(design::space::TIGHT)
             .when(empty, |list| {
                 let nothing = match all {
                     0 => "Nothing yet. What the app prints and logs is listed here.",

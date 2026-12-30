@@ -783,8 +783,8 @@ impl DevTools {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
-                    .pb_2()
+                    .px(design::space::BASE)
+                    .pb(design::space::BASE)
                     .child(body),
             )
     }
@@ -854,7 +854,7 @@ impl DevTools {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(empty.map(|text| faint(text, theme).p_2()))
+                    .children(empty.map(|text| faint(text, theme).p(design::space::BASE)))
                     // The newest are the ones kept when there are too many.
                     .children(
                         rows.iter()
@@ -867,7 +867,7 @@ impl DevTools {
                                 format!("{cut} older requests are not listed; filter to see them."),
                                 theme,
                             )
-                            .px_2(),
+                            .px(design::space::BASE),
                         )
                     }),
             );

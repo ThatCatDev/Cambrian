@@ -197,7 +197,7 @@ impl DevTools {
         };
         let app = app.read(cx);
         let Some(tools) = app.origin_tools.clone() else {
-            return div().flex_1().p_2().child(faint(
+            return div().flex_1().p(design::space::BASE).child(faint(
                 "This page's origin has no store here to look at.",
                 theme,
             ));
@@ -394,15 +394,15 @@ impl DevTools {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .py_1()
+                    .py(design::space::TIGHT)
                     .children(rows)
                     .when(empty, |list| {
-                        list.child(div().px_2().child(faint(
+                        list.child(div().px(design::space::BASE).child(faint(
                             "Nothing is stored for this origin. What its apps keep is listed here, \
                              and is shared by every app of the origin.", theme)))
                     })
                     .when(hidden > 0, |list| {
-                        list.child(div().px_2().child(faint(format!("and {hidden} more keys"), theme)))
+                        list.child(div().px(design::space::BASE).child(faint(format!("and {hidden} more keys"), theme)))
                     }),
             )
     }
@@ -415,7 +415,7 @@ impl DevTools {
         };
         let app = app.read(cx);
         let Some(tools) = app.origin_tools.clone() else {
-            return div().flex_1().p_2().child(faint(
+            return div().flex_1().p(design::space::BASE).child(faint(
                 "Nothing can be made to go wrong for this page from here.",
                 theme,
             ));
@@ -431,7 +431,7 @@ impl DevTools {
         let rule_field = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(design::space::BASE)
             .child(
                 field(
                     "fault-rule",
@@ -472,8 +472,8 @@ impl DevTools {
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .pt_1()
+                .gap(design::space::BASE)
+                .pt(design::space::TIGHT)
                 .child(this.plain_button(id, label, on, cx, move |this, cx| {
                     this.change_faults(cx, move |faults| {
                         flip(faults);
@@ -500,8 +500,8 @@ impl DevTools {
             .child(heading("Requests", theme))
             .child(faint(
                 "For the requests this origin's apps make and the events its live pages post. The first rule that matches applies; each is marked in Network.", theme))
-            .child(div().pt_1().child(rule_field))
-            .child(div().flex().flex_wrap().gap_2().pt_1().children(rules))
+            .child(div().pt(design::space::TIGHT).child(rule_field))
+            .child(div().flex().flex_wrap().gap(design::space::BASE).pt(design::space::TIGHT).children(rules))
             .child(heading("The store", theme))
             .child(switch(
                 self,
@@ -537,8 +537,8 @@ impl DevTools {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .pt_1()
+                            .gap(design::space::BASE)
+                            .pt(design::space::TIGHT)
                             .child(
                                 self.plain_button("fault-drop", "Drop the connection", false, cx, |this, cx| {
                                     this.origin_act(ToolAction::DropStream, cx);

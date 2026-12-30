@@ -917,7 +917,7 @@ impl Browser {
                         .on_click(cx.listener(|this, _, window, cx| {
                             window.focus(&this.find_focus, cx);
                         }))
-                        .w_64()
+                        .w(px(256.0))
                         .h(design::size::STEP)
                         .px(design::space::BASE)
                         .flex()
@@ -929,7 +929,7 @@ impl Browser {
                         .overflow_hidden()
                         .child(gpui::SharedString::from(bar.query.clone()))
                         .when(focused, |field| {
-                            field.child(div().w(px(1.0)).h_4().bg(look.text))
+                            field.child(div().w(px(1.0)).h(design::size::ICON).bg(look.text))
                         }),
                 )
                 .child(
@@ -1678,12 +1678,18 @@ impl Browser {
                     _ if tab.error.is_some() => design::TabMark::Fault,
                     (_, true) => design::TabMark::Loading,
                     (Some(icon), false) => design::TabMark::Picture(
-                        img(icon.clone()).flex_none().size_4().into_any_element(),
+                        img(icon.clone())
+                            .flex_none()
+                            .size(design::size::ICON)
+                            .into_any_element(),
                     ),
                     // A tab not yet loaded shows what its site showed before.
                     (None, false) => match self.site_icon(tab.display_url()) {
                         Some(icon) => design::TabMark::Picture(
-                            img(icon).flex_none().size_4().into_any_element(),
+                            img(icon)
+                                .flex_none()
+                                .size(design::size::ICON)
+                                .into_any_element(),
                         ),
                         None => design::TabMark::Blank,
                     },
@@ -1764,8 +1770,8 @@ impl Browser {
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .h_10()
+            .gap(design::space::TIGHT)
+            .h(design::size::BAR)
             // Glass is the page's tint laid thinly over what is behind the
             // window. The text was chosen to read on the tint at full
             // strength, and so the tint stays most of what is seen.
@@ -1784,9 +1790,9 @@ impl Browser {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_1()
+                    .gap(design::space::TIGHT)
                     .pl(px(96.0))
-                    .pr_1()
+                    .pr(design::space::TIGHT)
                     .child(
                         button("back", Icon::Back, tab.can_go_back())
                             .on_click(travel(Travel::Back)),
@@ -1814,7 +1820,7 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap_1()
+                    .gap(design::space::TIGHT)
                     .overflow_x_scroll()
                     .children(tabs)
                     .child(button("new-tab", Icon::Plus, true).on_click(
@@ -1824,7 +1830,7 @@ impl Browser {
             .children(self.render_loading_line(look, cx))
             .children(self.render_tab_menu(look, cx))
             .child(
-                div().flex().flex_none().pr_2().child(
+                div().flex().flex_none().pr(design::space::BASE).child(
                     div()
                         .relative()
                         .flex_none()
@@ -1909,7 +1915,7 @@ impl Browser {
             .debug_selector(|| "tab-menu".into())
             .occlude()
             .w(px(200.0))
-            .py_1()
+            .py(design::space::TIGHT)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tab_menu = None;
                 cx.notify();
@@ -1936,7 +1942,7 @@ impl Browser {
                     false => then(|this, id, _, cx| this.mute_tab(id, true, cx)),
                 }),
             )
-            .child(design::rule(look).my_1())
+            .child(design::rule(look).my(design::space::TIGHT))
             .child(
                 MenuRow::new("tab-close", "Close tab", look)
                     .keys("⌘W")
@@ -2027,10 +2033,10 @@ impl Browser {
             .flex()
             .flex_none()
             .items_center()
-            .h_5()
-            .px_1()
+            .h(design::size::CONTROL_SMALL)
+            .px(design::space::TIGHT)
             .mx(px(-4.0))
-            .rounded_sm()
+            .rounded(design::radius::MARK)
             .when(has_page && !editing, |mark| {
                 mark.hover(|style| style.bg(look.hover))
                     .when(self.site_info_open, |mark| mark.bg(look.hover))
@@ -2154,15 +2160,17 @@ impl Browser {
             .when(!editing, |bar| {
                 let title = tab.label().to_owned();
                 let titled = !self.address_hovered && has_page && title != site;
-                bar.children(
-                    tab.favicon()
-                        .map(|icon| img(icon.clone()).flex_none().size_4().into_any_element()),
-                )
+                bar.children(tab.favicon().map(|icon| {
+                    img(icon.clone())
+                        .flex_none()
+                        .size(design::size::ICON)
+                        .into_any_element()
+                }))
                 .child(match titled {
                     true => div()
                         .flex()
                         .min_w_0()
-                        .gap_2()
+                        .gap(design::space::BASE)
                         .overflow_hidden()
                         .child(
                             div()
@@ -2192,7 +2200,7 @@ impl Browser {
                 bar.child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .text_size(design::text::SMALL)
                         .text_color(look.dim)
                         .child(format!("{percent}%")),
                 )
@@ -2324,12 +2332,12 @@ impl Browser {
                 .debug_selector(move || format!("suggestion-{at}"))
                 .flex()
                 .items_center()
-                .gap_2()
-                .mx_1()
-                .px_2()
+                .gap(design::space::BASE)
+                .mx(design::space::TIGHT)
+                .px(design::space::BASE)
                 .h(design::size::CONTROL)
-                .rounded_md()
-                .text_sm()
+                .rounded(design::radius::CONTROL)
+                .text_size(design::text::BODY)
                 .when(chosen == Some(at), |row| row.bg(look.hover))
                 .hover(|style| style.bg(look.hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2359,8 +2367,8 @@ impl Browser {
             .flex()
             .flex_col()
             .w_full()
-            .py_1()
-            .rounded_lg()
+            .py(design::space::TIGHT)
+            .rounded(design::radius::CONTROL)
             .border_1()
             .border_color(look.edge)
             .bg(look.sheet)
@@ -2417,9 +2425,19 @@ impl Browser {
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(look.dim).child(name))
-                .child(div().text_sm().text_color(look.text).child(value))
+                .gap(design::space::TIGHT)
+                .child(
+                    div()
+                        .text_size(design::text::SMALL)
+                        .text_color(look.dim)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(design::text::BODY)
+                        .text_color(look.text)
+                        .child(value),
+                )
         };
         let panel = div()
             .id("site-info-panel")
@@ -2427,10 +2445,10 @@ impl Browser {
             .occlude()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(design::space::PANEL)
             .w(px(320.0))
-            .p_3()
-            .rounded_lg()
+            .p(design::space::PANEL)
+            .rounded(design::radius::CONTROL)
             .border_1()
             .border_color(look.edge)
             .bg(look.sheet)
@@ -2442,12 +2460,17 @@ impl Browser {
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(design::text::BODY)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colour)
                     .child(headline),
             )
-            .child(div().text_xs().text_color(look.dim).child(meaning))
+            .child(
+                div()
+                    .text_size(design::text::SMALL)
+                    .text_color(look.dim)
+                    .child(meaning),
+            )
             .child(div().h(px(1.0)).bg(look.line))
             .child(fact("Site", site_of(url).to_owned()))
             .child(fact("Shown by", shown_by.to_owned()));
@@ -2473,7 +2496,7 @@ impl Browser {
         let item = |id: &'static str, label: &'static str, keys: &'static str| {
             MenuRow::new(id, label, look).keys(keys)
         };
-        let rule = || design::rule(look).my_1();
+        let rule = || design::rule(look).my(design::space::TIGHT);
         let close_then = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
                 this.menu_open = false;
@@ -2489,8 +2512,8 @@ impl Browser {
                 .flex()
                 .flex_col()
                 .w(px(248.0))
-                .py_1()
-                .rounded_lg()
+                .py(design::space::TIGHT)
+                .rounded(design::radius::CONTROL)
                 .border_1()
                 .border_color(look.edge)
                 .bg(look.sheet)
@@ -2515,30 +2538,30 @@ impl Browser {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .mx_1()
-                        .px_3()
+                        .mx(design::space::TIGHT)
+                        .px(design::space::PANEL)
                         .h(design::size::CONTROL)
-                        .text_sm()
+                        .text_size(design::text::BODY)
                         .text_color(look.text)
                         .child("Zoom")
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(design::space::TIGHT)
                                 .child(self.menu_step("menu-zoom-out", Icon::Minus, look).on_click(
                                     cx.listener(|this, _, _, cx| this.zoom(Some(false), cx)),
                                 ))
                                 .child(
                                     div()
                                         .id("menu-zoom-reset")
-                                        .w_12()
-                                        .h_6()
+                                        .w(px(48.0))
+                                        .h(design::size::STEP)
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .rounded_md()
-                                        .text_xs()
+                                        .rounded(design::radius::CONTROL)
+                                        .text_size(design::text::SMALL)
                                         .hover(|style| style.bg(look.hover))
                                         .on_click(cx.listener(|this, _, _, cx| this.zoom(None, cx)))
                                         .child(format!("{zoom}%")),
@@ -3027,7 +3050,7 @@ fn dock_buttons(
             .h(px(11.0))
             .border_1()
             .border_color(ink)
-            .rounded(px(2.0));
+            .rounded(design::radius::MARK);
         let fill = div().absolute().bg(ink);
         match dock {
             Dock::Bottom => frame.child(fill.bottom_0().left_0().w_full().h(px(3.0))),
@@ -3048,7 +3071,7 @@ fn dock_buttons(
                         .h(px(8.0))
                         .border_1()
                         .border_color(ink)
-                        .rounded(px(2.0)),
+                        .rounded(design::radius::MARK),
                 )
                 .child(
                     div()
@@ -3059,7 +3082,7 @@ fn dock_buttons(
                         .h(px(8.0))
                         .border_1()
                         .border_color(ink)
-                        .rounded(px(2.0))
+                        .rounded(design::radius::MARK)
                         .bg(look.pill),
                 ),
         }
@@ -3072,7 +3095,7 @@ fn dock_buttons(
             .justify_center()
             .w(px(24.0))
             .h(px(20.0))
-            .rounded_sm()
+            .rounded(design::radius::MARK)
             .hover(move |style| style.bg(look.hover))
     };
     let places = [

@@ -252,8 +252,8 @@ impl DevTools {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px_3()
-            .pb_2();
+            .px(design::space::PANEL)
+            .pb(design::space::BASE);
 
         pane = pane.child(heading("Origin", theme));
         pane = match origin {

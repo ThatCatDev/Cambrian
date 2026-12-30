@@ -1409,11 +1409,11 @@ impl AppView {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .px(px(4.0))
-                    .rounded(px(8.0))
+                    .px(design::space::TIGHT)
+                    .rounded(design::radius::CONTROL)
                     .bg(tool_parts::theme_of(window).accent)
                     .text_color(tool_parts::theme_of(window).on_accent)
-                    .text_size(px(11.0))
+                    .text_size(design::text::SMALL)
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(16.0))
                     .child(number.to_string()),
@@ -1529,7 +1529,7 @@ impl Render for AppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p_8()
+                .p(design::space::FAR)
                 .child(SharedString::from(reason.clone())),
             None => {
                 let past = self.shown_commit();
@@ -1539,10 +1539,10 @@ impl Render for AppView {
                         // Over the page, so that it is not taken for now.
                         div()
                             .absolute()
-                            .top_2()
-                            .right_2()
-                            .px_3()
-                            .py_1()
+                            .top(design::space::BASE)
+                            .right(design::space::BASE)
+                            .px(design::space::PANEL)
+                            .py(design::space::TIGHT)
                             .rounded(design::radius::CONTROL)
                             .bg(tools.sheet)
                             .border(design::EDGE)

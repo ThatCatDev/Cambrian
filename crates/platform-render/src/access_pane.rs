@@ -415,7 +415,7 @@ impl DevTools {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .py_1()
+            .py(design::space::TIGHT)
             .when(nothing, |list| {
                 list.child(div().px(space::PANEL).text_color(theme.dim).child(if only_problems {
                     "Nothing was found wrong. Only what can be checked without judgement is: names, roles, the colours of text, and what the keyboard reaches."
@@ -435,7 +435,7 @@ impl DevTools {
                 div()
                     .id(("said", id as usize))
                     .pl(px(12.0 + depth as f32 * 14.0))
-                    .pr_3()
+                    .pr(design::space::PANEL)
                     .cursor_pointer()
                     .when(selected == Some(id), |row| row.bg(theme.selection))
                     .when(selected != Some(id), |row| {

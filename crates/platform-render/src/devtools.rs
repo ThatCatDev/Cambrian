@@ -786,7 +786,7 @@ impl Render for DevTools {
                         .h_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.tree_view.list)
-                        .py_1()
+                        .py(design::space::TIGHT)
                         .children(rows.into_iter().map(|row| {
                             let id = row.id;
                             let arrow = match (row.has_children, row.collapsed) {
@@ -858,7 +858,7 @@ impl Render for DevTools {
                         let prose = name.is_empty();
                         div()
                             .flex()
-                            .gap_2()
+                            .gap(design::space::BASE)
                             .child(
                                 div()
                                     .w(px(96.0))

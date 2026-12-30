@@ -406,7 +406,7 @@ impl DevTools {
                 .map(|(index, value)| {
                     div()
                         .flex()
-                        .gap_2()
+                        .gap(design::space::BASE)
                         .child(
                             faint(format!("{name} {index}"), theme)
                                 .w(px(72.0))
