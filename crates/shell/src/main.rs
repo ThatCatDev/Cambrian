@@ -7,6 +7,7 @@ mod engine;
 mod fetch;
 mod history;
 mod lldb_port;
+mod new_tab;
 #[cfg(target_os = "macos")]
 mod page_layer;
 mod page_ui;
@@ -1577,6 +1578,9 @@ impl Browser {
         let tab = self.active_tab();
         let page = match tab.app_on_screen(cx) {
             Some(app) => Some(app.read(cx).page_colour()),
+            // A new tab is the browser's own page, in the system's colour:
+            // the blank page under it is not looked at.
+            None if self.on_new_tab() => None,
             None => tab.page_colour(),
         };
         page.unwrap_or(match self.dark {
@@ -2078,6 +2082,9 @@ impl Browser {
                             .child(text_edit::field(&draft.edit, true, colours, &draft.drawn))
                     }),
             )
+            .when(!editing && tab.display_url() == NEW_TAB_URL, |bar| {
+                bar.child(div().text_color(look.dim).child("New tab"))
+            })
             // At rest it is the tab: the site's picture and the page's
             // title, with the site after it, which is never hidden. Under
             // the pointer it is the address.
@@ -2669,6 +2676,7 @@ impl Browser {
             .child(input)
             .children(self.render_link_preview(cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_new_tab(cx))
             .children(self.render_trouble(cx))
             .into_any_element()
     }
@@ -4903,6 +4911,44 @@ mod tests {
             },
         );
         assert_eq!(named(&harness), None);
+    }
+
+    #[gpui::test]
+    fn a_new_tab_shows_the_browsers_own_page_until_it_goes_somewhere(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.cx.run_until_parked();
+        let first = harness.browser.read_with(harness.cx, |browser, _| {
+            browser.active_tab().display_url().to_owned()
+        });
+        assert!(harness.cx.debug_bounds("new-tab-page").is_none(), "{first}");
+        harness.cx.dispatch_action(NewTab);
+        harness.cx.run_until_parked();
+        assert!(harness.cx.debug_bounds("new-tab-page").is_some());
+        assert!(harness.cx.debug_bounds("new-tab-search").is_some());
+
+        // Asked for a page, it gives way at once, before the page comes.
+        harness
+            .browser
+            .update_in(harness.cx, |browser, window, cx| {
+                browser.navigate(
+                    browser.active,
+                    "https://example.org/".into(),
+                    false,
+                    window,
+                    cx,
+                );
+            });
+        harness.cx.run_until_parked();
+        let shown = harness.browser.read_with(harness.cx, |browser, _| {
+            let tab = browser.active_tab();
+            (
+                tab.display_url().to_owned(),
+                tab.error.clone(),
+                browser.active,
+            )
+        });
+        assert_eq!(shown.0, "https://example.org/", "{shown:?}");
+        assert!(harness.cx.debug_bounds("new-tab-page").is_none());
     }
 
     #[test]
