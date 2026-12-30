@@ -245,6 +245,8 @@ struct Browser {
     /// Whether the pointer is over the address, which then shows the
     /// whole address and its buttons.
     address_hovered: bool,
+    /// Whether the window has been made see-through for a glass bar.
+    glass: bool,
     /// The menu for a tab, opened by a secondary press on it: which tab,
     /// and where the press was.
     tab_menu: Option<(TabId, Point<Pixels>)>,
@@ -340,6 +342,7 @@ impl Browser {
             dark: true,
             in_use: true,
             address_hovered: false,
+            glass: false,
             tab_menu: None,
             fade: None,
             bar_page: None,
@@ -1763,7 +1766,16 @@ impl Browser {
             // Leaves room for the window's close, minimise and zoom buttons.
             .pl(px(78.0))
             .pr_2()
-            .bg(look.bar)
+            // Glass is the page's tint laid thinly over what is behind the
+            // window. The text was chosen to read on the tint at full
+            // strength, and so the tint stays most of what is seen.
+            .bg(match self.glass {
+                true => gpui::Rgba {
+                    a: GLASS,
+                    ..look.bar
+                },
+                false => look.bar,
+            })
             .border_b_1()
             .border_color(look.line)
             .child(button("back", Icon::Back, tab.can_go_back()).on_click(travel(Travel::Back)))
@@ -2505,6 +2517,22 @@ impl Browser {
                 .child(item("menu-settings", "Settings", "⌘,").on_click(close_then(
                     |this, window, cx| this.show_sheet(sheet::Sheet::Settings, window, cx),
                 )))
+                .child(
+                    item(
+                        "menu-glass",
+                        if self.glass {
+                            "Solid bar"
+                        } else {
+                            "See-through bar"
+                        },
+                        "",
+                    )
+                    .on_click(close_then(|this, _, cx| {
+                        let glass = !this.prefs.borrow().glass();
+                        this.prefs.borrow_mut().set_glass(glass);
+                        cx.notify();
+                    })),
+                )
                 .child(rule())
                 .child(
                     item("menu-tools", "Developer tools", "⌥⌘I")
@@ -2764,11 +2792,21 @@ impl Render for Browser {
         );
         self.in_use = window.is_window_active();
         self.follow_page_colour(window, cx);
+        // A glass bar needs a window that what is behind it shows through,
+        // blurred; the window is solid otherwise.
+        let glass = self.prefs.borrow().glass();
+        if glass != self.glass {
+            self.glass = glass;
+            window.set_background_appearance(match glass {
+                true => gpui::WindowBackgroundAppearance::Blurred,
+                false => gpui::WindowBackgroundAppearance::Opaque,
+            });
+        }
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(self.palette(cx).bar)
+            .when(!glass, |root| root.bg(self.palette(cx).bar))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
@@ -3030,6 +3068,10 @@ fn dock_buttons(
                 .child(design::Glyph::new(Icon::Close, look.dim).small()),
         )
 }
+
+/// How much of a glass bar is the page's tint; the rest is what is behind
+/// the window.
+const GLASS: f32 = 0.78;
 
 /// The colours of the browser's own interface, over one page.
 type Palette = design::Theme;

@@ -33,6 +33,8 @@ pub struct Prefs {
     searcher: usize,
     zoom: BTreeMap<String, f32>,
     bookmarks: Vec<Bookmark>,
+    /// Whether the bar lets what is behind the window show through.
+    glass: bool,
 }
 
 impl Default for Prefs {
@@ -43,6 +45,7 @@ impl Default for Prefs {
             searcher: 0,
             zoom: BTreeMap::new(),
             bookmarks: Vec::new(),
+            glass: false,
         }
     }
 }
@@ -73,6 +76,7 @@ impl Prefs {
                 (Some("home"), Some(url), _) if !url.trim().is_empty() => {
                     prefs.home = url.trim().to_owned();
                 }
+                (Some("glass"), Some(on), _) => prefs.glass = on == "on",
                 (Some("search"), Some(name), _) => {
                     let named = SEARCHERS.iter().position(|(known, _)| *known == name);
                     prefs.searcher = named.unwrap_or(0);
@@ -103,6 +107,9 @@ impl Prefs {
             "home\t{}\nsearch\t{}\n",
             self.home, SEARCHERS[self.searcher].0
         );
+        if self.glass {
+            text.push_str("glass\ton\n");
+        }
         for (site, size) in &self.zoom {
             text.push_str(&format!("zoom\t{site}\t{size}\n"));
         }
@@ -134,6 +141,17 @@ impl Prefs {
         let url = plain(url.trim());
         if !url.is_empty() && url != self.home {
             self.home = url;
+            self.save();
+        }
+    }
+
+    pub fn glass(&self) -> bool {
+        self.glass
+    }
+
+    pub fn set_glass(&mut self, glass: bool) {
+        if glass != self.glass {
+            self.glass = glass;
             self.save();
         }
     }
@@ -245,6 +263,16 @@ mod tests {
         };
         assert_eq!(again.bookmarks(), [kept]);
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_see_through_bar_is_kept_only_when_asked_for() {
+        let mut prefs = Prefs::default();
+        assert!(!prefs.glass());
+        assert!(!prefs.written().contains("glass"));
+        prefs.set_glass(true);
+        assert!(Prefs::read(&prefs.written()).glass());
+        assert!(!Prefs::read("glass\tperhaps\n").glass());
     }
 
     #[test]
