@@ -107,8 +107,11 @@ impl Look {
         // and only shows through more or less.
         let colour = |from: Option<[f32; 4]>, to: Option<[f32; 4]>| {
             let clear = |[r, g, b, _]: [f32; 4]| [r, g, b, 0.0];
-            let (from, to) = match (from, to) {
-                (None, None) => return None,
+            // A colour that cannot be seen is nothing too, whatever hue it
+            // was written with: `#00000000` is not black on its way in.
+            let seen = |colour: Option<[f32; 4]>| colour.filter(|colour| colour[3] > 0.0);
+            let (from, to) = match (seen(from), seen(to)) {
+                (None, None) => return to.or(from),
                 (Some(from), Some(to)) => (from, to),
                 (Some(from), None) => (from, clear(from)),
                 (None, Some(to)) => (clear(to), to),
@@ -550,5 +553,21 @@ mod tests {
             animated(own, &frantic, Duration::from_millis(25)).0.width,
             Some(150.0)
         );
+    }
+
+    #[test]
+    fn a_colour_coming_from_clear_is_never_darker_than_it_ends() {
+        let look = |background| Look {
+            background: Some(background),
+            ..Look::default()
+        };
+        let (clear, pale) = (look([0.0, 0.0, 0.0, 0.0]), look([0.87, 0.9, 0.93, 1.0]));
+        for (from, to) in [(clear, pale), (pale, clear)] {
+            let half = from.towards(to, 0.5).background.unwrap();
+            assert_eq!(&half[..3], &[0.87, 0.9, 0.93]);
+            assert_eq!(half[3], 0.5);
+        }
+        // And it ends unseen.
+        assert_eq!(pale.towards(clear, 1.0).background.unwrap()[3], 0.0);
     }
 }
