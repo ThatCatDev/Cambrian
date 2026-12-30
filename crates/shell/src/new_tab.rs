@@ -132,7 +132,7 @@ impl Browser {
                 .flex()
                 .items_center()
                 .gap(space::BASE)
-                .h(size::CONTROL + space::TIGHT)
+                .h(size::CONTROL)
                 .px(space::BASE)
                 .rounded(radius::CONTROL)
                 .text_size(text::BODY)

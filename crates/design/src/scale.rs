@@ -42,7 +42,7 @@ pub mod size {
     /// The one bar above the page.
     pub const BAR: Pixels = px(40.0);
     /// A control on the bar or in a panel.
-    pub const CONTROL: Pixels = px(28.0);
+    pub const CONTROL: Pixels = px(32.0);
     /// A button that steps a number up or down.
     pub const STEP: Pixels = px(24.0);
     /// A control inside a field or a row.

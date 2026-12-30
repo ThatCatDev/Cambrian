@@ -66,31 +66,31 @@ components:
   icon-button:
     textColor: "{colors.night-text}"
     rounded: "{rounded.control}"
-    size: "28px"
+    size: "32px"
   icon-button-hover:
     backgroundColor: "{colors.night-pill}"
   field:
     backgroundColor: "{colors.night-pill}"
     textColor: "{colors.night-text}"
     rounded: "{rounded.control}"
-    height: "28px"
+    height: "32px"
     padding: "0 12px"
   tab:
     textColor: "{colors.night-dim}"
     rounded: "{rounded.control}"
-    height: "28px"
+    height: "32px"
     padding: "0 8px"
   button-main:
     backgroundColor: "{colors.night-accent}"
     textColor: "{colors.night-on-accent}"
     rounded: "{rounded.control}"
-    height: "28px"
+    height: "32px"
     padding: "0 12px"
   button-plain:
     backgroundColor: "{colors.night-pill}"
     textColor: "{colors.night-text}"
     rounded: "{rounded.control}"
-    height: "28px"
+    height: "32px"
     padding: "0 12px"
   panel:
     backgroundColor: "{colors.night-sheet}"
@@ -99,7 +99,7 @@ components:
   menu-row:
     textColor: "{colors.night-text}"
     rounded: "{rounded.control}"
-    height: "28px"
+    height: "32px"
     padding: "0 12px"
   notice:
     backgroundColor: "{colors.night-sheet}"
@@ -161,7 +161,7 @@ An eight-point grid, with the half step of four allowed: 4, 8, 12, 16, 24, 32. E
 
 Three things are not on the grid, on purpose: lines (a rule or an edge is 1, the focus ring and the loading line 2), the sizes of type (20, 14, 12), and what is drawn inside an icon.
 
-Heights: the bar is 40. A control on the bar or in a panel is 28, leaving 6 above and below. A button that steps a number is 24, a control inside a field is 20, and the smallest thing that is drawn to be pressed is 16. Whatever its drawing, nothing that can be pressed takes less than 24 by 24 of the pointer.
+Heights: the bar is 40. A control on the bar or in a panel is 32, leaving 4 above and below. A button that steps a number is 24, a control inside a field is 20, and the smallest thing that is drawn to be pressed is 16. Whatever its drawing, nothing that can be pressed takes less than 24 by 24 of the pointer.
 
 The field takes the room the bar has, to 720. Tabs give way to each other, each down to its picture alone (32), before the strip scrolls, so the buttons after it are never pushed off.
 
@@ -186,7 +186,7 @@ Icons are drawn on a sixteen-point square with a 1.5-point line, round caps and 
 Each is in `crates/design/src/parts.rs` and has a story in the gallery.
 
 ### Icon buttons
-`IconButton`, in four fits. **Bar**: 28, as strong as text, `pill` behind it under the pointer or while what it opens is open. **Step**: 24 with an edge, for stepping a number in a panel. **Field**: 20, `dim` until the pointer comes. **Tab**: 16, closes the tab it is in. One that cannot be used is drawn in `off` and does nothing. Each has a name, read by a screen reader and shown with its shortcut in a `Tip` when the pointer rests on it. Every part that can be pressed is reached with Tab and pressed with Return or Space, and a press with the pointer leaves the keyboard where it was.
+`IconButton`, in four fits. **Bar**: 32, as strong as text, `pill` behind it under the pointer or while what it opens is open. **Step**: 24 with an edge, for stepping a number in a panel. **Field**: 20, `dim` until the pointer comes. **Tab**: 16, closes the tab it is in. One that cannot be used is drawn in `off` and does nothing. Each has a name, read by a screen reader and shown with its shortcut in a `Tip` when the pointer rests on it. Every part that can be pressed is reached with Tab and pressed with Return or Space, and a press with the pointer leaves the keyboard where it was.
 
 ### Buttons
 `Button`, in three weights. **Main** is filled with the accent: the answer the browser expects, at most one in a group, and last. **Plain** is `pill` with an edge: any other answer. **Quiet** has no fill until the pointer comes. A Plain or Quiet button that switches something on and off is `selected` while it is on: filled like a field and written in the accent, so that several can be on at once without competing with the Main one. An icon goes before the words only when it says something they do not.

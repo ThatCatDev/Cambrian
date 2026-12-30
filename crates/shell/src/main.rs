@@ -2053,7 +2053,7 @@ impl Browser {
                 }
             }))
             .w_full()
-            .h_7()
+            .h(design::size::CONTROL)
             .px_3()
             .gap_2()
             .flex()
@@ -2284,7 +2284,7 @@ impl Browser {
                 .gap_2()
                 .mx_1()
                 .px_2()
-                .h_7()
+                .h(design::size::CONTROL)
                 .rounded_md()
                 .text_sm()
                 .when(chosen == Some(at), |row| row.bg(look.hover))
@@ -2474,7 +2474,7 @@ impl Browser {
                         .justify_between()
                         .mx_1()
                         .px_3()
-                        .h_7()
+                        .h(design::size::CONTROL)
                         .text_sm()
                         .text_color(look.text)
                         .child("Zoom")
@@ -3276,7 +3276,7 @@ fn open_window(first: bool, cx: &mut App) {
     // A window after the first sits a little down and across from it.
     let bounds = match first {
         true => bounds,
-        false => Bounds::new(bounds.origin + gpui::point(px(28.0), px(28.0)), bounds.size),
+        false => Bounds::new(bounds.origin + gpui::point(px(32.0), px(32.0)), bounds.size),
     };
     cx.open_window(
         WindowOptions {
