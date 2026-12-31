@@ -4,19 +4,14 @@ Everything on screen that is not the page is the shell's: the bar, the tabs, the
 
 The shell treats both kinds of page alike wherever it can. A web page is pictures from Chromium and an app is a tree the shell draws itself, but the menu of the other mouse button, where a link goes, find, zoom and the keyboard shortcuts are the same over both. Only how the shell learns what is under the pointer differs.
 
-```mermaid
-flowchart TB
-    subgraph shell [Shell]
-        bar[Bar: address, tabs, star, menu]
-        over[Over the page: menu, link address, find bar, downloads]
-        sheets[In the page's place: History, Bookmarks, Settings, why a page failed]
-    end
+![The three places where the shell draws: the bar, over the page, and in the page's place](images/around-the-page.svg)
 
-    web[Chromium] -- "Cursor, Status, ContextMenu, Download, Found, LoadFailed" --> over
-    app[App or document view] -- "LinkHovered, MenuAsked, LinkOpenedAside" --> over
-    over -- "Edit, Find, FilesChosen" --> web
-    over -- "edit(), find(), page_key()" --> app
-```
+What is over the page hears from the page, and speaks to it, in these messages:
+
+| Showing the page | It tells the shell | The shell tells it |
+| --- | --- | --- |
+| Chromium | `Cursor`, `Status`, `ContextMenu`, `Download`, `Found`, `LoadFailed` | `Edit`, `Find`, `FilesChosen` |
+| An app or document view | `LinkHovered`, `MenuAsked`, `LinkOpenedAside` | `edit()`, `find()`, `page_key()` |
 
 ## The keyboard in a page
 

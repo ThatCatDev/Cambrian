@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>Everything an app can call, and everything the browser calls in it</title>
+  <rect width="760" height="400" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">The whole of an app's world</text>
+  <text x="24" y="50" fill="#6b7076">Three ways in and four ways out, all written down in wit/ui.wit. There is no other door.</text>
+
+  <text x="24" y="86" font-weight="700" fill="#1f2328">The browser calls</text>
+  <text x="496" y="86" font-weight="700" fill="#1f2328">The app may call</text>
+
+  <!-- in -->
+  <g fill="#f6f7f9" stroke="#e1e4e8">
+    <rect x="24" y="100" width="212" height="52" rx="8"/>
+    <rect x="24" y="164" width="212" height="52" rx="8"/>
+    <rect x="24" y="228" width="212" height="52" rx="8"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#1f2328">
+    <text x="38" y="122">init(url)</text>
+    <text x="38" y="186">on-event(node, event)</text>
+    <text x="38" y="250">on-response(id, response)</text>
+  </g>
+  <g fill="#4a5058" font-size="12">
+    <text x="38" y="140">once, to build the page</text>
+    <text x="38" y="204">a click, typing, the pointer</text>
+    <text x="38" y="268">the answer to a request</text>
+  </g>
+
+  <!-- the app -->
+  <rect x="270" y="100" width="170" height="244" rx="14" fill="#1f2328"/>
+  <g fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(335,170)">
+    <rect x="8" y="8" width="24" height="24" rx="5"/>
+    <path d="M15,0V8M25,0V8M15,32V40M25,32V40M0,15H8M0,25H8M32,15H40M32,25H40"/>
+  </g>
+  <text x="355" y="236" text-anchor="middle" fill="#ffffff" font-weight="700">An app</text>
+  <text x="355" y="256" text-anchor="middle" fill="#c9cfd6" font-size="12">a WebAssembly</text>
+  <text x="355" y="272" text-anchor="middle" fill="#c9cfd6" font-size="12">component</text>
+
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M242,126H264M258,120l6,6l-6,6M242,190H264M258,184l6,6l-6,6M242,254H264M258,248l6,6l-6,6"/>
+    <path d="M448,126H488M482,120l6,6l-6,6M448,190H488M482,184l6,6l-6,6M448,254H488M482,248l6,6l-6,6M448,318H488M482,312l6,6l-6,6" stroke="#3b5fb0"/>
+  </g>
+
+  <!-- out -->
+  <g fill="#eef1f6" stroke="#3b5fb0">
+    <rect x="496" y="100" width="240" height="52" rx="8"/>
+    <rect x="496" y="164" width="240" height="52" rx="8"/>
+    <rect x="496" y="228" width="240" height="52" rx="8"/>
+    <rect x="496" y="292" width="240" height="52" rx="8"/>
+  </g>
+  <g fill="#1f2328" font-weight="700">
+    <text x="544" y="122">tree</text><text x="544" y="186">http</text><text x="544" y="250">storage</text><text x="544" y="314">randomness, a stopwatch</text>
+  </g>
+  <g fill="#4a5058" font-size="12">
+    <text x="544" y="140">create-node, set-text, commit …</text>
+    <text x="544" y="204">fetch, from its own origin only</text>
+    <text x="544" y="268">get, set, remove: its origin's only</text>
+    <text x="544" y="332">time since it started, no more</text>
+  </g>
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <!-- tree -->
+    <g transform="translate(510,112)"><rect x="8" y="0" width="8" height="7" rx="1.5"/><rect x="0" y="18" width="8" height="7" rx="1.5"/><rect x="16" y="18" width="8" height="7" rx="1.5"/><path d="M12,7V13M4,18V13H20V18"/></g>
+    <!-- arrows up and down -->
+    <g transform="translate(510,177)"><path d="M6,24V2M1,7l5,-5l5,5M18,2V24M13,19l5,5l5,-5"/></g>
+    <!-- cylinder -->
+    <g transform="translate(510,240)"><ellipse cx="12" cy="5" rx="11" ry="4.5"/><path d="M1,5V22a11,4.5 0 0 0 22,0V5"/></g>
+    <!-- dice -->
+    <g transform="translate(511,305)"><rect x="0" y="0" width="22" height="22" rx="5"/><circle cx="7" cy="7" r="1.3" fill="#3b5fb0"/><circle cx="15" cy="15" r="1.3" fill="#3b5fb0"/><circle cx="15" cy="7" r="1.3" fill="#3b5fb0"/><circle cx="7" cy="15" r="1.3" fill="#3b5fb0"/></g>
+  </g>
+
+  <!-- what is not there -->
+  <path d="M24,304H236" stroke="#e1e4e8"/>
+  <text x="24" y="326" font-weight="700" fill="#c03022">Not there at all</text>
+  <text x="24" y="346" fill="#4a5058" font-size="12">files, sockets, the environment,</text>
+  <text x="24" y="362" fill="#4a5058" font-size="12">the time of day</text>
+  <text x="24" y="384" fill="#6b7076" font-size="12">Not forbidden: simply not among the imports.</text>
+</svg>

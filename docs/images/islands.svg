@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 380" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>A document with two boxes given to apps, and how their node numbers are kept apart</title>
+  <rect width="760" height="380" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Islands: apps in two boxes of a page</text>
+  <text x="24" y="50" fill="#6b7076">Each app thinks its box is a whole page. The numbers it uses are changed before the shell sees them.</text>
+
+  <!-- the page as the shell has it -->
+  <text x="24" y="84" font-weight="700" fill="#1f2328">One page, one tree, as the shell has it</text>
+  <rect x="24" y="96" width="390" height="264" rx="12" fill="#ffffff" stroke="#c9c9c2"/>
+  <text x="44" y="130" font-size="17" font-weight="700" fill="#1f2328">Two counters</text>
+  <text x="394" y="128" text-anchor="end" fill="#6b7076" font-size="11">the document's</text>
+
+  <rect x="44" y="148" width="166" height="150" rx="10" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="228" y="148" width="166" height="150" rx="10" fill="#eaf4ec" stroke="#17692e" stroke-width="1.5"/>
+  <g font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+    <text x="56" y="168" fill="#3b5fb0">box 12 → app A</text>
+    <text x="240" y="168" fill="#17692e">box 20 → app B</text>
+  </g>
+  <!-- counters -->
+  <g>
+    <text x="127" y="218" text-anchor="middle" font-size="26" font-weight="700" fill="#1f2328">3</text>
+    <rect x="87" y="236" width="80" height="28" rx="8" fill="#3b5fb0"/>
+    <text x="127" y="255" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Add one</text>
+    <text x="311" y="218" text-anchor="middle" font-size="26" font-weight="700" fill="#1f2328">7</text>
+    <rect x="271" y="236" width="80" height="28" rx="8" fill="#17692e"/>
+    <text x="311" y="255" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">Add one</text>
+  </g>
+  <g font-size="11" text-anchor="middle">
+    <text x="127" y="286" fill="#3b5fb0">nodes 1000–1052</text>
+    <text x="311" y="286" fill="#17692e">nodes 2000–2052</text>
+  </g>
+  <text x="44" y="326" fill="#4a5058" font-size="12">An app cannot name a node it did not make,</text>
+  <text x="44" y="342" fill="#4a5058" font-size="12">and one that breaks stops alone.</text>
+
+  <!-- the app process -->
+  <text x="520" y="84" font-weight="700" fill="#1f2328">In the app process</text>
+  <rect x="520" y="96" width="216" height="264" rx="12" fill="#f6f7f9" stroke="#e1e4e8"/>
+
+  <rect x="536" y="112" width="184" height="64" rx="8" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <text x="550" y="134" font-weight="700" fill="#1f2328">App A</text>
+  <text x="550" y="151" fill="#4a5058" font-size="12">"my root is node 0,</text>
+  <text x="550" y="167" fill="#4a5058" font-size="12">my nodes are 1, 2, 3 …"</text>
+
+  <rect x="536" y="280" width="184" height="64" rx="8" fill="#eaf4ec" stroke="#17692e" stroke-width="1.5"/>
+  <text x="550" y="302" font-weight="700" fill="#1f2328">App B</text>
+  <text x="550" y="319" fill="#4a5058" font-size="12">"my root is node 0,</text>
+  <text x="550" y="335" fill="#4a5058" font-size="12">my nodes are 1, 2, 3 …"</text>
+
+  <rect x="536" y="196" width="184" height="64" rx="8" fill="#1f2328"/>
+  <text x="550" y="218" font-weight="700" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">island.rs</text>
+  <text x="550" y="236" fill="#c9cfd6" font-size="12">changes the numbers,</text>
+  <text x="550" y="252" fill="#c9cfd6" font-size="12">sends events to the owner</text>
+
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M628,176V190M623,185l5,5l5,-5M628,280V266M623,271l5,-5l5,5"/>
+    <path d="M530,220H424M430,214l-6,6l6,6"/>
+    <path d="M424,244H530M524,238l6,6l-6,6" stroke="#9aa1a9"/>
+  </g>
+  <text x="472" y="212" text-anchor="middle" fill="#1f2328" font-size="11">changes</text>
+  <text x="472" y="262" text-anchor="middle" fill="#6b7076" font-size="11">events</text>
+</svg>

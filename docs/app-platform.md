@@ -6,33 +6,7 @@ An app is a WebAssembly component. It does not draw, lay out, or handle text edi
 
 Everything an app can do is in one file. It has three parts.
 
-```mermaid
-flowchart LR
-    subgraph app [App: a WebAssembly component]
-        code[Its code]
-    end
-
-    subgraph imports [What the app may call]
-        tree["tree<br/>create-node, set-text, set-style,<br/>set-link, set-drawing, listen, commit ..."]
-        http["http<br/>fetch (own origin only)"]
-        storage["storage<br/>get, set, remove (own origin only)"]
-        wasi["random numbers,<br/>time since start"]
-    end
-
-    subgraph exports [What the browser calls]
-        init["init(url)"]
-        onevent["on-event(node, event)"]
-        onresp["on-response(id, response)"]
-    end
-
-    code --> tree
-    code --> http
-    code --> storage
-    code --> wasi
-    init --> code
-    onevent --> code
-    onresp --> code
-```
+![Everything an app can call, and everything the browser calls in it](images/contract.svg)
 
 The rules of the interface:
 

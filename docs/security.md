@@ -4,25 +4,7 @@ The short version: code from the internet runs only in sandboxed processes, thos
 
 ## Trust boundaries
 
-```mermaid
-flowchart TB
-    subgraph trusted [Trusted: full access to the user's machine]
-        shell[Shell]
-    end
-
-    subgraph semi [Chromium's own trust model]
-        engine[browser-chromium:<br/>network, profile, GPU]
-    end
-
-    subgraph untrusted [Untrusted: runs code from the internet]
-        renderer[Chromium renderers]
-        app[browser-app, one per origin]
-    end
-
-    shell <-->|"strictly decoded messages"| engine
-    shell <-->|"strictly decoded messages,<br/>tree changes validated"| app
-    engine <-->|Chromium IPC| renderer
-```
+![Which processes are trusted, and what passes between them](images/trust.svg)
 
 | Process | Reads from the internet | Can touch |
 | --- | --- | --- |

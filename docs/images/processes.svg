@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 420" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>The browser's processes and what joins them</title>
+  <rect width="760" height="420" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">The processes</text>
+  <text x="24" y="50" fill="#6b7076">A padlock marks a process the operating system has shut in. Code from the internet runs only in those.</text>
+
+  <!-- the shell -->
+  <rect x="230" y="68" width="300" height="92" rx="10" fill="#1f2328"/>
+  <text x="380" y="92" text-anchor="middle" fill="#ffffff" font-weight="700">browser (the shell)</text>
+  <text x="380" y="112" text-anchor="middle" fill="#d6dae0" font-size="12">window, tabs, address bar</text>
+  <text x="380" y="128" text-anchor="middle" fill="#d6dae0" font-size="12">network requests for apps</text>
+  <text x="380" y="144" text-anchor="middle" fill="#d6dae0" font-size="12">each origin's store</text>
+
+  <!-- sockets -->
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M300,160V236"/>
+    <path d="M460,160V196H520V236"/>
+    <path d="M460,196H660V236"/>
+  </g>
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <circle cx="300" cy="198" r="4"/><circle cx="520" cy="216" r="4"/><circle cx="660" cy="216" r="4"/>
+  </g>
+  <text x="290" y="194" text-anchor="end" fill="#4a5058" font-size="12">Unix socket,</text>
+  <text x="290" y="210" text-anchor="end" fill="#4a5058" font-size="12">one connection per tab</text>
+  <text x="590" y="188" text-anchor="middle" fill="#4a5058" font-size="12">a Unix socket each</text>
+
+  <!-- chromium -->
+  <rect x="24" y="236" width="408" height="164" rx="12" fill="#f6f7f9" stroke="#e1e4e8"/>
+  <text x="40" y="260" font-weight="700" fill="#1f2328">Chromium</text>
+  <rect x="40" y="272" width="170" height="112" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="54" y="296" font-weight="700" fill="#1f2328">browser-chromium</text>
+  <text x="54" y="316" fill="#4a5058" font-size="12">one for all tabs</text>
+  <text x="54" y="332" fill="#4a5058" font-size="12">network, profile,</text>
+  <text x="54" y="348" fill="#4a5058" font-size="12">painting</text>
+
+  <rect x="246" y="272" width="170" height="64" rx="8" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <text x="282" y="294" font-weight="700" fill="#1f2328">Helper (Renderer)</text>
+  <text x="282" y="311" fill="#4a5058" font-size="12">scripts and layout,</text>
+  <text x="282" y="327" fill="#4a5058" font-size="12">one per site</text>
+  <rect x="246" y="348" width="170" height="36" rx="8" fill="#ffffff" stroke="#9aa1a9" stroke-width="1.5"/>
+  <text x="260" y="364" fill="#1f2328" font-size="12" font-weight="700">Helpers</text>
+  <text x="260" y="378" fill="#4a5058" font-size="11">GPU, network, storage</text>
+  <g fill="none" stroke="#9aa1a9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M210,304H240M234,298l6,6l-6,6"/>
+    <path d="M210,366H240M234,360l6,6l-6,6"/>
+  </g>
+
+  <!-- app platform -->
+  <rect x="448" y="236" width="288" height="164" rx="12" fill="#f6f7f9" stroke="#e1e4e8"/>
+  <text x="464" y="260" font-weight="700" fill="#1f2328">App platform</text>
+  <rect x="464" y="272" width="120" height="112" rx="8" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="600" y="272" width="120" height="112" rx="8" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <text x="500" y="296" font-weight="700" fill="#1f2328">browser-app</text>
+  <text x="636" y="296" font-weight="700" fill="#1f2328">browser-app</text>
+  <text x="478" y="324" fill="#4a5058" font-size="12">every app of</text>
+  <text x="478" y="340" fill="#4a5058" font-size="12">origin A</text>
+  <text x="614" y="324" fill="#4a5058" font-size="12">every app of</text>
+  <text x="614" y="340" fill="#4a5058" font-size="12">origin B</text>
+
+  <!-- padlocks -->
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(258,280)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+    <g transform="translate(476,282)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+    <g transform="translate(612,282)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+  </g>
+</svg>

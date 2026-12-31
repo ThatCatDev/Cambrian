@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 380" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>Which processes are trusted, and what passes between them</title>
+  <rect width="760" height="380" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Who is trusted</text>
+  <text x="24" y="50" fill="#6b7076">Three zones. Whatever crosses into the shell is decoded strictly and checked before it is believed.</text>
+
+  <!-- zones -->
+  <rect x="24" y="68" width="200" height="292" rx="12" fill="#eaf4ec" stroke="#17692e"/>
+  <rect x="280" y="68" width="200" height="130" rx="12" fill="#f6f7f9" stroke="#9aa1a9"/>
+  <rect x="536" y="68" width="200" height="292" rx="12" fill="#fbeceb" stroke="#c03022"/>
+
+  <text x="40" y="92" font-weight="700" fill="#17692e">Trusted</text>
+  <text x="40" y="109" fill="#4a5058" font-size="12">full access to the machine</text>
+  <text x="296" y="92" font-weight="700" fill="#1f2328">Chromium's own rules</text>
+  <text x="296" y="109" fill="#4a5058" font-size="12">not sandboxed, as in any</text>
+  <text x="296" y="125" fill="#4a5058" font-size="12">Chromium-based browser</text>
+  <text x="552" y="92" font-weight="700" fill="#c03022">Untrusted</text>
+  <text x="552" y="109" fill="#4a5058" font-size="12">runs code from the internet</text>
+
+  <!-- processes -->
+  <rect x="40" y="184" width="168" height="60" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="124" y="210" text-anchor="middle" font-weight="700" fill="#1f2328">Shell</text>
+  <text x="124" y="228" text-anchor="middle" fill="#4a5058" font-size="12">can touch everything</text>
+
+  <rect x="296" y="138" width="168" height="48" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="380" y="158" text-anchor="middle" font-weight="700" fill="#1f2328">browser-chromium</text>
+  <text x="380" y="175" text-anchor="middle" fill="#4a5058" font-size="12">network, profile, GPU</text>
+
+  <rect x="552" y="132" width="168" height="60" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="592" y="158" font-weight="700" fill="#1f2328">Renderers</text>
+  <text x="592" y="176" fill="#4a5058" font-size="12">HTML, CSS, JS</text>
+
+  <rect x="552" y="268" width="168" height="60" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="592" y="294" font-weight="700" fill="#1f2328">browser-app</text>
+  <text x="592" y="312" fill="#4a5058" font-size="12">one per origin</text>
+
+  <g fill="none" stroke="#c03022" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(566,144)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#c03022"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+    <g transform="translate(566,280)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#c03022"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+  </g>
+
+  <!-- what passes -->
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M208,200H252V162H290M284,156l6,6l-6,6M214,194l-6,6l6,6"/>
+    <path d="M470,162H546M540,156l6,6l-6,6M476,156l-6,6l6,6"/>
+    <path d="M208,228H252V298H546M540,292l6,6l-6,6M214,222l-6,6l6,6"/>
+  </g>
+  <!-- checkpoints -->
+  <g fill="#17692e">
+    <circle cx="224" cy="200" r="9"/><circle cx="224" cy="228" r="9"/>
+  </g>
+  <g fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M220,200l3,3l5,-6M220,228l3,3l5,-6"/>
+  </g>
+  <text x="508" y="150" text-anchor="middle" fill="#4a5058" font-size="11">Chromium</text>
+  <text x="508" y="182" text-anchor="middle" fill="#4a5058" font-size="11">IPC</text>
+  <text x="380" y="222" text-anchor="middle" fill="#1f2328" font-size="12">messages, strictly decoded</text>
+  <text x="394" y="290" text-anchor="middle" fill="#1f2328" font-size="12">messages, strictly decoded;</text>
+  <text x="394" y="318" text-anchor="middle" fill="#1f2328" font-size="12">every tree change checked</text>
+
+  <g fill="#17692e"><circle cx="290" cy="346" r="7"/></g>
+  <path d="M287,346l2.4,2.4l4,-4.8" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="304" y="350" fill="#4a5058" font-size="12">where the shell checks what arrives</text>
+</svg>

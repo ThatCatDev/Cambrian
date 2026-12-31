@@ -79,10 +79,7 @@ Two things to notice:
 
 Chromium keeps its own back/forward list, but it only knows about its own pages. The shell keeps the real list, `History` in `crates/shell/src/history.rs`, made of *stops*.
 
-```mermaid
-flowchart LR
-    s1["Stop: Page<br/>wikipedia.org<br/>engine entry 0"] --> s2["Stop: App<br/>tracker/index.page<br/>engine entry 1"] --> s3["Stop: App<br/>tracker/board.wasm<br/>no engine entry"] --> s4["Stop: Page<br/>example.org<br/>engine entry 2"]
-```
+![The shell's history of stops beside Chromium's own list](images/history-stops.svg)
 
 Each stop is a page or an app, and may be tied to an entry in Chromium's list. Going back or forward works out two things: which stop to show, and how far to move Chromium (`Traverse { delta }`) so that it is on the right entry when a web page is next shown. An app reached from another app has no engine entry at all; Chromium never heard of it.
 

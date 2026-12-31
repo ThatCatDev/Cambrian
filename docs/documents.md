@@ -120,28 +120,7 @@ row gap=24 {
 }
 ```
 
-```mermaid
-flowchart TB
-    subgraph page [One tree, as the shell sees it]
-        root[root]
-        root --> h[heading: document's]
-        root --> row[row: document's]
-        row --> b1["box 12: given to app A"]
-        row --> b2["box 20: given to app B"]
-        b1 --> a1["A's nodes, renumbered 1000-1052"]
-        b2 --> a2["B's nodes, renumbered 2000-2052"]
-    end
-
-    subgraph proc [App process]
-        ia["App A: thinks its root is node 0,<br/>its nodes are 1, 2, 3 ..."]
-        ib["App B: the same"]
-        tr["island.rs: translates node numbers<br/>and routes events to the owner"]
-        ia --> tr
-        ib --> tr
-    end
-
-    tr --> page
-```
+![A document with two boxes given to apps, and how their node numbers are kept apart](images/islands.svg)
 
 Each island app believes it has a whole page: its root is the box it was given. The app process renumbers its nodes into the page's numbers before the shell sees them (the numbers in the picture are illustrative). So the shell still has one ordinary tree, and an app has no way to name a node it did not create.
 

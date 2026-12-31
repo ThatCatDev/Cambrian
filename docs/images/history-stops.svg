@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>The shell's history of stops beside Chromium's own list</title>
+  <rect width="760" height="290" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Two lists of where a tab has been</text>
+  <text x="24" y="50" fill="#6b7076">The shell's has every stop. Chromium's has only what Chromium was told of.</text>
+
+  <text x="24" y="84" font-weight="700" fill="#1f2328">The shell's stops</text>
+  <g fill="#f6f7f9" stroke="#e1e4e8">
+    <rect x="24" y="96" width="160" height="72" rx="10"/>
+    <rect x="208" y="96" width="160" height="72" rx="10"/>
+    <rect x="392" y="96" width="160" height="72" rx="10" fill="#eef1f6" stroke="#3b5fb0"/>
+    <rect x="576" y="96" width="160" height="72" rx="10"/>
+  </g>
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M188,132H204M199,127l5,5l-5,5M372,132H388M383,127l5,5l-5,5M556,132H572M567,127l5,5l-5,5"/>
+    <!-- globe -->
+    <g transform="translate(38,110)"><circle cx="11" cy="11" r="10"/><path d="M1,11H21M11,1c-5,6 -5,14 0,20M11,1c5,6 5,14 0,20"/></g>
+    <g transform="translate(590,110)"><circle cx="11" cy="11" r="10"/><path d="M1,11H21M11,1c-5,6 -5,14 0,20M11,1c5,6 5,14 0,20"/></g>
+    <!-- document -->
+    <g transform="translate(224,109)"><path d="M0,0H12L18,6V24H0Z"/><path d="M12,0V6H18M4,12H14M4,17H14"/></g>
+  </g>
+  <!-- chip -->
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(406,110)">
+    <rect x="4" y="4" width="14" height="14" rx="3" fill="#3b5fb0"/>
+    <path d="M8,0V4M14,0V4M8,18V22M14,18V22M0,8H4M0,14H4M18,8H22M18,14H22"/>
+  </g>
+  <g fill="#1f2328" font-weight="700">
+    <text x="70" y="120">Page</text><text x="254" y="120">App</text><text x="438" y="120">App</text><text x="622" y="120">Page</text>
+  </g>
+  <g fill="#4a5058" font-size="12">
+    <text x="70" y="137">wikipedia.org</text>
+    <text x="254" y="137">tracker/</text><text x="254" y="153">index.page</text>
+    <text x="438" y="137">tracker/</text><text x="438" y="153">board.wasm</text>
+    <text x="622" y="137">example.org</text>
+  </g>
+
+  <!-- ties -->
+  <g fill="none" stroke="#9aa1a9" stroke-width="1.5" stroke-dasharray="3 4" stroke-linecap="round">
+    <path d="M104,168V250M288,168V250M656,168V204H472V250"/>
+  </g>
+  <text x="472" y="190" text-anchor="middle" fill="#3b5fb0" font-size="12">reached from an app: tied to nothing</text>
+
+  <rect x="20" y="222" width="140" height="22" fill="#ffffff"/>
+  <text x="24" y="238" font-weight="700" fill="#1f2328">Chromium's entries</text>
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <rect x="64" y="250" width="80" height="32" rx="8"/>
+    <rect x="248" y="250" width="80" height="32" rx="8"/>
+    <rect x="432" y="250" width="80" height="32" rx="8"/>
+  </g>
+  <g text-anchor="middle" fill="#1f2328">
+    <text x="104" y="271">entry 0</text><text x="288" y="271">entry 1</text><text x="472" y="271">entry 2</text>
+  </g>
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150,266H242M236,261l6,5l-6,5M334,266H426M420,261l6,5l-6,5"/>
+  </g>
+  <text x="540" y="262" fill="#4a5058" font-size="12">No entry for board.wasm:</text>
+  <text x="540" y="278" fill="#4a5058" font-size="12">Chromium never heard of it.</text>
+</svg>

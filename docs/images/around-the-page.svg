@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 392" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>The three places where the shell draws: the bar, over the page, and in the page's place</title>
+  <rect width="760" height="392" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">What is the shell's, and where it sits</text>
+  <text x="24" y="50" fill="#6b7076">The same whether Chromium or the app platform is showing the page.</text>
+
+  <!-- window one: over the page -->
+  <rect x="24" y="68" width="430" height="250" rx="12" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <path d="M24,80a12,12 0 0 1 12,-12H442a12,12 0 0 1 12,12V104H24Z" fill="#eef1f6"/>
+  <path d="M24,104H454" stroke="#1f2328" stroke-width="1.5"/>
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44,80l-6,6l6,6"/>
+    <path d="M398,80l2,4l4.4,.6l-3.2,3.1l.8,4.4l-4,-2.1l-4,2.1l.8,-4.400l-3.2,-3.100l4.400,-.600Z"/>
+    <circle cx="424" cy="86" r="1.1"/><circle cx="430" cy="86" r="1.1"/><circle cx="436" cy="86" r="1.1"/>
+  </g>
+  <rect x="58" y="75" width="150" height="22" rx="11" fill="#ffffff" stroke="#9aa1a9"/>
+  <rect x="214" y="75" width="80" height="22" rx="11" fill="none" stroke="#9aa1a9" stroke-dasharray="3 3"/>
+  <rect x="300" y="75" width="80" height="22" rx="11" fill="none" stroke="#9aa1a9" stroke-dasharray="3 3"/>
+
+  <!-- the page, greyed -->
+  <g fill="#e9ebee">
+    <rect x="44" y="124" width="170" height="12" rx="4"/>
+    <rect x="44" y="146" width="250" height="8" rx="4"/><rect x="44" y="162" width="230" height="8" rx="4"/><rect x="44" y="178" width="240" height="8" rx="4"/>
+    <rect x="44" y="210" width="120" height="8" rx="4"/><rect x="44" y="226" width="210" height="8" rx="4"/><rect x="44" y="242" width="180" height="8" rx="4"/>
+  </g>
+  <!-- find bar -->
+  <rect x="304" y="114" width="138" height="28" rx="8" fill="#ffffff" stroke="#3b5fb0" stroke-width="1.5"/>
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-linecap="round"><circle cx="320" cy="127" r="4.5"/><path d="M323.500,130.500l4,4"/></g>
+  <text x="336" y="132" fill="#4a5058" font-size="11">find  2 of 5</text>
+  <!-- menu -->
+  <rect x="190" y="170" width="116" height="84" rx="8" fill="#ffffff" stroke="#3b5fb0" stroke-width="1.5"/>
+  <g fill="#c9cfd6"><rect x="202" y="184" width="70" height="7" rx="3.5"/><rect x="202" y="201" width="88" height="7" rx="3.5"/><rect x="202" y="218" width="56" height="7" rx="3.5"/><rect x="202" y="235" width="78" height="7" rx="3.5"/></g>
+  <!-- link address -->
+  <rect x="34" y="286" width="150" height="22" rx="6" fill="#ffffff" stroke="#3b5fb0" stroke-width="1.5"/>
+  <text x="44" y="301" fill="#4a5058" font-size="11">example.org/next</text>
+  <!-- download -->
+  <rect x="322" y="278" width="120" height="30" rx="8" fill="#ffffff" stroke="#3b5fb0" stroke-width="1.5"/>
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M338,286V297M333.500,293l4.500,4.500l4.500,-4.500M332,301H344"/></g>
+  <text x="352" y="297" fill="#4a5058" font-size="11">report.pdf</text>
+
+  <!-- window two: in the page's place -->
+  <rect x="524" y="188" width="212" height="130" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <path d="M524,198a10,10 0 0 1 10,-10H726a10,10 0 0 1 10,10V210H524Z" fill="#eef1f6"/>
+  <path d="M524,210H736" stroke="#1f2328" stroke-width="1.5"/>
+  <rect x="536" y="220" width="188" height="88" rx="8" fill="#eaf4ec" stroke="#17692e" stroke-width="1.5"/>
+  <text x="548" y="240" font-weight="700" fill="#1f2328" font-size="12">History</text>
+  <g fill="#b9d6bf"><rect x="548" y="250" width="150" height="7" rx="3.5"/><rect x="548" y="265" width="120" height="7" rx="3.500"/><rect x="548" y="280" width="140" height="7" rx="3.500"/></g>
+
+  <!-- the three names -->
+  <g fill="none" stroke-width="1.5" stroke-linecap="round">
+    <path d="M454,86H500" stroke="#1f2328"/>
+    <path d="M442,128H476V142H500" stroke="#3b5fb0"/>
+  </g>
+  <text x="508" y="82" font-weight="700" fill="#1f2328">The bar</text>
+  <text x="508" y="99" fill="#4a5058" font-size="12">address, tabs, star, menu</text>
+
+  <text x="508" y="138" font-weight="700" fill="#3b5fb0">Over the page</text>
+  <text x="508" y="155" fill="#4a5058" font-size="12">menu, link address, find bar, downloads</text>
+
+  <text x="524" y="340" font-weight="700" fill="#17692e">In the page's place</text>
+  <text x="524" y="357" fill="#4a5058" font-size="12">History, Bookmarks, Settings,</text>
+  <text x="524" y="373" fill="#4a5058" font-size="12">why a page failed</text>
+
+</svg>

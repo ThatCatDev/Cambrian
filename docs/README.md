@@ -18,21 +18,7 @@ The top-level `README.md` is the reference: how to build, every option, every kn
 
 There is one window and one address bar. Behind them are two ways to show a page.
 
-```mermaid
-flowchart LR
-    user([You]) --> shell
-
-    subgraph shell [Shell: the window]
-        bar[Address bar and tabs]
-        tools[Developer tools]
-    end
-
-    shell -->|"HTML, CSS, JS"| web[Web engine: Chromium]
-    shell -->|"WebAssembly apps and documents"| platform[App platform]
-
-    web -->|painted frames| shell
-    platform -->|a tree of nodes| shell
-```
+![One window and one address bar, with two ways to show a page behind them](images/one-window-two-engines.svg)
 
 - **The web engine** is Chromium. It gets a URL, does everything a browser engine does, and hands back pictures of the page. The shell puts the pictures on screen and sends input back.
 - **The app platform** is new. A page is either a WebAssembly program (an *app*) or a description with no code in it (a *document*). Neither one draws anything. They describe a tree of nodes (boxes, text, inputs) and the browser lays it out, draws it and handles input itself.

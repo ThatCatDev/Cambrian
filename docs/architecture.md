@@ -4,27 +4,7 @@
 
 The browser is several programs. The shell starts the others and is the only one the user's files, network and screen are open to in full.
 
-```mermaid
-flowchart TB
-    shell["browser (shell)<br/>window, tabs, address bar<br/>network requests for apps<br/>each origin's store"]
-
-    subgraph chromium [Chromium]
-        engine["browser-chromium<br/>one for all tabs<br/>network, profile, painting"]
-        renderer["Helper (Renderer)<br/>scripts and layout<br/>one per site<br/>SANDBOXED"]
-        other["Helper (GPU, network, storage)"]
-        engine --> renderer
-        engine --> other
-    end
-
-    subgraph apps [App platform]
-        appA["browser-app<br/>origin A<br/>SANDBOXED"]
-        appB["browser-app<br/>origin B<br/>SANDBOXED"]
-    end
-
-    shell -->|Unix socket, one connection per tab| engine
-    shell -->|Unix socket| appA
-    shell -->|Unix socket| appB
-```
+![The browser's processes and what joins them](images/processes.svg)
 
 | Process | How many | Runs | Confined |
 | --- | --- | --- | --- |
