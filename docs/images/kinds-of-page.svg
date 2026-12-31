@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>The kinds of page, from no code to all code</title>
+  <rect width="760" height="300" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Five ways to make a page</text>
+  <text x="24" y="50" fill="#6b7076">Blue is where code runs. Everything else is written down and only read.</text>
+
+  <!-- cards -->
+  <g fill="#f6f7f9" stroke="#e1e4e8">
+    <rect x="24" y="68" width="132" height="176" rx="10"/>
+    <rect x="169" y="68" width="132" height="176" rx="10"/>
+    <rect x="314" y="68" width="132" height="176" rx="10"/>
+    <rect x="459" y="68" width="132" height="176" rx="10"/>
+    <rect x="604" y="68" width="132" height="176" rx="10"/>
+  </g>
+
+  <!-- 1: a document -->
+  <g transform="translate(66,84)" fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4,0H34L48,14V60H4Z" fill="#ffffff"/><path d="M34,0V14H48"/>
+    <path d="M12,24H40M12,33H40M12,42H40M12,51H30" stroke="#9aa1a9"/>
+  </g>
+  <!-- 2: a document an app takes over -->
+  <g transform="translate(211,84)" fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4,0H34L48,14V60H4Z" fill="#ffffff"/><path d="M34,0V14H48"/>
+    <path d="M12,24H40M12,33H40M12,42H40M12,51H30" stroke="#3b5fb0"/>
+    <rect x="34" y="42" width="24" height="24" rx="5" fill="#3b5fb0" stroke="#3b5fb0"/>
+    <path d="M40,54l4,4l8,-9" stroke="#ffffff"/>
+  </g>
+  <!-- 3: islands -->
+  <g transform="translate(356,84)" fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4,0H34L48,14V60H4Z" fill="#ffffff"/><path d="M34,0V14H48"/>
+    <path d="M12,22H40M12,48H40" stroke="#9aa1a9"/>
+    <rect x="12" y="29" width="12" height="12" rx="3" fill="#3b5fb0" stroke="#3b5fb0"/>
+    <rect x="28" y="29" width="12" height="12" rx="3" fill="#3b5fb0" stroke="#3b5fb0"/>
+  </g>
+  <!-- 4: live -->
+  <g transform="translate(486,84)" fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0,0H24L36,12V60H0Z" fill="#ffffff"/><path d="M24,0V12H36"/>
+    <path d="M7,24H29M7,33H29M7,42H29M7,51H20" stroke="#9aa1a9"/>
+    <rect x="56" y="12" width="26" height="40" rx="4" fill="#3b5fb0" stroke="#3b5fb0"/>
+    <path d="M62,22H76M62,30H76" stroke="#ffffff"/><circle cx="64" cy="43" r="1.5" fill="#ffffff" stroke="#ffffff"/>
+    <path d="M53,24H41M45,20l-4,4l4,4" stroke="#3b5fb0"/>
+    <path d="M41,40H53M49,36l4,4l-4,4" stroke="#9aa1a9"/>
+  </g>
+  <!-- 5: an app -->
+  <g transform="translate(642,86)" fill="none" stroke="#3b5fb0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="8" y="8" width="40" height="40" rx="7" fill="#3b5fb0"/>
+    <path d="M18,0V8M28,0V8M38,0V8M18,48V56M28,48V56M38,48V56M0,18H8M0,28H8M0,38H8M48,18H56M48,28H56M48,38H56"/>
+    <path d="M20,24l-5,4l5,4M36,24l5,4l-5,4M31,21l-6,14" stroke="#ffffff"/>
+  </g>
+
+  <g text-anchor="middle" fill="#1f2328">
+    <text x="90" y="170" font-weight="700">Document</text>
+    <text x="235" y="170" font-weight="700">Document + app</text>
+    <text x="380" y="170" font-weight="700">Islands</text>
+    <text x="525" y="170" font-weight="700">Live document</text>
+    <text x="670" y="170" font-weight="700">App</text>
+  </g>
+  <g text-anchor="middle" fill="#6b7076" font-size="12">
+    <text x="90" y="190">A page to read.</text>
+    <text x="90" y="206">Nothing runs.</text>
+
+    <text x="235" y="190">Readable at once,</text>
+    <text x="235" y="206">then an app takes</text>
+    <text x="235" y="222">it over.</text>
+
+    <text x="380" y="190">Mostly still, with</text>
+    <text x="380" y="206">apps in a few</text>
+    <text x="380" y="222">of its boxes.</text>
+
+    <text x="525" y="190">The server holds</text>
+    <text x="525" y="206">the state and sends</text>
+    <text x="525" y="222">each change.</text>
+
+    <text x="670" y="190">All behaviour:</text>
+    <text x="670" y="206">the program builds</text>
+    <text x="670" y="222">the page.</text>
+  </g>
+
+  <!-- the axis -->
+  <defs>
+    <linearGradient id="more" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#c9c9c2"/><stop offset="1" stop-color="#3b5fb0"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="264" width="712" height="4" rx="2" fill="url(#more)"/>
+  <text x="24" y="288" fill="#6b7076" font-size="12">no code in the browser</text>
+  <text x="736" y="288" fill="#6b7076" font-size="12" text-anchor="end">all code</text>
+</svg>

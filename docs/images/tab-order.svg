@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 380" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>Where the tab key goes in a page</title>
+  <rect width="760" height="380" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Where the tab key goes</text>
+  <text x="24" y="50" fill="#6b7076">Through every field, link and thing that can be pressed, in the order the page has them. Shift goes back.</text>
+
+  <!-- the window -->
+  <rect x="24" y="68" width="440" height="292" rx="12" fill="#ffffff" stroke="#c9c9c2"/>
+  <path d="M24,80a12,12 0 0 1 12,-12H452a12,12 0 0 1 12,12V108H24Z" fill="#eef1f6"/>
+  <path d="M24,108H464" stroke="#c9c9c2"/>
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48,82l-6,6l6,6"/>
+    <path d="M68,82l6,6l-6,6" opacity=".4"/>
+    <circle cx="438" cy="88" r="1.2"/><circle cx="444" cy="88" r="1.2"/><circle cx="432" cy="88" r="1.2"/>
+  </g>
+  <rect x="96" y="76" width="316" height="24" rx="12" fill="#ffffff" stroke="#c9c9c2"/>
+  <text x="254" y="93" text-anchor="middle" fill="#6b7076" font-size="12">example.org/new</text>
+
+  <!-- the form -->
+  <text x="48" y="140" font-weight="700" fill="#1f2328">New issue</text>
+  <rect x="48" y="152" width="240" height="30" rx="8" fill="#ffffff" stroke="#3b5fb0" stroke-width="2"/>
+  <rect x="45" y="149" width="246" height="36" rx="10" fill="none" stroke="#3b5fb0" stroke-opacity=".3" stroke-width="3"/>
+  <text x="60" y="172" fill="#1f2328">Title</text><path d="M92,160V175" stroke="#3b5fb0" stroke-width="1.5"/>
+
+  <rect x="48" y="196" width="150" height="30" rx="8" fill="#ffffff" stroke="#9aa1a9" stroke-width="1.5"/>
+  <text x="60" y="216" fill="#1f2328">Priority</text>
+  <path d="M176,208l5,5l5,-5" fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g fill="none" stroke="#1f2328" stroke-width="1.5">
+    <circle cx="57" cy="254" r="7"/><circle cx="150" cy="254" r="7"/>
+  </g>
+  <circle cx="57" cy="254" r="3.5" fill="#1f2328"/>
+  <text x="72" y="259" fill="#1f2328">Bug</text>
+  <text x="165" y="259" fill="#1f2328">Idea</text>
+
+  <text x="48" y="300" fill="#3b5fb0" text-decoration="underline">How to write a good one</text>
+
+  <rect x="48" y="314" width="84" height="30" rx="8" fill="#1f2328"/>
+  <text x="90" y="334" text-anchor="middle" fill="#ffffff" font-weight="700">Create</text>
+
+  <!-- the path -->
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-dasharray="3 4" stroke-linecap="round">
+    <path d="M310,179V211H232"/>
+    <path d="M220,223V236H116V242"/>
+    <path d="M222,266V284"/>
+    <path d="M222,308V329H166"/>
+    <path d="M154,341V352H430V114"/>
+  </g>
+  <path d="M424,122l6,-8l6,8" fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- the numbers -->
+  <g fill="#3b5fb0">
+    <circle cx="310" cy="167" r="12"/><circle cx="220" cy="211" r="12"/>
+    <circle cx="116" cy="254" r="12"/><circle cx="222" cy="254" r="12"/>
+    <circle cx="222" cy="296" r="12"/><circle cx="154" cy="329" r="12"/>
+  </g>
+  <g fill="#ffffff" font-weight="700" text-anchor="middle" font-size="12">
+    <text x="310" y="171">1</text><text x="220" y="215">2</text>
+    <text x="116" y="258">3</text><text x="222" y="258">4</text>
+    <text x="222" y="300">5</text><text x="154" y="333">6</text>
+  </g>
+
+  <!-- notes -->
+  <g transform="translate(492,76)">
+    <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="0" y="0" width="40" height="24" rx="5"/><path d="M9,12H30M25,7l5,5l-5,5M31,6V18"/>
+    </g>
+    <text x="52" y="11" font-weight="700" fill="#1f2328">Tab</text>
+    <text x="52" y="27" fill="#4a5058" font-size="12">on to the next stop</text>
+
+    <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(0,48)">
+      <rect x="0" y="0" width="40" height="24" rx="5"/><path d="M8,12h24"/>
+    </g>
+    <text x="52" y="59" font-weight="700" fill="#1f2328">Space or Return</text>
+    <text x="52" y="75" fill="#4a5058" font-size="12">presses what the keyboard is on</text>
+
+    <rect x="4" y="106" width="32" height="20" rx="6" fill="#ffffff" stroke="#3b5fb0" stroke-width="2"/>
+    <rect x="1" y="103" width="38" height="26" rx="8" fill="none" stroke="#3b5fb0" stroke-opacity=".3" stroke-width="3"/>
+    <text x="52" y="113" font-weight="700" fill="#1f2328">The ring</text>
+    <text x="52" y="129" fill="#4a5058" font-size="12">shows where the keyboard is</text>
+
+    <text x="0" y="176" font-weight="700" fill="#1f2328">A page cannot change this.</text>
+    <text x="0" y="194" fill="#4a5058" font-size="12">The order is the page's own order,</text>
+    <text x="0" y="210" fill="#4a5058" font-size="12">and nothing can be left out of it.</text>
+
+    <text x="0" y="244" font-weight="700" fill="#1f2328">Past the last stop</text>
+    <text x="0" y="262" fill="#4a5058" font-size="12">the keyboard goes on to the bar,</text>
+    <text x="0" y="278" fill="#4a5058" font-size="12">and round to the page again.</text>
+  </g>
+</svg>

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>What offset, clip and rotate do to a node</title>
+  <rect width="760" height="330" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Three styles that change where and how a node is drawn</text>
+  <text x="24" y="50" fill="#6b7076">None of them moves anything around the node.</text>
+
+  <g fill="#f6f7f9" stroke="#e1e4e8">
+    <rect x="24" y="68" width="228" height="244" rx="10"/>
+    <rect x="266" y="68" width="228" height="244" rx="10"/>
+    <rect x="508" y="68" width="228" height="244" rx="10"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#1f2328">
+    <text x="40" y="94">offset-x=28 offset-y=14</text>
+    <text x="282" y="94">clip=true</text>
+    <text x="524" y="94">rotate=30</text>
+  </g>
+
+  <!-- offset -->
+  <g transform="translate(40,116)">
+    <rect x="0" y="0" width="52" height="40" rx="6" fill="#c9cfd6"/>
+    <rect x="62" y="0" width="52" height="40" rx="6" fill="none" stroke="#9aa1a9" stroke-width="1.5" stroke-dasharray="4 4"/>
+    <rect x="124" y="0" width="52" height="40" rx="6" fill="#c9cfd6"/>
+    <rect x="90" y="14" width="52" height="40" rx="6" fill="#3b5fb0" opacity=".92"/>
+    <path d="M66,62H90M86,58l4,4l-4,4" fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="0" y="68" fill="#6b7076" font-size="12">laid out</text>
+    <text x="98" y="68" fill="#6b7076" font-size="12">drawn</text>
+  </g>
+  <text x="40" y="226" fill="#1f2328">Drawn away from where it</text>
+  <text x="40" y="244" fill="#1f2328">is laid out.</text>
+  <text x="40" y="270" fill="#6b7076" font-size="12">Its neighbours stay put: the</text>
+  <text x="40" y="286" fill="#6b7076" font-size="12">gap it left is still its own.</text>
+
+  <!-- clip -->
+  <g transform="translate(282,112)">
+    <text x="0" y="10" fill="#6b7076" font-size="12">without: it sticks out</text>
+    <rect x="0" y="18" width="140" height="16" rx="8" fill="#dfe5ec"/>
+    <rect x="96" y="18" width="90" height="16" rx="8" fill="#3b5fb0" opacity=".85"/>
+    <rect x="0" y="18" width="140" height="16" rx="8" fill="none" stroke="#1f2328" stroke-width="1.2"/>
+    <text x="0" y="58" fill="#6b7076" font-size="12">with: cut to the node</text>
+    <clipPath id="track"><rect x="0" y="66" width="140" height="16" rx="8"/></clipPath>
+    <rect x="0" y="66" width="140" height="16" rx="8" fill="#dfe5ec"/>
+    <rect x="96" y="66" width="90" height="16" rx="8" fill="#3b5fb0" opacity=".85" clip-path="url(#track)"/>
+    <rect x="0" y="66" width="140" height="16" rx="8" fill="none" stroke="#1f2328" stroke-width="1.2"/>
+  </g>
+  <text x="282" y="226" fill="#1f2328">What is inside is cut off at</text>
+  <text x="282" y="244" fill="#1f2328">the node's edges.</text>
+  <text x="282" y="270" fill="#6b7076" font-size="12">Round corners cut round over</text>
+  <text x="282" y="286" fill="#6b7076" font-size="12">a plain colour, square elsewhere.</text>
+
+  <!-- rotate -->
+  <g transform="translate(524,112)">
+    <rect x="-22" y="-22" width="44" height="44" rx="8" fill="#3b5fb0" transform="translate(34,40) rotate(30)"/>
+    <path d="M1,6l4,4l7,-9" fill="none" stroke="#17692e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(27,80)"/>
+    <rect x="96" y="22" width="84" height="36" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+    <text x="138" y="45" text-anchor="middle" fill="#1f2328">Save</text>
+    <path d="M2,2l9,9M11,2l-9,9" fill="none" stroke="#c03022" stroke-width="2" stroke-linecap="round" transform="translate(132,78)"/>
+  </g>
+  <text x="524" y="226" fill="#1f2328">Shapes turn about their</text>
+  <text x="524" y="244" fill="#1f2328">middle.</text>
+  <text x="524" y="270" fill="#6b7076" font-size="12">A box with nothing in it, or a</text>
+  <text x="524" y="286" fill="#6b7076" font-size="12">surface's shapes. Not text.</text>
+</svg>

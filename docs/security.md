@@ -62,14 +62,7 @@ This is macOS only so far. On other systems the process says so on standard erro
 
 An attacker's code has to get through each of these in turn.
 
-```mermaid
-flowchart TB
-    code[App code] --> l1["1. WebAssembly: memory-safe, no ambient access.<br/>Only the imports in ui.wit exist."]
-    l1 --> l2["2. Host limits: 256 MiB of memory<br/>and a time limit per call."]
-    l2 --> l3["3. The OS sandbox on browser-app:<br/>no files, network or processes."]
-    l3 --> l4["4. The shell decodes every message strictly, checks every<br/>tree change, and makes the origin checks itself."]
-    l4 --> user[The user's machine and other sites]
-```
+![The four layers around an app's code](images/layers.svg)
 
 Layers 1 and 2 are what an honest app meets. Layers 3 and 4 are for the case where an app has broken out of WebAssembly, by a bug in the compiler or runtime: it then owns a process that still cannot open a file or a connection, talking to a shell that still does not believe it.
 

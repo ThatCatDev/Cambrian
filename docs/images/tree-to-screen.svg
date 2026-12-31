@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 340" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>A tree of nodes, and what the browser draws from it</title>
+  <rect width="760" height="340" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">What a page says, and what the browser makes of it</text>
+  <text x="24" y="50" fill="#6b7076">The page describes the tree on the left. Laying it out, drawing it and taking input are the browser's.</text>
+
+  <!-- the tree -->
+  <g fill="none" stroke="#9aa1a9" stroke-width="1.5">
+    <path d="M204,104V122M84,122H324M84,122V140M204,122V140M324,122V140"/>
+    <path d="M204,176V194M114,194H294M114,194V212M204,194V212M294,194V212"/>
+  </g>
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <rect x="154" y="72" width="100" height="32" rx="8"/>
+    <rect x="34" y="140" width="100" height="36" rx="8"/>
+    <rect x="154" y="140" width="100" height="36" rx="8"/>
+    <rect x="274" y="140" width="100" height="36" rx="8"/>
+    <rect x="74" y="212" width="80" height="36" rx="8" stroke="#3b5fb0"/>
+    <rect x="164" y="212" width="80" height="36" rx="8"/>
+    <rect x="254" y="212" width="80" height="36" rx="8" stroke="#3b5fb0"/>
+  </g>
+  <g text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">
+    <text x="204" y="92">box</text>
+    <text x="84" y="155">text</text>
+    <text x="204" y="155">box</text>
+    <text x="324" y="155">text-input</text>
+    <text x="114" y="227" fill="#3b5fb0">box</text>
+    <text x="204" y="227">text</text>
+    <text x="294" y="227" fill="#3b5fb0">box</text>
+  </g>
+  <g text-anchor="middle" fill="#6b7076" font-size="11">
+    <text x="84" y="169">"Seats"</text>
+    <text x="204" y="169">a row</text>
+    <text x="324" y="169">"Name"</text>
+    <text x="114" y="241">"−"</text>
+    <text x="204" y="241">"3"</text>
+    <text x="294" y="241">"+"</text>
+  </g>
+  <!-- the ear: listens for a click -->
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M114,248V264M294,248V264M114,264H294"/>
+  </g>
+  <text x="204" y="284" text-anchor="middle" fill="#3b5fb0" font-size="12">these two listen for a click</text>
+
+  <!-- arrow -->
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M396,170H448M442,164l6,6l-6,6"/>
+  </g>
+  <text x="422" y="194" text-anchor="middle" fill="#6b7076" font-size="11">laid out</text>
+  <text x="422" y="208" text-anchor="middle" fill="#6b7076" font-size="11">and drawn</text>
+
+  <!-- the page -->
+  <rect x="472" y="72" width="264" height="216" rx="10" fill="#f6f7f9" stroke="#e1e4e8"/>
+  <rect x="492" y="92" width="224" height="176" rx="10" fill="#ffffff" stroke="#e1e4e8"/>
+  <text x="512" y="126" font-size="17" font-weight="700" fill="#1f2328">Seats</text>
+  <g>
+    <rect x="512" y="144" width="40" height="36" rx="8" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+    <rect x="610" y="144" width="40" height="36" rx="8" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+    <text x="532" y="168" text-anchor="middle" font-size="17" fill="#1f2328">−</text>
+    <text x="581" y="168" text-anchor="middle" font-size="17" fill="#1f2328">3</text>
+    <text x="630" y="168" text-anchor="middle" font-size="17" fill="#1f2328">+</text>
+  </g>
+  <rect x="512" y="200" width="184" height="36" rx="8" fill="#ffffff" stroke="#9aa1a9" stroke-width="1.5"/>
+  <text x="524" y="223" fill="#1f2328">Name</text>
+  <path d="M562,209V227" stroke="#3b5fb0" stroke-width="1.5"/>
+  <text x="604" y="308" text-anchor="middle" fill="#6b7076" font-size="12">Editing the field is the browser's work too.</text>
+</svg>

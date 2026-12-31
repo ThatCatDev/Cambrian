@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>The four layers around an app's code</title>
+  <rect width="760" height="400" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Four walls around an app</text>
+  <text x="24" y="50" fill="#6b7076">To reach the user's machine or another site, an attacker's code has to get out through every one.</text>
+
+  <!-- the walls -->
+  <rect x="24" y="68" width="500" height="312" rx="16" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="48" y="124" width="452" height="232" rx="14" fill="#e3e8f1" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="72" y="180" width="404" height="152" rx="12" fill="#d6deeb" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="96" y="236" width="356" height="72" rx="10" fill="#c8d3e6" stroke="#3b5fb0" stroke-width="1.5"/>
+
+  <!-- padlocks -->
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(40,82)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+    <g transform="translate(64,138)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+    <g transform="translate(88,194)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+    <g transform="translate(112,250)"><rect x="0" y="7" width="14" height="11" rx="2.5" fill="#3b5fb0"/><path d="M3,7V4a4,4 0 0 1 8,0V7"/></g>
+  </g>
+
+  <g fill="#1f2328">
+    <text x="64" y="96" font-weight="700">4. The shell does not believe it</text>
+    <text x="64" y="113" fill="#4a5058" font-size="12">Every message decoded strictly, every tree change and origin checked.</text>
+
+    <text x="88" y="152" font-weight="700">3. The OS sandbox on browser-app</text>
+    <text x="88" y="169" fill="#4a5058" font-size="12">No files, no network, no other processes.</text>
+
+    <text x="112" y="208" font-weight="700">2. Host limits</text>
+    <text x="112" y="225" fill="#4a5058" font-size="12">256 MiB of memory and a time limit on every call.</text>
+
+    <text x="136" y="264" font-weight="700">1. WebAssembly</text>
+    <text x="136" y="281" fill="#4a5058" font-size="12">Memory-safe; only ui.wit's imports.</text>
+  </g>
+
+  <!-- the code -->
+  <rect x="354" y="250" width="86" height="44" rx="8" fill="#1f2328"/>
+  <text x="397" y="277" text-anchor="middle" fill="#ffffff" font-weight="700">App code</text>
+
+  <!-- who meets which -->
+  <g fill="none" stroke="#9aa1a9" stroke-width="1.5" stroke-linecap="round">
+    <path d="M540,72H548V172H540"/>
+    <path d="M540,184H548V304H540"/>
+  </g>
+  <text x="564" y="106" fill="#1f2328" font-weight="700">3 and 4</text>
+  <text x="564" y="124" fill="#4a5058" font-size="12">For an app that has broken</text>
+  <text x="564" y="140" fill="#4a5058" font-size="12">out of WebAssembly.</text>
+
+  <text x="564" y="236" fill="#1f2328" font-weight="700">1 and 2</text>
+  <text x="564" y="254" fill="#4a5058" font-size="12">What an honest app meets.</text>
+
+  <!-- outside -->
+  <g transform="translate(560,316)">
+    <rect x="0" y="0" width="176" height="64" rx="10" fill="#f6f7f9" stroke="#e1e4e8"/>
+    <text x="16" y="24" font-weight="700" fill="#1f2328">Outside all four</text>
+    <text x="16" y="42" fill="#4a5058" font-size="12">The user's machine, and</text>
+    <text x="16" y="56" fill="#4a5058" font-size="12">other sites' data.</text>
+  </g>
+</svg>

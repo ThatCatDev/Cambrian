@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>How an animation runs: once, a number of times, for ever, and alternating</title>
+  <rect width="760" height="360" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">How an animation runs</text>
+  <text x="24" y="50" fill="#6b7076">Each line is how far through its frames the node is as time passes. One run here is 900 ms.</text>
+
+  <!-- run markers -->
+  <g stroke="#e1e4e8">
+    <path d="M300,66V340M390,66V340M480,66V340M570,66V340M660,66V340"/>
+  </g>
+  <g fill="#6b7076" font-size="11" text-anchor="middle">
+    <text x="300" y="352">0</text><text x="390" y="352">900 ms</text><text x="480" y="352">1800</text><text x="570" y="352">2700</text><text x="660" y="352">3600</text>
+  </g>
+
+  <!-- rows: baseline at y, top at y-40 -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#1f2328">
+    <text x="24" y="100">animation="900; …"</text>
+    <text x="24" y="170">animation="900 x3; …"</text>
+    <text x="24" y="240">animation="900 forever; …"</text>
+    <text x="24" y="310">animation="900 forever</text>
+    <text x="24" y="326">    alternate; …"</text>
+  </g>
+  <g fill="#6b7076" font-size="12">
+    <text x="24" y="118">once, then at rest</text>
+    <text x="24" y="188">three times, then at rest</text>
+    <text x="24" y="258">for as long as it is there</text>
+  </g>
+
+  <g stroke="#c9c9c2">
+    <path d="M300,120H736M300,190H736M300,260H736M300,330H736"/>
+  </g>
+
+  <g fill="none" stroke="#3b5fb0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <!-- once -->
+    <path d="M300,120L390,80V120"/>
+    <!-- three times -->
+    <path d="M300,190L390,150V190L480,150V190L570,150V190"/>
+    <!-- for ever -->
+    <path d="M300,260L390,220V260L480,220V260L570,220V260L660,220V260L716,235"/>
+    <!-- alternate -->
+    <path d="M300,330L390,290L480,330L570,290L660,330L716,305"/>
+  </g>
+  <!-- at rest -->
+  <g fill="none" stroke="#9aa1a9" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round">
+    <path d="M390,120H736"/>
+    <path d="M570,190H736"/>
+  </g>
+  <g fill="#3b5fb0">
+    <circle cx="726" cy="231" r="1.6"/><circle cx="733" cy="228" r="1.6"/><circle cx="740" cy="225" r="1.6"/>
+    <circle cx="726" cy="301" r="1.6"/><circle cx="733" cy="298" r="1.6"/><circle cx="740" cy="295" r="1.6"/>
+  </g>
+  <g fill="#6b7076" font-size="11">
+    <text x="400" y="112">as its own style has it</text>
+    <text x="580" y="182">as its own style has it</text>
+    <text x="270" y="84" text-anchor="end">100%</text>
+    <text x="270" y="124" text-anchor="end">0%</text>
+    <text x="494" y="282">back the way it came: no jump</text>
+  </g>
+  <g stroke="#c9c9c2"><path d="M276,80H296M276,120H296"/></g>
+</svg>

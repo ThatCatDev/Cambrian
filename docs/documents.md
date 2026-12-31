@@ -236,6 +236,8 @@ box width=12 height=12 corner-radius=6 background=#17692e
 
 **What can be eased or put in a frame:** `background`, `border-color`, `text-color`, `opacity`, `corner-radius`, `border-width`, `offset-x`, `offset-y`, `rotate`, and `width` and `height` when they are in pixels. The offsets and the turn change the node alone; a width or height moves what is around it, as setting one always does. A node with text or anything else in it cannot be turned, and nothing can be scaled: the browser cannot draw that yet.
 
+![What offset, clip and rotate do to a node](images/offset-clip-rotate.svg)
+
 ![A node easing from one look to another](images/transition.svg)
 
 ### Animations
@@ -248,6 +250,8 @@ animation="DURATION [forever | xN] [alternate]; AT% name=value …; AT% name=val
 - **`forever`** runs for as long as the node is there; **`x3`** runs three times and comes to rest. With neither it runs once.
 - **`alternate`** has every second run go backwards, so that the end of one run is the start of the next.
 - Each **frame** says how far through a run it is and what the node looks like there. The node goes evenly from each frame to the next. What a frame does not say is as the node's own style has it, and so is the node before the first frame and after the last: `0%` and `100%` need writing only when they differ from that. At most 32 frames.
+
+![How an animation runs: once, a number of times, for ever, and alternating](images/animation-runs.svg)
 
 ```text
 // Three dots, each a little after the last.
@@ -284,6 +288,8 @@ What is promised:
 - In the Tree pane, a node given to an app says which app makes what is inside it.
 
 ## Which to use
+
+![The kinds of page, from no code to all code](images/kinds-of-page.svg)
 
 | You want | Use |
 | --- | --- |

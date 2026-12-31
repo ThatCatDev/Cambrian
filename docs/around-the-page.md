@@ -18,6 +18,12 @@ flowchart TB
     over -- "edit(), find(), page_key()" --> app
 ```
 
+## The keyboard in a page
+
+In an app or a document the tab key goes through every text field, every link and everything that listens for a press, in the order the page has them, and shift-tab goes back. Buttons, menus and choices are all nodes that listen for a press, so they are all stops. Space or return presses what the keyboard is on, and a ring shows where that is. From the page's background the first tab goes to the page's first stop; past the last it goes on to the bar. In a web page the keys go to Chromium, which does the same by its own rules.
+
+![Where the tab key goes in a page](images/tab-order.svg)
+
 ## The address
 
 The active tab is the address field. Pressing it selects the address; from there it is an ordinary text field, with a caret, selection by keyboard and by dragging, and the clipboard. The same editing code (`platform_render::text_edit`) is behind the fields of apps, so they behave alike.

@@ -39,6 +39,8 @@ flowchart LR
 
 The difference that matters: Chromium hands the shell *pixels*, the app platform hands it *structure*. Everything else follows from that. Because the browser owns the structure, it can do find, zoom, accessibility, link handling and developer tools for every app without the app's help, and an app has nothing to reach but what the browser chose to give it.
 
+![Chromium hands the shell a picture; the app platform hands it a tree](images/pixels-or-structure.svg)
+
 ## Words used in these pages
 
 | Word | Meaning |
