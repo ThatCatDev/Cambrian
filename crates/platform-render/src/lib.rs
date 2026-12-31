@@ -1091,10 +1091,9 @@ impl AppView {
         let command = keystroke.modifiers.platform;
         match keystroke.key.as_str() {
             // From one thing that takes the keyboard to the next.
-            "tab" if !command && !keystroke.modifiers.control => match keystroke.modifiers.shift {
-                true => window.focus_prev(cx),
-                false => window.focus_next(cx),
-            },
+            "tab" if !command && !keystroke.modifiers.control => {
+                self.tab(!keystroke.modifiers.shift, window, cx);
+            }
             "c" if command && !self.selection.is_empty() => self.copy_selection(cx),
             "a" if command => self.selection.select_all(),
             "escape" if !self.selection.is_empty() => {
@@ -1106,6 +1105,29 @@ impl AppView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Moves the keyboard to the next thing in the page that takes it, or
+    /// the one before: a text field, or anything that can be pressed. From
+    /// outside them it goes to the page's first, or last; off either end it
+    /// goes on to the rest of the window.
+    fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let stops: Vec<&FocusHandle> = access_pane::tab_stops(&self.tree)
+            .iter()
+            .filter_map(|id| self.input_focus.get(id))
+            .collect();
+        let at = stops.iter().position(|stop| stop.is_focused(window));
+        let to = match (at, forward) {
+            (None, true) => stops.first(),
+            (None, false) => stops.last(),
+            (Some(at), true) => stops.get(at + 1),
+            (Some(at), false) => at.checked_sub(1).and_then(|to| stops.get(to)),
+        };
+        match (to, forward) {
+            (Some(stop), _) => window.focus(stop, cx),
+            (None, true) => window.focus_next(cx),
+            (None, false) => window.focus_prev(cx),
+        }
     }
 
     fn render_node(
@@ -2367,6 +2389,58 @@ mod tests {
         // And back.
         harness.cx.simulate_keystrokes("shift-tab enter");
         assert_eq!(followed.take(), ["/second"]);
+    }
+
+    /// The tab key as a keyboard sends it: with a character of its own.
+    fn tab_key(harness: &mut Harness, shift: bool) {
+        let mut keystroke = gpui::Keystroke::parse("tab").unwrap();
+        keystroke.modifiers.shift = shift;
+        keystroke.key_char = (!shift).then(|| "\t".to_owned());
+        harness.cx.update(|window, cx| {
+            window.dispatch_keystroke(keystroke, cx);
+        });
+        harness.cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn tab_goes_from_a_text_field_to_what_comes_after_it(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::TextInput);
+        batch.extend([
+            Mutation::CreateNode {
+                id: 2,
+                kind: NodeKind::Box,
+            },
+            Mutation::AppendChild {
+                parent: ROOT,
+                child: 2,
+            },
+            listen(2, EventKind::Click),
+            Mutation::CreateNode {
+                id: 3,
+                kind: NodeKind::TextInput,
+            },
+            Mutation::AppendChild {
+                parent: ROOT,
+                child: 3,
+            },
+        ]);
+        harness.commit(batch);
+        harness.click_middle();
+        harness.cx.simulate_input("a");
+        // Tab is not typed into the field, and return is not either.
+        tab_key(&mut harness, false);
+        harness.cx.simulate_keystrokes("space");
+        assert_eq!(harness.text_of(1), "a");
+        assert_eq!(harness.events(), [(2, Event::Click)]);
+        // On to the second field, and back past the box to the first.
+        tab_key(&mut harness, false);
+        harness.cx.simulate_input("b");
+        assert_eq!(harness.text_of(3), "b");
+        tab_key(&mut harness, true);
+        tab_key(&mut harness, true);
+        harness.cx.simulate_input("c");
+        assert_eq!(harness.text_of(1), "ac");
     }
 
     #[gpui::test]

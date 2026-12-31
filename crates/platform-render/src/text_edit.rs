@@ -193,6 +193,9 @@ impl TextEdit {
                     self.insert(pasted.trim_matches(['\n', '\r']));
                 }
             }
+            // Tab and return come with a character of their own, and are
+            // not typed into one line: they are for whoever holds the field.
+            "tab" | "enter" | "escape" => return Outcome::Ignored,
             _ => match &keystroke.key_char {
                 Some(typed) if !command && !modifiers.control => self.insert(typed),
                 _ => return Outcome::Ignored,
