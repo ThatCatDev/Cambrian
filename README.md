@@ -462,7 +462,10 @@ App platform:
 - An app that asks for a file or the environment finds nothing rather than failing to load, because language runtimes (Go's in particular) ask as they start. Sockets and the time of day stop the app.
 - The Go example calls the interface directly; there is no Go SDK yet.
 - Text inputs are one line, with no undo and no input-method support.
-- Styles have no transitions or animations yet.
 - A tab's history covers pages, apps and documents alike, but an app or document is fetched and started again when you go back or forward to it: it does not come back in the state it was left in.
 - Children are matched by position when the Rust SDK compares descriptions; there are no keys, so inserting at the start of a long list re-sends the rest.
 - Looking up a typed address costs one extra `HEAD` request, made by the shell outside Chromium's cookies and cache.
+
+## Licence
+
+Copyright 2026 ThatCatDev. Licensed under the Apache License, Version 2.0: see [`LICENSE`](LICENSE). Chromium, which the web engine downloads and embeds, has licences of its own.
