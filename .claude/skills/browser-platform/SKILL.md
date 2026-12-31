@@ -5,7 +5,7 @@ description: How to build pages for this browser's own platform (not HTML) - doc
 
 # Building for the browser's platform
 
-This browser shows two kinds of page. Web pages go to Chromium and are not
+This browser, Cambrian, shows two kinds of page. Web pages go to Chromium and are not
 this skill's business. Everything else is the platform: a **tree of nodes**
 the browser lays out and draws itself. A page never draws and never gets
 the DOM; it says what the tree is, and the browser does layout, hover,

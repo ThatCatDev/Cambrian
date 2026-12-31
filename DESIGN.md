@@ -1,5 +1,5 @@
 ---
-name: Browser
+name: Cambrian
 description: One quiet bar in the system's light or dark, tinted by the page under it.
 colors:
   night-bar: "#15171b"
@@ -107,7 +107,7 @@ components:
     padding: "8px 12px"
 ---
 
-# Design System: Browser
+# Design System: Cambrian
 
 The source of truth is the `design` crate (`crates/design`). This file describes it; where the two differ, the crate is right and this file is out of date. `cargo run -p gallery` opens a window that shows every colour, size, icon and part, in every state, over any page colour.
 

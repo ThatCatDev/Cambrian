@@ -1,6 +1,10 @@
-# browser (working name)
+# Cambrian
 
-A web browser with two content engines behind one address bar:
+A browser for the web, and for what the web could be next: pages written in any language that compiles to WebAssembly, on a platform small enough to keep safe and open enough for far larger applications.
+
+The name is from the Cambrian period, when life went from a few simple forms to nearly every kind there has been since. The programs are still called `browser`, `browser-app`, `browser-doc` and `browser-chromium`.
+
+It has two content engines behind one address bar:
 
 - **The web**: HTML, CSS and JS rendered by Chromium (through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef)), running in its own processes.
 - **New platform**: pages are WebAssembly components that drive a browser-owned UI tree over a typed API, rendered with [GPUI](https://gpui.rs). A page that needs no code is a document: the same tree, written down as data.

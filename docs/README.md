@@ -1,6 +1,6 @@
-# How the browser works
+# How Cambrian works
 
-These pages explain the browser from the outside in: what it is made of, how the web engine (Chromium) and the new app platform are kept apart, and how the app platform works underneath.
+These pages explain Cambrian, called "the browser" from here on, from the outside in: what it is made of, how the web engine (Chromium) and the new app platform are kept apart, and how the app platform works underneath.
 
 The top-level `README.md` is the reference: how to build, every option, every known limit. These pages are the explanation.
 
