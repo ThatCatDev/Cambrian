@@ -4,7 +4,19 @@
 
 A browser for the web, and for what the web could be next: pages written in any language that compiles to WebAssembly, on a platform small enough to keep safe and open enough for far larger applications.
 
-The name is from the Cambrian period, when life went from a few simple forms to nearly every kind there has been since. The programs are still called `browser`, `browser-app`, `browser-doc` and `browser-chromium`.
+## The name
+
+The Cambrian is a period of the Earth's history that began about 540 million years ago. Before it, animal life was a small number of simple, soft-bodied forms. Within a few tens of millions of years, which is quick as these things go, nearly every major kind of animal alive today had appeared, along with many that have not been seen since. It is called the Cambrian explosion.
+
+Nothing about the world's chemistry was rewritten for it to happen. The same building blocks were there before. What changed were the conditions, and a far wider range of things became possible.
+
+That is the idea of this browser. The web is not replaced: Chromium is here, and every page that works today still works. Beside it is a platform where a page can be written in any language that compiles to WebAssembly, and can be far more of an application than a page has been, because the browser gives it a small, safe set of things to build with and stays out of the way.
+
+The logo is a trilobite, the animal the Cambrian is best known for.
+
+The programs are still called `browser`, `browser-app`, `browser-doc` and `browser-chromium`.
+
+## What it is
 
 It has two content engines behind one address bar:
 
