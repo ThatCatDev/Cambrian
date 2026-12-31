@@ -17,6 +17,7 @@ covers the task before changing anything:
 
 | Read | For |
 | --- | --- |
+| `docs/reference.md` | Every node kind, style, role, event and limit, in one place |
 | `docs/documents.md` | Markup, streams, islands, live pages, easing |
 | `docs/app-platform.md` | Apps, the contract, limits, the Rust SDK, surfaces |
 | `wit/ui.wit` | The contract itself: every node kind, style, event and call |

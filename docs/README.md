@@ -6,6 +6,8 @@ The top-level `README.md` is the reference: how to build, every option, every kn
 
 | Page | What it covers |
 | --- | --- |
+| [Your first three pages](getting-started.md) | A tutorial: a document, an app in Rust and a live page, each in a few minutes. |
+| [Reference](reference.md) | Every kind of node, style, role and event, and the limits, to look things up in. |
 | [Architecture](architecture.md) | The processes, the crates, and who talks to whom. |
 | [Two engines, one address bar](two-engines.md) | How a URL ends up in Chromium or in the app platform, and what the two share. |
 | [The web engine](web-engine.md) | Chromium inside the browser: one process, many views, frames as shared surfaces. |

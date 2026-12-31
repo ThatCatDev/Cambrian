@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/logo.svg" width="96" alt="The Cambrian logo: a trilobite drawn in a few lines"></p>
+
 # Cambrian
 
 A browser for the web, and for what the web could be next: pages written in any language that compiles to WebAssembly, on a platform small enough to keep safe and open enough for far larger applications.
@@ -10,6 +12,8 @@ It has two content engines behind one address bar:
 - **New platform**: pages are WebAssembly components that drive a browser-owned UI tree over a typed API, rendered with [GPUI](https://gpui.rs). A page that needs no code is a document: the same tree, written down as data.
 
 The shell (window, toolbar, tabs) is a GPUI app.
+
+To write a page for it, start with [Your first three pages](docs/getting-started.md); everything a page can say is in the [reference](docs/reference.md). To work on the browser itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 How it works is explained, with diagrams, in [`docs/`](docs/README.md): the processes, how a URL ends up in Chromium or in the app platform, and how the app platform works underneath. This file is the reference: building, options and limits.
 
@@ -28,6 +32,7 @@ How it works is explained, with diagrams, in [`docs/`](docs/README.md): the proc
 | `crates/design` | The design system: the browser's colours, sizes, icons and the parts its own interface is built from. Described in `DESIGN.md`. |
 | `crates/gallery` | `browser-gallery`: a window that shows the design system. |
 | `crates/guest-sdk-rust` | `browser-ui`: write apps in Rust in the style of GPUI. |
+| `examples/hello-rs` | The smallest app, and the one the tutorial walks through. All the examples are listed in [`examples/README.md`](examples/README.md). |
 | `examples/counter-rs`, `examples/counter-go` | The same counter app in Rust (with the SDK) and Go (raw interface). |
 | `examples/console-rs` | An app that prints, logs and crashes on request, to try the developer tools on. |
 | `examples/sketch-rs` | A drawing pad: an app that draws in a surface. |

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Cambrian</title>
+  <rect width="128" height="128" rx="28" fill="#3b5fb0"/>
+  <g transform="translate(24,21) scale(1.25)" fill="none" stroke="currentColor" color="#ffffff" stroke-width="3.400" stroke-linecap="round" stroke-linejoin="round">
+<path d="M10,30 A22,21 0 0 1 54,30"/>
+<path d="M10,30 Q32,23.500 54,30"/>
+<path d="M12,38.500 Q32,32 52,38.500"/>
+<path d="M15,46 Q32,39.500 49,46"/>
+<path d="M19.500,53 Q32,47 44.500,53"/>
+<path d="M26.500,59 Q32,55.500 37.500,59"/>
+<circle cx="24" cy="19.500" r="1.900" fill="currentColor" stroke="none"/><circle cx="40" cy="19.500" r="1.900" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

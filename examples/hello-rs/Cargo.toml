@@ -1,0 +1,14 @@
+[package]
+name = "hello-rs"
+edition = "2024"
+version = "0.0.1"
+publish = false
+
+# Its own workspace: built for wasm32-wasip2, not with the browser.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+browser-ui = { path = "../../crates/guest-sdk-rust" }
