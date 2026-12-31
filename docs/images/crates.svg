@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 480" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>The crates, grouped by what they are for</title>
+  <rect width="760" height="480" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">The crates, by what they are for</text>
+  <text x="24" y="50" fill="#6b7076">An arrow points at what is used. The shell uses all three groups; the engine only the one beneath it.</text>
+
+  <!-- the two programs at the top -->
+  <rect x="24" y="68" width="496" height="60" rx="10" fill="#1f2328"/>
+  <text x="40" y="92" fill="#ffffff" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">crates/shell</text>
+  <text x="40" y="112" fill="#c9cfd6" font-size="12">The GPUI app. Builds browser, browser-app and browser-doc.</text>
+
+  <rect x="536" y="68" width="200" height="60" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="552" y="92" fill="#1f2328" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">engines/chromium</text>
+  <text x="552" y="112" fill="#4a5058" font-size="12">A workspace of its own.</text>
+
+  <!-- groups -->
+  <rect x="24" y="158" width="176" height="302" rx="12" fill="#f6f7f9" stroke="#e1e4e8"/>
+  <rect x="216" y="158" width="304" height="302" rx="12" fill="#eef1f6" stroke="#3b5fb0"/>
+  <rect x="536" y="158" width="200" height="302" rx="12" fill="#f6f7f9" stroke="#e1e4e8"/>
+  <text x="40" y="182" font-weight="700" fill="#1f2328">The browser's look</text>
+  <text x="232" y="182" font-weight="700" fill="#3b5fb0">The app platform</text>
+  <text x="552" y="182" font-weight="700" fill="#1f2328">Talking to the engine</text>
+
+  <!-- arrows from the top -->
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M112,128V152M107,147l5,5l5,-5"/>
+    <path d="M368,128V152M363,147l5,5l5,-5"/>
+    <path d="M500,128V143H580V152M575,147l5,5l5,-5"/>
+    <path d="M680,128V152M675,147l5,5l5,-5"/>
+  </g>
+
+  <!-- the look -->
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <rect x="40" y="196" width="144" height="64" rx="8"/>
+    <rect x="40" y="290" width="144" height="64" rx="8"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#1f2328">
+    <text x="52" y="218">gallery</text>
+    <text x="52" y="312">design</text>
+  </g>
+  <g fill="#4a5058" font-size="11">
+    <text x="52" y="235">a program that shows</text><text x="52" y="249">every part by itself</text>
+    <text x="52" y="329">colours, sizes and the</text><text x="52" y="343">parts the bar is made of</text>
+  </g>
+  <path d="M112,260V284M107,279l5,5l5,-5" fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- the app platform -->
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <rect x="232" y="196" width="136" height="64" rx="8"/>
+    <rect x="232" y="290" width="136" height="64" rx="8"/>
+    <rect x="232" y="384" width="136" height="60" rx="8"/>
+  </g>
+  <rect x="384" y="290" width="124" height="64" rx="8" fill="#ffffff" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="384" y="384" width="124" height="60" rx="8" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#1f2328">
+    <text x="244" y="218">platform-render</text>
+    <text x="244" y="312">platform-host</text>
+    <text x="244" y="406">sandbox</text>
+    <text x="394" y="312" fill="#3b5fb0">wit/ui.wit</text>
+    <text x="394" y="406">guest-sdk-rust</text>
+  </g>
+  <g fill="#4a5058" font-size="11">
+    <text x="244" y="235">draws a tree; also the</text><text x="244" y="249">developer tools</text>
+    <text x="244" y="329">runs apps, reads docu-</text><text x="244" y="343">ments, holds the tree</text>
+    <text x="244" y="423">shuts a process in</text>
+    <text x="394" y="329">the contract: all</text><text x="394" y="343">an app can call</text>
+    <text x="394" y="423">built into apps,</text><text x="394" y="436">not the browser</text>
+  </g>
+  <g fill="none" stroke="#1f2328" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M300,260V284M295,279l5,5l5,-5"/>
+    <path d="M300,354V378M295,373l5,5l5,-5"/>
+    <path d="M368,322H378M373,317l5,5l-5,5"/>
+    <path d="M446,384V360M441,365l5,-5l5,5"/>
+    <!-- platform-render uses design -->
+    <path d="M232,240H208V322H190M195,317l-5,5l5,5"/>
+  </g>
+
+  <!-- talking to the engine -->
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <rect x="552" y="196" width="168" height="64" rx="8"/>
+    <rect x="552" y="290" width="168" height="64" rx="8"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#1f2328">
+    <text x="564" y="218">engine-ipc</text>
+    <text x="564" y="312">surface-share</text>
+  </g>
+  <g fill="#4a5058" font-size="11">
+    <text x="564" y="235">the messages between the</text><text x="564" y="249">shell and the web engine</text>
+    <text x="564" y="329">passes GPU surfaces from</text><text x="564" y="343">one process to another</text>
+  </g>
+  <text x="552" y="392" fill="#4a5058" font-size="11">Both sides are built against</text>
+  <text x="552" y="406" fill="#4a5058" font-size="11">these two, so they agree.</text>
+  <text x="552" y="430" fill="#4a5058" font-size="11">platform-host uses engine-ipc</text>
+  <text x="552" y="444" fill="#4a5058" font-size="11">too, for how it sends messages.</text>
+</svg>

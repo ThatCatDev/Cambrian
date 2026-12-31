@@ -17,35 +17,7 @@ Code from the internet only ever runs in the two sandboxed kinds: Chromium's ren
 
 ## Crates
 
-```mermaid
-flowchart TB
-    subgraph main [Main workspace]
-        shell[crates/shell]
-        render[crates/platform-render]
-        host[crates/platform-host]
-        sandbox[crates/sandbox]
-        ipc[crates/engine-ipc]
-        surf[crates/surface-share]
-        sdk[crates/guest-sdk-rust]
-    end
-
-    subgraph other [Separate workspace]
-        cef[engines/chromium]
-    end
-
-    wit[wit/ui.wit]
-
-    shell --> render
-    shell --> host
-    shell --> ipc
-    shell --> surf
-    render --> host
-    host --> sandbox
-    host --> wit
-    sdk --> wit
-    cef --> ipc
-    cef --> surf
-```
+![The crates, grouped by what they are for](images/crates.svg)
 
 | Path | What it is |
 | --- | --- |
@@ -58,6 +30,8 @@ flowchart TB
 | `crates/platform-render` | Draws a tree with GPUI in the shell, and sends events back. Also the developer tools. |
 | `crates/guest-sdk-rust` | `browser-ui`: the library apps written in Rust use. Compiled into the app, not the browser. |
 | `crates/sandbox` | Applies the operating system's sandbox to a process (macOS so far). |
+| `crates/design` | The browser's own look: colours, sizes and the parts its bar and screens are made of. |
+| `crates/gallery` | A program that shows every part of `design` by itself, in each of its states. |
 
 `platform-host` is used twice, on purpose. Inside `browser-app` it runs the app and produces changes. Inside the shell its tree type holds the page and checks every change that arrives. The shell never trusts that the app process sent something valid.
 
