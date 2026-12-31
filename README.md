@@ -224,6 +224,8 @@ cargo run -p shell                  # or: cargo run -p shell -- <address>
 
 The engine's build also needs `cmake` and `ninja` (`brew install cmake ninja`). Chromium only runs from inside an app bundle, with a helper app for each kind of process it starts; `bundle.sh` builds the engine and lays that out as `engines/chromium/target/<profile>/browser-chromium.app`, where the shell looks for it (`BROWSER_ENGINE_BIN` names another). Run it again after changing the engine. `CEF_PATH` says where Chromium is downloaded to.
 
+The browser shows its logo in the Dock even when run as a bare program, as `cargo run` does. A development build's is orange and says DEBUG, so it can be told from a release build's blue one when both are running.
+
 rustup's `~/.cargo/bin` must come before any other Rust installation on your `PATH`. If Homebrew's `rustc` comes first it is used instead of the pinned toolchain, even when `~/.cargo/bin/cargo` is called by its full path.
 
 To try the example apps (the Go one needs [TinyGo](https://tinygo.org) and `wasm-tools`; it is skipped without them):

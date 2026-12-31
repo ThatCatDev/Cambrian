@@ -3,6 +3,8 @@
 mod app_process;
 mod broker;
 mod debug_port;
+#[cfg(target_os = "macos")]
+mod dock_icon;
 mod engine;
 mod fetch;
 mod history;
@@ -3553,6 +3555,8 @@ fn main() {
     application()
         .with_assets(design::Assets)
         .run(|cx: &mut App| {
+            #[cfg(target_os = "macos")]
+            dock_icon::show();
             bind_keys(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             // Closing the browser's window ends the app, though the developer
