@@ -341,12 +341,17 @@ class Page {
     // than the network the tools hold the page to.
     const arriving = now();
     let passed = 0;
+    // The browser unpacks a compressed body before it is seen here, so how
+    // much of the network it took is told from its length, if that is given.
+    const length = response.headers.has('content-encoding') && Number(response.headers.get('content-length'));
+    const crossed = () => (length ? Math.min(passed, length) : passed);
     const passing = new TransformStream({
       transform: async (piece, onward) => {
         passed += piece.length;
-        const wait = wasm.cambrian_net_wait(passed, now() - arriving);
+        const wait = wasm.cambrian_net_wait(crossed(), now() - arriving);
         if (wait > 0) await new Promise((done) => setTimeout(done, wait));
         wasm.cambrian_net_received(id, ...written(wasm, piece));
+        wasm.cambrian_net_crossed(id, crossed());
         onward.enqueue(piece);
       },
       flush: finished,
