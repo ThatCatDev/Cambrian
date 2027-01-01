@@ -1708,11 +1708,12 @@ fn in_own_bundle(settings: Settings) -> Option<Settings> {
 /// over on Windows, and null elsewhere. Returns the code to exit with.
 pub fn run(sandbox: *mut u8) -> i32 {
     // Chromium's log lies in the profile and is open until this process ends,
-    // and Windows would not delete it before then. It goes nowhere instead.
+    // and Windows would not delete it before then. It goes nowhere instead,
+    // by a whole path, as Chromium passes over any other.
     #[cfg(windows)]
     if is_ephemeral() {
         // SAFETY: always safe on Windows.
-        unsafe { std::env::set_var("CHROME_LOG_FILE", "NUL") };
+        unsafe { std::env::set_var("CHROME_LOG_FILE", r"\\.\NUL") };
     }
     if cfg!(windows) && sandbox.is_null() {
         return fail("started without Chromium's launcher, which sets up its sandbox");
