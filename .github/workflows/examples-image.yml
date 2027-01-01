@@ -1,0 +1,62 @@
+# Builds the examples and publishes them as a container image:
+# ghcr.io/thatcatdev/cambrian-examples. The examples are built on macOS,
+# where the browser's own tools build, and the image on Linux.
+name: Examples image
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "examples/**"
+      - "crates/**"
+      - "wit/**"
+      - ".github/workflows/examples-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # Where the image is served: pages rendered from their apps are rendered
+  # for this address.
+  EXAMPLES_URL: https://examples.cambrian.floretos.com
+
+jobs:
+  examples:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Tools for the Go example
+        run: brew install tinygo-org/tools/tinygo wasm-tools || true
+      - name: Build the examples
+        run: examples/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: examples-dist
+          path: examples/dist
+          if-no-files-found: error
+
+  image:
+    needs: examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: examples-dist
+          path: examples/dist
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: examples/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/thatcatdev/cambrian-examples:latest
+            ghcr.io/thatcatdev/cambrian-examples:${{ github.sha }}

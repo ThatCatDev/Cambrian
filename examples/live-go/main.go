@@ -4,6 +4,9 @@
 //	cd examples/live-go && go run . [port]      # default 8000
 //	cargo run -p shell -- localhost:8000/live/room.page
 //
+// LISTEN=:8000 serves other computers too, and FILES names the folder of
+// built examples if it is not ../dist.
+//
 // Nothing runs in the page. It is a document that never ends: the server
 // sends the page, keeps the connection, and from then on sends changes to
 // the nodes it named. The document says where the browser is to post what
@@ -65,6 +68,17 @@ func main() {
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
+	// On this computer only, unless LISTEN says otherwise (`LISTEN=:8000`
+	// to serve other computers, as the hosted examples do). FILES names
+	// the folder of built examples.
+	listen := "127.0.0.1:" + port
+	if given := os.Getenv("LISTEN"); given != "" {
+		listen = given
+	}
+	files := filepath.Join("..", "dist")
+	if given := os.Getenv("FILES"); given != "" {
+		files = given
+	}
 	fmt.Printf("http://localhost:%s/live/room.page\nhttp://localhost:%s/live/tracker.page\n", port, port)
-	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, server(filepath.Join("..", "dist"))))
+	log.Fatal(http.ListenAndServe(listen, server(files)))
 }

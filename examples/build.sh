@@ -6,6 +6,8 @@
 #   cargo run -p shell -- localhost:8000/index.page
 #
 # The Go example is built only if TinyGo and wasm-tools are installed.
+# EXAMPLES_URL says where the examples will be served, if not at
+# http://localhost:8000: pages rendered from their apps are rendered for it.
 set -eu
 cd "$(dirname "$0")"
 mkdir -p dist
@@ -58,7 +60,7 @@ done
 # app takes it over when it has arrived.
 for app in counter-rs sketch-rs; do
     cargo run --quiet -p shell --bin browser-doc -- \
-        render "dist/$app.wasm" "http://localhost:8000/$app.pagec" "dist/$app.pagec"
+        render "dist/$app.wasm" "${EXAMPLES_URL:-http://localhost:8000}/$app.pagec" "dist/$app.pagec"
 done
 
 if command -v tinygo >/dev/null && command -v wasm-tools >/dev/null; then

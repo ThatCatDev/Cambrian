@@ -1,0 +1,5 @@
+# Only what the image is made of.
+*
+!examples/live-go/
+!examples/dist/
+examples/dist/*.session
