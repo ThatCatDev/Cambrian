@@ -20,7 +20,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
 use windows_sys::Win32::Security::{
-    FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY, TokenIsAppContainer,
+    FreeSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID,
+    SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel, TokenIsAppContainer,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -34,6 +36,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows_sys::Win32::System::SystemServices::SECURITY_MANDATORY_UNTRUSTED_RID;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcessId, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
@@ -361,20 +364,27 @@ pub fn start(program: &Path, arguments: &[&str], connection: Stream) -> io::Resu
 /// makes sure of it.
 pub fn enter() -> Result<(), Error> {
     // SAFETY: the call takes nothing.
-    match is_confined(unsafe { GetCurrentProcessId() }) {
-        Some(true) => Ok(()),
-        Some(false) => Err(Error("it was started without a sandbox".into())),
-        None => Err(Error(io::Error::last_os_error().to_string())),
+    match token(unsafe { GetCurrentProcessId() }).and_then(|token| in_container(&token)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error("it was started without a sandbox".into())),
+        Err(error) => Err(Error(error.to_string())),
     }
 }
 
+/// Whether the process is in an app container, as apps' processes are, or
+/// is one that Windows trusts with nothing, as Chromium's renderers are.
 pub fn is_confined(process_id: u32) -> Option<bool> {
-    // SAFETY: every handle is checked before it is used and closed once, and
-    // `contained` is as big as the call is told.
+    let token = token(process_id).ok()?;
+    Some(in_container(&token).ok()? || is_untrusted(&token).ok()?)
+}
+
+/// What a process may do.
+fn token(process_id: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: every handle is checked before it is used and closed once.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
         if process.is_null() {
-            return None;
+            return Err(io::Error::last_os_error());
         }
         let process = OwnedHandle::from_raw_handle(process);
         let mut token = null_mut();
@@ -382,18 +392,60 @@ pub fn is_confined(process_id: u32) -> Option<bool> {
             process.as_raw_handle(),
             TOKEN_QUERY,
             &mut token,
-        ))
-        .ok()?;
-        let token = OwnedHandle::from_raw_handle(token);
-        let (mut contained, mut written) = (0_u32, 0);
-        check(GetTokenInformation(
-            token.as_raw_handle(),
-            TokenIsAppContainer,
-            (&raw mut contained).cast(),
-            size_of_val(&contained) as u32,
-            &mut written,
-        ))
-        .ok()?;
-        Some(contained != 0)
+        ))?;
+        Ok(OwnedHandle::from_raw_handle(token))
     }
+}
+
+/// Fills `answer` with what Windows knows of a token under `question`.
+///
+/// # Safety
+///
+/// `T` must be a type that the answer to `question` may be written over.
+unsafe fn ask<T>(
+    token: &OwnedHandle,
+    question: TOKEN_INFORMATION_CLASS,
+    answer: &mut T,
+) -> io::Result<()> {
+    let mut written = 0;
+    // SAFETY: the token is open, and Windows is told how big the answer may
+    // be; the caller promises that it may be written there.
+    check(unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            question,
+            (&raw mut *answer).cast(),
+            size_of::<T>() as u32,
+            &mut written,
+        )
+    })
+}
+
+fn in_container(token: &OwnedHandle) -> io::Result<bool> {
+    let mut contained = 0_u32;
+    // SAFETY: the answer is a number of this size.
+    unsafe { ask(token, TokenIsAppContainer, &mut contained) }?;
+    Ok(contained != 0)
+}
+
+fn is_untrusted(token: &OwnedHandle) -> io::Result<bool> {
+    /// The label, and room for the identity it points to.
+    #[repr(C)]
+    struct Label {
+        label: TOKEN_MANDATORY_LABEL,
+        identity: [u8; SECURITY_MAX_SID_SIZE as usize],
+    }
+    let mut answer = Label {
+        label: TOKEN_MANDATORY_LABEL::default(),
+        identity: [0; SECURITY_MAX_SID_SIZE as usize],
+    };
+    // SAFETY: Windows writes a label and, behind it, its identity. The level
+    // is the last part of that identity, which the calls find.
+    let level = unsafe {
+        ask(token, TokenIntegrityLevel, &mut answer)?;
+        let identity = answer.label.Label.Sid;
+        let parts = *GetSidSubAuthorityCount(identity);
+        *GetSidSubAuthority(identity, u32::from(parts) - 1)
+    };
+    Ok(level == SECURITY_MANDATORY_UNTRUSTED_RID as u32)
 }

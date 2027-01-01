@@ -1785,6 +1785,15 @@ fn clear_up() {
     if std::env::args().any(|argument| argument == "--ephemeral")
         && let Some(profile) = argument("profile")
     {
-        let _ = std::fs::remove_dir_all(profile);
+        // Chromium's other processes may still be ending, and Windows deletes
+        // no file that one of them has open.
+        for _ in 0..50 {
+            match std::fs::remove_dir_all(&profile) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                _ => break,
+            }
+        }
     }
 }

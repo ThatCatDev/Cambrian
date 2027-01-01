@@ -27,8 +27,11 @@ const SECOND: &str = r#"<!doctype html><title>Probe second</title>
 <style>body{margin:0;background:#0f0}</style>"#;
 
 /// A field that puts what it holds in the page's title.
-const EDITS: &str = r#"<!doctype html><title>text:</title><textarea autofocus
-oninput="document.title = 'text:' + this.value"></textarea>"#;
+const EDITS: &str = r#"<!doctype html><title>text:</title>
+<body style="background: #00ff00"><textarea autofocus
+oninput="document.title = 'text:' + this.value"
+onkeydown="this.pressed = event.code"
+onblur="document.title = 'pressed:' + this.pressed"></textarea>"#;
 
 /// What the engine has reported so far.
 #[derive(Debug, Default)]
@@ -905,7 +908,10 @@ fn does_what_pages_expect_of_a_browser() {
             .any(|(_, _, state)| *state == DownloadState::Complete)
     });
     let (path, received, _) = engine.state.downloads.last().unwrap().clone();
-    assert!(path.ends_with("/saved/probe.bin"), "{path}");
+    assert!(
+        std::path::Path::new(&path).ends_with("saved/probe.bin"),
+        "{path}"
+    );
     assert_eq!(received as usize, FILE.len());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
 }
@@ -924,7 +930,8 @@ fn edits_with_the_systems_own_shortcuts() {
         url: format!("{base}/edits"),
     });
     engine.wait_until("the page to load", |state| {
-        state.top_left.is_some()
+        // Chromium takes no input for a page it has not painted yet.
+        state.top_left == Some([0, 255, 0])
             && state.title.as_deref() == Some("text:")
             && state.load_status == Some(LoadStatus::Complete)
     });
@@ -972,6 +979,27 @@ fn edits_with_the_systems_own_shortcuts() {
     press(&mut engine, "é", typed);
     press(&mut engine, "日", typed);
     holds(&mut engine, "hié日");
+
+    // The page is told which key it was, by its place on the keyboard. A Mac
+    // has other numbers for its keys, which the engine does not give.
+    press(&mut engine, "k", typed);
+    holds(&mut engine, "hié日k");
+    for down in [true, false] {
+        engine.send(ToEngine::MouseButton {
+            x: 300.0,
+            y: 200.0,
+            button: MouseButton::Primary,
+            down,
+        });
+    }
+    let code = if cfg!(target_os = "macos") {
+        ""
+    } else {
+        "KeyK"
+    };
+    engine.wait_until("the key's place", |state| {
+        state.title.as_deref() == Some(&format!("pressed:{code}"))
+    });
 }
 
 #[test]

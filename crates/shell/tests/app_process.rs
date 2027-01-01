@@ -1786,3 +1786,19 @@ fn texts_of(batch: Vec<Mutation>) -> Vec<String> {
         })
         .collect()
 }
+
+/// Windows confines a process as it is created, so one that somebody else
+/// created has to notice. Elsewhere the process confines itself.
+#[cfg(windows)]
+#[test]
+fn refuses_to_run_unconfined() {
+    let (ours, theirs) = Stream::pair().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_browser-app"))
+        .stdin(local_socket::stream_as_stdin(theirs).unwrap())
+        .output()
+        .unwrap();
+    drop(ours);
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("without a sandbox"), "{said}");
+}
