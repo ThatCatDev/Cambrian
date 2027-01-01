@@ -86,6 +86,8 @@ impl Heard {
                     Event::PointerDown(_) => "a press",
                     Event::PointerUp(_) => "a release",
                     Event::PointerMoved(_) => "the pointer moving",
+                    Event::Wheel(_) => "the wheel",
+                    Event::KeyDown(_) => "a key",
                 };
                 format!("{what} on node {node}")
             }

@@ -34,11 +34,18 @@ export async function show(address, container) {
   addEventListener('keydown', (event) => {
     if (event.altKey && event.code === 'KeyT') page.tools();
   });
+  addEventListener('keydown', (event) => page.keyed(event));
   page.run();
   return page;
 }
 
 const KINDS = { Click: 0, TextChanged: 1 };
+/// What wit/ui.wit calls the keys that type nothing.
+const KEYS = {
+  Enter: 'enter', Escape: 'escape', ' ': 'space', Backspace: 'backspace', Delete: 'delete',
+  ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+  Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
+};
 
 /// A tree drawn as HTML elements: the page as it is, or as it was.
 class Drawn {
@@ -100,6 +107,11 @@ class Drawn {
         if (it.kind === 'Resized' && node) this.sizes?.unobserve(node);
         return this.listening(it.id).delete(it.kind);
     }
+  }
+
+  /// The number of the node drawn as `element`.
+  idOf(element) {
+    return element === this.root ? 0 : Number(element.dataset.n);
   }
 
   create(id, kind) {
@@ -251,6 +263,7 @@ class Page {
     for (const [name, tag] of [['pointerdown', 'pointer-down'], ['pointermove', 'pointer-moved'], ['pointerup', 'pointer-up']]) {
       drawn.root.addEventListener(name, (event) => this.pointed(event, tag));
     }
+    drawn.root.addEventListener('wheel', (event) => this.scrolled(event), { passive: false });
     return drawn;
   }
 
@@ -409,9 +422,65 @@ class Page {
     for (let node = event.target; node && node !== root; node = node.parentElement) {
       const id = Number(node.dataset?.n);
       if (!listens.get(id)?.has('Pointer')) continue;
-      if (tag === 'pointer-down') node.setPointerCapture(event.pointerId);
+      // A drag goes on outside a surface. In a box the capture waits for the
+      // pointer to move, since a click goes to what has captured the pointer
+      // and would miss what was clicked inside the box.
+      if (node.tagName === 'CANVAS' ? tag === 'pointer-down' : tag === 'pointer-moved' && event.buttons & 1 && this.dragged(node, event)) {
+        node.setPointerCapture(event.pointerId);
+      }
+      if (tag === 'pointer-down') this.down = { x: event.clientX, y: event.clientY };
       const box = node.getBoundingClientRect();
       this.app.heard(id, { tag, val: { x: event.clientX - box.left, y: event.clientY - box.top } });
+      return;
+    }
+  }
+
+  /// Whether the pointer has gone further from where it was pressed than a
+  /// click does.
+  dragged(node, event) {
+    const { x, y } = this.down ?? { x: event.clientX, y: event.clientY };
+    return Math.hypot(event.clientX - x, event.clientY - y) > 4 && !node.hasPointerCapture(event.pointerId);
+  }
+
+  /// The wheel, over a node whose app listens for it.
+  scrolled(event) {
+    const { root, listens } = this.drawn;
+    for (let node = event.target; this.app && node && node !== root.parentElement; node = node.parentElement) {
+      const id = Number(node.dataset?.n);
+      if (!listens.get(id)?.has('Wheel')) continue;
+      const line = [1, 16, node.clientHeight][event.deltaMode];
+      this.app.heard(id, { tag: 'wheel', val: { x: event.deltaX * line, y: event.deltaY * line } });
+      event.preventDefault();
+      return;
+    }
+  }
+
+  /// A key, where the keyboard is or, when it is nowhere, in the page's first
+  /// node that listens. A text field's own keys are left to it.
+  keyed(event) {
+    const { root, listens } = this.drawn ?? {};
+    const key = KEYS[event.key] ?? (event.key.length === 1 ? event.key.toLowerCase() : null);
+    if (!root || !key || event.isComposing) return;
+    const at = document.activeElement;
+    const inside = at !== root && root.contains(at);
+    // Enter and space press a button, which HTML does for its own alone.
+    if (at.getAttribute('role') === 'button' && inside && ['enter', 'space'].includes(key)) {
+      event.preventDefault();
+      if (!event.repeat) at.click();
+      return;
+    }
+    if (!this.app) return;
+    if (inside && at.tagName === 'INPUT' && !['enter', 'escape', 'up', 'down'].includes(key)) return;
+    if (inside && at.tagName !== 'INPUT' && ['enter', 'space'].includes(key)) return;
+    let node = inside ? at : [root, ...root.querySelectorAll('[data-n]')].find((node) => listens.get(this.drawn.idOf(node))?.has('Keys'));
+    for (; node && node !== root.parentElement; node = node.parentElement) {
+      const id = this.drawn.idOf(node);
+      if (!listens.get(id)?.has('Keys')) continue;
+      const types = event.key.length === 1 && !event.ctrlKey && !event.metaKey;
+      this.app.heard(id, { tag: 'key-down', val: {
+        key, text: types ? event.key : undefined, shift: event.shiftKey, control: event.ctrlKey, alt: event.altKey, command: event.metaKey,
+      } });
+      if (types || KEYS[event.key]) event.preventDefault();
       return;
     }
   }

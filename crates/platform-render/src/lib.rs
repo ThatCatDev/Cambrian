@@ -35,12 +35,12 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, Bounds, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, ScrollHandle, SharedString,
-    Stateful, Styled, StyledText, Window, canvas, div, prelude::*, px, relative,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, Styled, StyledText, Window, canvas, div, prelude::*, px, relative,
 };
 use platform_host::{
-    Align, AppUpdate, Color, Cursor, Direction, Event, Justify, Length, Node, NodeId, NodeKind,
-    Point, ROOT, Role, Size, StyleProp, TextAlign, Tree,
+    Align, AppUpdate, Color, Cursor, Direction, Event, Justify, KeyPress, Length, Node, NodeId,
+    NodeKind, Point, ROOT, Role, Size, StyleProp, TextAlign, Tree,
 };
 
 /// The folder a file dialog starts in: where the user keeps what they save.
@@ -188,6 +188,8 @@ pub struct AppView {
     surface_told: HashMap<NodeId, Size>,
     /// The surface a press began in and has not yet been released from.
     pressed_surface: Option<NodeId>,
+    /// The node last told of the pointer, and of what.
+    pointer_heard: Option<(NodeId, Pointer, gpui::Point<Pixels>)>,
     /// The nodes that ease from one look to another, and how far along.
     motion: motion::Motion,
     /// How much larger than written everything is drawn.
@@ -288,8 +290,8 @@ pub struct FindStatus {
     pub total: usize,
 }
 
-/// What the pointer did in a surface.
-#[derive(Clone, Copy)]
+/// What the pointer did in a surface or a box.
+#[derive(Clone, Copy, PartialEq)]
 enum Pointer {
     Down,
     Moved,
@@ -330,6 +332,7 @@ impl AppView {
             surface_bounds: HashMap::new(),
             surface_told: HashMap::new(),
             pressed_surface: None,
+            pointer_heard: None,
             motion: motion::Motion::default(),
             zoom: 1.0,
             scroll: HashMap::new(),
@@ -855,16 +858,16 @@ impl AppView {
         if let Some(find) = &mut self.find {
             find.search_again(&self.tree);
         }
-        let is_surface = |tree: &Tree, id: NodeId| {
+        let has_place = |tree: &Tree, id: NodeId| {
             tree.node(id)
-                .is_some_and(|node| node.kind == NodeKind::Surface)
+                .is_some_and(|node| matches!(node.kind, NodeKind::Surface | NodeKind::Box))
         };
         self.surface_bounds
-            .retain(|id, _| is_surface(&self.tree, *id));
-        // A surface that stops listening and starts again is told its
+            .retain(|id, _| has_place(&self.tree, *id));
+        // A node that stops listening and starts again is told its
         // size again, as is a new node that reuses a number.
         self.surface_told.retain(|id, _| {
-            is_surface(&self.tree, *id)
+            has_place(&self.tree, *id)
                 && self.tree.node(*id).is_some_and(|node| node.listens_resized)
         });
     }
@@ -896,9 +899,9 @@ impl AppView {
         self.find = None;
     }
 
-    /// Records where a surface was laid out and tells the app its size if
+    /// Records where a surface or a box was laid out and tells the app its size if
     /// the app asked and does not know it.
-    fn surface_laid_out(&mut self, id: NodeId, bounds: Bounds<Pixels>) {
+    fn laid_out(&mut self, id: NodeId, bounds: Bounds<Pixels>) {
         let Some(node) = self.tree.node(id) else {
             return;
         };
@@ -916,9 +919,18 @@ impl AppView {
         }
     }
 
-    /// Tells the app what the pointer did in a surface, in the surface's own
-    /// coordinates.
-    fn surface_pointer(&mut self, id: NodeId, what: Pointer, at: gpui::Point<Pixels>) {
+    /// Tells the app what the pointer did in a surface or a box, in the
+    /// node's own coordinates. Of nodes inside each other the innermost is
+    /// told, which hears of it first.
+    fn pointer(&mut self, id: NodeId, what: Pointer, at: gpui::Point<Pixels>) {
+        if let Some((heard, by, place)) = self.pointer_heard
+            && heard != id
+            && (by, place) == (what, at)
+            && self.is_inside(heard, id)
+        {
+            return;
+        }
+        self.pointer_heard = Some((id, what, at));
         match what {
             Pointer::Down => self.pressed_surface = Some(id),
             Pointer::Up if self.pressed_surface == Some(id) => self.pressed_surface = None,
@@ -945,6 +957,61 @@ impl AppView {
                 Pointer::Up => Event::PointerUp(at),
             },
         );
+    }
+
+    /// Whether `inner` is somewhere inside `outer`.
+    fn is_inside(&self, inner: NodeId, outer: NodeId) -> bool {
+        std::iter::successors(self.tree.parent(inner), |id| self.tree.parent(*id))
+            .any(|id| id == outer)
+    }
+
+    /// Tells the app of a key, if something in the page listens for keys
+    /// where the keyboard is: the innermost node around it, or the page's
+    /// first when the keyboard is nowhere in the page. Returns whether it
+    /// was told.
+    fn key_heard(&mut self, keystroke: &gpui::Keystroke, window: &Window) -> bool {
+        let focused = self
+            .input_focus
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|(id, _)| *id);
+        let listens = |id: &NodeId| self.tree.node(*id).is_some_and(|node| node.listens_keys);
+        let hears = match focused {
+            Some(id) => {
+                std::iter::successors(Some(id), |id| self.tree.parent(*id)).find(|id| listens(id))
+            }
+            None => {
+                let mut waiting = vec![ROOT];
+                let mut first = None;
+                while let Some(id) = waiting.pop() {
+                    if listens(&id) {
+                        first = Some(id);
+                        break;
+                    }
+                    let inside = self.tree.node(id).map(|node| node.children.as_slice());
+                    waiting.extend(inside.unwrap_or_default().iter().rev());
+                }
+                first
+            }
+        };
+        let Some(id) = hears else {
+            return false;
+        };
+        let held = &keystroke.modifiers;
+        let types = !held.control && !held.platform;
+        self.send(
+            id,
+            Event::KeyDown(KeyPress {
+                key: keystroke.key.clone(),
+                text: keystroke.key_char.clone().filter(|_| types),
+                shift: held.shift,
+                control: held.control,
+                alt: held.alt,
+                command: held.platform,
+            }),
+        );
+        // A shortcut of the browser's is still the browser's.
+        types
     }
 
     /// The caret and selection of a text input, holding the input's text.
@@ -1109,6 +1176,7 @@ impl AppView {
                 cx.notify();
                 return;
             }
+            _ if self.key_heard(keystroke, window) => {}
             _ => return,
         }
         cx.stop_propagation();
@@ -1302,6 +1370,65 @@ impl AppView {
                 );
         }
 
+        let takes_input = matches!(kind, NodeKind::Box | NodeKind::Scroll | NodeKind::Surface);
+        if node.listens_pointer && takes_input {
+            element = element
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        this.pointer(id, Pointer::Down, event.position);
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| {
+                    this.pointer(id, Pointer::Moved, event.position);
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                        this.pointer(id, Pointer::Up, event.position);
+                    }),
+                )
+                // A drag that ends outside the node still ends.
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                        this.pointer(id, Pointer::Up, event.position);
+                    }),
+                );
+        }
+        if node.listens_wheel && takes_input {
+            element = element.on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                // A line of a wheel is as far as web browsers take it.
+                let by = event.delta.pixel_delta(px(16.0));
+                this.send(
+                    id,
+                    Event::Wheel(Point {
+                        x: -f32::from(by.x) / this.zoom,
+                        y: -f32::from(by.y) / this.zoom,
+                    }),
+                );
+                // The innermost node that listens is the one told.
+                cx.stop_propagation();
+            }));
+        }
+        // Where the node is, for its size and for what the pointer does in it.
+        // A surface says so itself, as it draws.
+        if kind == NodeKind::Box && (node.listens_resized || node.listens_pointer) {
+            let view = cx.weak_entity();
+            element = element.child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let _ = view.update(cx, |this, _| this.laid_out(id, bounds));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        }
+
         let element = match kind {
             // The page itself scrolls when what is on it is taller than the
             // window, whether or not whoever wrote it thought of that.
@@ -1381,62 +1508,21 @@ impl AppView {
                     _ => drawing.len(),
                 };
                 let view = cx.weak_entity();
-                let pointer = |what| {
-                    move |this: &mut Self, at: gpui::Point<Pixels>| {
-                        this.surface_pointer(id, what, at);
-                    }
-                };
-                let (down, moved, up, up_outside) = (
-                    pointer(Pointer::Down),
-                    pointer(Pointer::Moved),
-                    pointer(Pointer::Up),
-                    pointer(Pointer::Up),
-                );
-                element
-                    .overflow_hidden()
-                    .when(node.listens_pointer, |element| {
-                        element
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                    down(this, event.position);
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(
-                                move |this, event: &MouseMoveEvent, _, _| {
-                                    moved(this, event.position);
-                                },
-                            ))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
-                                    up(this, event.position);
-                                }),
-                            )
-                            // A drag that ends outside the surface still ends.
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseUpEvent, _, _| {
-                                    up_outside(this, event.position);
-                                }),
-                            )
-                    })
-                    .child(
-                        canvas(
-                            move |bounds, _, cx| {
-                                let _ =
-                                    view.update(cx, |this, _| this.surface_laid_out(id, bounds));
-                            },
-                            move |bounds, (), window, cx| {
-                                let frame = surface::Frame::new(bounds, zoom, turn);
-                                surface::paint(&drawing[..drawn], frame, true, window, cx);
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
+                element.overflow_hidden().child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            let _ = view.update(cx, |this, _| this.laid_out(id, bounds));
+                        },
+                        move |bounds, (), window, cx| {
+                            let frame = surface::Frame::new(bounds, zoom, turn);
+                            surface::paint(&drawing[..drawn], frame, true, window, cx);
+                        },
                     )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
             }
             NodeKind::TextInput => {
                 let text = SharedString::from(node.text.clone());
@@ -1986,10 +2072,10 @@ fn styled<S: Styled>(mut target: S, props: &[StyleProp], zoom: f32) -> S {
                 .pb(scaled(edges.bottom))
                 .pl(scaled(edges.left)),
             StyleProp::Margin(edges) => target
-                .mt(scaled(edges.top))
-                .mr(scaled(edges.right))
-                .mb(scaled(edges.bottom))
-                .ml(scaled(edges.left)),
+                .mt(signed(edges.top) * zoom)
+                .mr(signed(edges.right) * zoom)
+                .mb(signed(edges.bottom) * zoom)
+                .ml(signed(edges.left) * zoom),
             StyleProp::Background(background) => target.bg(color(background)),
             StyleProp::BorderWidth(width) => {
                 let width = scaled(width);
@@ -2107,6 +2193,131 @@ mod tests {
                 child: 1,
             },
         ]
+    }
+
+    /// A box filling the page that listens for `kinds`, with a box inside it
+    /// that fills it too and listens for clicks.
+    fn box_around_a_button(kinds: &[EventKind]) -> Vec<Mutation> {
+        let mut batch = filling(NodeKind::Box);
+        batch.extend([
+            Mutation::CreateNode {
+                id: 2,
+                kind: NodeKind::Box,
+            },
+            Mutation::SetStyle {
+                id: 2,
+                style: vec![
+                    StyleProp::Width(Length::Fraction(1.0)),
+                    StyleProp::Height(Length::Fraction(1.0)),
+                ],
+            },
+            Mutation::AppendChild {
+                parent: 1,
+                child: 2,
+            },
+            Mutation::Listen {
+                id: 2,
+                kind: EventKind::Click,
+            },
+        ]);
+        batch.extend(kinds.iter().map(|&kind| Mutation::Listen { id: 1, kind }));
+        batch
+    }
+
+    #[gpui::test]
+    fn a_negative_margin_lets_nodes_overlap(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        // Three boxes in a column, each of which takes its height back. The
+        // last one is where the first is, and on top.
+        let mut batch = Vec::new();
+        for id in 1..=3 {
+            batch.extend([
+                Mutation::CreateNode {
+                    id,
+                    kind: NodeKind::Box,
+                },
+                Mutation::SetStyle {
+                    id,
+                    style: vec![
+                        StyleProp::Width(Length::Px(400.0)),
+                        StyleProp::Height(Length::Px(300.0)),
+                        StyleProp::Shrink(0.0),
+                        StyleProp::Margin(platform_host::Edges {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: -300.0,
+                            left: 0.0,
+                        }),
+                    ],
+                },
+                Mutation::AppendChild {
+                    parent: ROOT,
+                    child: id,
+                },
+                Mutation::Listen {
+                    id,
+                    kind: EventKind::Click,
+                },
+            ]);
+        }
+        harness.commit(batch);
+        harness.click_middle();
+        // The pointer is over all three: nodes do not hide each other from it.
+        let nodes: Vec<_> = harness.events().iter().map(|(node, _)| *node).collect();
+        assert_eq!(nodes, [3, 2, 1]);
+    }
+
+    #[gpui::test]
+    fn a_box_hears_the_pointer_over_what_is_in_it(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(box_around_a_button(&[EventKind::Pointer]));
+        harness.click_middle();
+        let at = Point { x: 200.0, y: 200.0 };
+        let events = harness.events();
+        // The pointer may also be said to have moved there first.
+        let told: Vec<_> = events
+            .into_iter()
+            .filter(|(_, event)| !matches!(event, Event::PointerMoved(_)))
+            .collect();
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told.contains(&(1, Event::PointerDown(at))));
+        assert!(told.contains(&(1, Event::PointerUp(at))));
+        assert!(told.contains(&(2, Event::Click)));
+    }
+
+    #[gpui::test]
+    fn a_box_hears_its_size_the_wheel_and_keys(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(box_around_a_button(&[
+            EventKind::Resized,
+            EventKind::Wheel,
+            EventKind::Keys,
+        ]));
+        let events = harness.events();
+        assert!(matches!(events[..], [(1, Event::Resized(_))]), "{events:?}");
+        harness.cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(200.0), px(200.0)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-30.0))),
+            ..Default::default()
+        });
+        assert_eq!(
+            harness.events(),
+            [(1, Event::Wheel(Point { x: 0.0, y: 30.0 }))]
+        );
+        // With the keyboard on the button, enter presses it and the other
+        // keys go to the box around it.
+        harness.view.update_in(harness.cx, |view, window, cx| {
+            let focus = view.input_focus[&2].clone();
+            window.focus(&focus, cx);
+        });
+        harness.cx.simulate_keystrokes("enter down");
+        let events = harness.events();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], (2, Event::Click));
+        let (1, Event::KeyDown(press)) = &events[1] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(press.key, "down");
     }
 
     #[gpui::test]
