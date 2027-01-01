@@ -1,9 +1,10 @@
 # Runs the checks that CONTRIBUTING.md asks for before a change is sent, other
 # than building the examples, which examples-image.yml does on master.
 #
-# Whatever does not need a Mac runs here, on Linux. macOS has a workflow of
-# its own, macos.yml, which runs on master and not for a pull request: GitHub
-# is often short of macOS machines.
+# A pull request is tested on Linux alone. The Windows jobs here run once a
+# change is on master, or when this is started by hand on a branch, and so
+# does macOS, which has a workflow of its own (macos.yml): machines for both
+# are slower to come by and to build on.
 name: Tests
 
 on:
@@ -133,6 +134,7 @@ jobs:
 
   windows-clippy:
     name: Clippy on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -144,6 +146,7 @@ jobs:
 
   windows-workspace:
     name: Workspace tests on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -155,6 +158,7 @@ jobs:
 
   windows-engine:
     name: Web engine tests on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
