@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       # The tests that build the Go counter are ignored by default, because
       # they need these tools.
       - uses: actions/setup-go@v5
@@ -71,7 +71,7 @@ jobs:
           key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
       - run: brew install cmake ninja
       - run: engines/chromium/bundle.sh
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
         working-directory: engines/chromium
 
   web:
