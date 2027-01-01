@@ -8,11 +8,10 @@
 name: Tests
 
 on:
-  push:
-    branches: [master]
+  # On master, release.yml runs it.
   pull_request:
   workflow_dispatch:
-  # release.yml runs the tests before it publishes.
+  # release.yml runs the tests on master, and before it publishes.
   workflow_call:
 
 permissions:

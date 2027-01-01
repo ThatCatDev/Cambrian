@@ -8,7 +8,7 @@
 # Windows: cambrian-windows-x86_64.zip (run this in Git Bash)
 # macOS:   cambrian-macos-arm64.zip, with Cambrian.app
 #
-# The version, such as v0.3, is what `cambrian --version` prints. What the
+# The version, such as v0.3.0, is what `cambrian --version` prints. What the
 # build needs is in docs/building.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."

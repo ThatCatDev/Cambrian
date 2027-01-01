@@ -2,21 +2,20 @@
 # not run for a pull request. Everything is tested on Linux there, in
 # tests.yml, and GitHub is often short of macOS machines: a job here can be
 # queued for a long time. So what only macOS compiles is first built and
-# tested here once a change is on master; start this workflow by hand on a
-# branch that changes such code, to know before.
+# tested here once a change is on master, where release.yml starts it; start
+# this workflow by hand on a branch that changes such code, to know before.
 #
 # It is a workflow of its own so that nothing waits for it. release.yml calls
 # it too, and does not wait for it either.
 name: macOS
 
 on:
-  push:
-    branches: [master]
+  # On master, release.yml runs it.
   workflow_dispatch:
   workflow_call:
     inputs:
       version:
-        description: Version that the browser reports, such as v0.3
+        description: Version that the browser reports, such as v0.3.0
         type: string
         default: ""
 

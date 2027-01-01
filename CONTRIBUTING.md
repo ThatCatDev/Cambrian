@@ -41,7 +41,7 @@ If you changed the Go examples:
 (cd examples/live-go && go vet ./... && go test ./...)
 ```
 
-*Tests* (`.github/workflows/tests.yml`) runs these checks on Linux for every pull request, with the tests that need TinyGo. Windows and macOS are left out of a pull request, because their machines are slower to come by and to build on: the Windows jobs of *Tests* and the *macOS* workflow (`.github/workflows/macos.yml`, which also tests the web engine and packs the browser there) run once a change is on `master`. So look at their results after a change to code that only one system compiles, or start them by hand on the branch first (*Actions → Tests* or *macOS → Run workflow*). A third, *Packages* (`.github/workflows/package.yml`), packs the browser and starts the packages, on `master` and for a change to how they are made. None of them builds the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them.
+*Tests* (`.github/workflows/tests.yml`) runs these checks on Linux for every pull request, with the tests that need TinyGo. Windows and macOS are left out of a pull request, because their machines are slower to come by and to build on: the Windows jobs of *Tests* and the *macOS* workflow (`.github/workflows/macos.yml`, which also tests the web engine and packs the browser there) run once a change is on `master`, where the *Release* workflow (`.github/workflows/release.yml`) starts all of them. So look at their results after a change to code that only one system compiles, or start them by hand on the branch first (*Actions → Tests* or *macOS → Run workflow*). A third, *Packages* (`.github/workflows/package.yml`), packs the browser and starts the packages, on `master` and for a change to how they are made. None of them builds the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them. One more (`.github/workflows/pr-title.yml`) checks the pull request's title: see [Commits and pull requests](#commits-and-pull-requests).
 
 The browser runs on Linux, macOS and Windows, so a change has to work on all three. What differs between them is kept in few places: `crates/sandbox` (confining a process), `crates/local-socket` (connections between processes), `design::frame` and `design::keys` (window buttons and shortcuts), and `engines/chromium/bundle.sh`. Use those rather than asking for the system anew.
 
@@ -84,6 +84,40 @@ Tests on a simulated window cannot see everything. Look at what you changed in a
 5. Build every example again (`examples/build.sh`): an app built against the old contract no longer matches.
 6. Document it: `docs/`, the [reference](docs/reference.md), and an example page that shows it.
 
-## Commits
+## Commits and pull requests
 
 One piece of work to a branch, and a commit message that says what changed and why in plain words. Keep unrelated changes out of it.
+
+A change reaches `master` as a pull request, squashed into one commit. That commit's first line is the pull request's title, and the title is what decides whether the change is released and under which version, so it starts with the kind of change:
+
+```
+feat: Hold a tab to a slower network
+fix: Keep the address bar's text when a tab is moved
+feat!: Take the size of an image from the document
+```
+
+| The title starts with | For | What it does to the version |
+| --- | --- | --- |
+| `fix:` | A fault put right | Minor: 0.3.0 → 0.4.0 |
+| `perf:` | The same thing, done faster or with less | Minor |
+| `revert:` | Taking a change back out | Minor |
+| `feat:` | Something the browser, a page or an app can now do | Minor |
+| Any kind with `!` before the colon (`feat!:`, `fix!:`) | A change that breaks pages or apps written for the version before, such as an incompatible change to `wit/ui.wit` | Minor while the version is below 1.0, major after (see below) |
+| `docs:`, `test:`, `refactor:`, `style:`, `build:`, `ci:`, `chore:` | Documentation, tests, code moved without changing what it does, formatting, the build, the workflows, and the rest | None: no release |
+
+A part of the code may be named in brackets, as in `fix(shell): ...`. It changes nothing about the version. Write the rest of the title as you would a commit message: what changed, in plain words.
+
+The commits inside a pull request need no such start, because they are squashed away. Two things to know when merging:
+
+- Merge with *Squash and merge*, and check that the first line GitHub offers is the pull request's title. For a pull request with a single commit GitHub offers that commit's message instead, unless the repository is set to *Default to pull request title*.
+- `BREAKING CHANGE: ...` at the start of a line in the body of the squashed commit counts the same as `!`.
+
+The *Pull request title* workflow (`.github/workflows/pr-title.yml`) fails a pull request whose title does not start with one of these kinds.
+
+## Releases
+
+Nobody picks a version number or writes a tag by hand. When a change reaches `master`, the *Release* workflow (`.github/workflows/release.yml`) runs the tests, packs the browser, and asks [semantic-release](https://semantic-release.gitbook.io/) whether the commits since the last release call for a new one. If they do, it publishes the release with its packages and with notes that list the features and fixes, each from its commit's first line.
+
+There are no patch releases: a fix is a new minor, like a feature, so the last of a version's three numbers stays 0. While the version is below 1.0, a breaking change raises the minor number too.
+
+[Releasing](docs/releasing.md) has the rest: the packages, the first release, 1.0, and what to do when a step fails.

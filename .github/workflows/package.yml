@@ -1,13 +1,12 @@
 # Packs what people download for Linux and Windows, and starts each package.
-# release.yml calls it for a release. It also runs on master, and on a pull
-# request that changes how packages are made.
+# release.yml calls it on master, with the version when there is a release.
+# It also runs on a pull request that changes how packages are made.
 #
 # The package for macOS is made by macos.yml, which nothing waits for.
 name: Packages
 
 on:
-  push:
-    branches: [master]
+  # On master, release.yml runs it.
   pull_request:
     paths:
       - "packaging/**"
@@ -18,7 +17,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Version that the browser reports, such as v0.3
+        description: Version that the browser reports, such as v0.3.0
         type: string
         default: ""
 
