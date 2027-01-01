@@ -2,24 +2,20 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::Shutdown;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use local_socket::{Listener, Stream};
 
 fn echo() -> Command {
-    // Cargo builds a package's examples along with its tests, one directory
-    // above the directory of the test programs.
-    let program = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("..")
-        .join(if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        })
-        .join("examples")
-        .join(format!("echo{}", std::env::consts::EXE_SUFFIX));
-    Command::new(program)
+    // Cargo builds a package's examples along with its tests, into the
+    // directory `examples` of a directory that this program is somewhere in.
+    let name = format!("echo{}", std::env::consts::EXE_SUFFIX);
+    let this = std::env::current_exe().unwrap();
+    let program = this
+        .ancestors()
+        .map(|directory| directory.join("examples").join(&name))
+        .find(|program| program.is_file());
+    Command::new(program.expect("the echo example should be built"))
 }
 
 fn ask(stream: &mut Stream) {

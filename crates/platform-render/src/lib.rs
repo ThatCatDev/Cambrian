@@ -1256,7 +1256,7 @@ impl AppView {
                     if this.selection.just_dragged() {
                         return;
                     }
-                    this.activate(id, event.modifiers().platform, cx);
+                    this.activate(id, event.modifiers().secondary(cx), cx);
                     if is_link {
                         // The innermost link is the one followed.
                         cx.stop_propagation();

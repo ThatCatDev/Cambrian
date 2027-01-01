@@ -668,7 +668,7 @@ fn measures_frame_rate() {
 
 /// A page that names a colour for the browser, and changes it when asked.
 const COLOURED: &str = r##"<!doctype html><meta name="theme-color" content="#e8552d">
-<title>Coloured</title><body style="margin:0;height:100vh" onclick="document.querySelector('meta').content='rebeccapurple'">x"##;
+<title>Coloured</title><body style="margin:0;height:100vh;background:#0f0" onclick="document.querySelector('meta').content='rebeccapurple'">x"##;
 
 /// A page that plays a tone, made on the spot, while it is pressed on an
 /// odd number of times.
@@ -753,8 +753,11 @@ fn reports_the_colour_a_page_names_and_when_it_changes() {
     engine.wait_until("the page's colour", |state| !state.colours.is_empty());
     assert_eq!(engine.state.colours, [Some((232, 85, 45))]);
 
-    // The page changes what it names, and the engine says so.
-    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    // The page changes what it names, and the engine says so. A press counts
+    // only once the page itself is painted, and not the empty view before it.
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 255, 0])
+    });
     engine.send(ToEngine::MouseMove { x: 100.0, y: 100.0 });
     for down in [true, false] {
         engine.send(ToEngine::MouseButton {
@@ -799,7 +802,9 @@ fn reports_the_icon_and_hands_new_views_to_the_shell() {
 
     // A link that opens a new view becomes a request for a new tab, and the
     // page that asked stays where it is.
-    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 0, 255])
+    });
     engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
     engine.send(ToEngine::MouseButton {
         x: 200.0,
@@ -1079,7 +1084,7 @@ fn reports_a_link_that_leads_to_an_app() {
         url: format!("{base}/links-to-app"),
     });
     engine.wait_until("the page to load", |state| {
-        state.top_left.is_some() && state.load_status == Some(LoadStatus::Complete)
+        state.top_left == Some([0, 0, 255]) && state.load_status == Some(LoadStatus::Complete)
     });
     // An ordinary page is not reported as an app.
     assert_eq!(engine.state.app_documents, [] as [&str; 0]);
@@ -1135,7 +1140,7 @@ fn processes() -> Vec<Listed> {
             .output()
     };
     let output = output.expect("the processes should be listed");
-    String::from_utf8_lossy(&output.stdout)
+    let listed: Vec<Listed> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let (id, rest) = line.trim_start().split_once(' ')?;
@@ -1146,7 +1151,15 @@ fn processes() -> Vec<Listed> {
                 command_line: command_line.to_owned(),
             })
         })
-        .collect()
+        .collect();
+    // None at all would look as if every process had ended.
+    assert!(
+        output.status.success() && !listed.is_empty(),
+        "the processes were not listed, {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    listed
 }
 
 /// The processes of `all` that `parent` has started, and those they have: on

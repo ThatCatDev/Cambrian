@@ -19,7 +19,8 @@ number="${number:-0.0}"
 
 cargo build --release --locked -p shell --bin browser --bin browser-app
 engine=$(engines/chromium/bundle.sh --release | tail -n 1)
-case "$engine" in /*) ;; *) engine="engines/chromium/$engine" ;; esac
+# A path on Windows can begin with a drive.
+case "$engine" in /* | [A-Za-z]:*) ;; *) engine="engines/chromium/$engine" ;; esac
 built="${CARGO_TARGET_DIR:-target}/release"
 
 rm -rf dist

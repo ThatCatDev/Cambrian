@@ -7,8 +7,8 @@ use design::{
     Tone, Trust, TrustMark, Weight, panel, radius, rule, size, space, text,
 };
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement, ParentElement, Pixels, Rgba, SharedString, Styled,
-    div, px,
+    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, Rgba,
+    SharedString, Styled, div, px,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1526,8 +1526,16 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
             div()
                 .flex()
                 .gap(space::APART)
-                .child(design::frame::buttons(false, look, |_, _| {}))
-                .child(design::frame::buttons(true, look, |_, _| {})),
+                .child(div().id("window-ordinary").child(design::frame::buttons(
+                    false,
+                    look,
+                    |_, _| {},
+                )))
+                .child(
+                    div()
+                        .id("window-filling-the-screen")
+                        .child(design::frame::buttons(true, look, |_, _| {})),
+                ),
         ),
     ]
 }

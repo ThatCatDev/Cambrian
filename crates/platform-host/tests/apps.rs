@@ -1198,7 +1198,10 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
         cost.micros
     );
     assert!(!profile.cut);
-    // The time is in what the browser called, and nearly all of it there.
+    // The time is in what the browser called, and nearly all of it there. It
+    // is what the samples stand for, which is less than the call took where
+    // the clock woke late: one sample stands for a fiftieth of a second at
+    // most.
     let root = &profile.frames[0];
     assert_eq!(root.parent, None);
     let found: u64 = profile
@@ -1207,10 +1210,21 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
         .filter(|frame| frame.parent.is_none())
         .map(|frame| frame.total)
         .sum();
-    let took = cost.micros;
+    let file: serde_json::Value = serde_json::from_slice(&profile.file).unwrap();
+    let sampled: u64 = file["threads"][0]["samples"]["threadCPUDelta"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stretch| stretch.as_u64().unwrap())
+        .sum();
     assert!(
-        (took / 10 * 6..=took / 10 * 12).contains(&found),
-        "{found} of {took}"
+        (sampled / 10 * 9..=sampled).contains(&found),
+        "{found} of {sampled}"
+    );
+    assert!(
+        found > 0 && found <= cost.micros / 10 * 12,
+        "{found} of {}",
+        cost.micros
     );
     let own: u64 = profile.frames.iter().map(|frame| frame.own).sum();
     assert_eq!(own, found);

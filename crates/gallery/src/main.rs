@@ -105,6 +105,7 @@ impl Render for Gallery {
             let chosen = dark == self.dark;
             div()
                 .id(name)
+                .block_mouse_except_scroll()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -127,6 +128,7 @@ impl Render for Gallery {
             let page = *page;
             div()
                 .id(("page", index))
+                .block_mouse_except_scroll()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -208,6 +210,7 @@ impl Render for Gallery {
         }
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -288,6 +291,7 @@ impl Render for Gallery {
                         ),
                 ),
             )
+            .children(design::frame::edges(window))
     }
 }
 

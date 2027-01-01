@@ -41,7 +41,7 @@ The shortcuts here are those of Linux and Windows; [Building and running](buildi
 | --- | --- |
 | Choose | A press, `ctrl-1` to `ctrl-8`, `ctrl-9` for the last. |
 | Move | Drag a tab onto another's place. |
-| Open behind | Press a link with `cmd` held (in a web page the middle button does it too), or use the link's menu. |
+| Open behind | Press a link with `ctrl` held (in a web page the middle button does it too), or use the link's menu. |
 | Bring back | `ctrl-shift-t` opens the tab closed last, up to 25 back. |
 | Another window | `ctrl-n`. Windows share history, bookmarks and settings. |
 

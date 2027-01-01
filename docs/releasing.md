@@ -41,7 +41,7 @@ The package is signed without a name, which is enough for a Mac to run it and no
 ## When a step fails
 
 - **Before the tag exists:** fix the cause and start a new run.
-- **After the tag was created, before the release:** use **Re-run failed jobs**. The run keeps its commit and its packages, and takes the same tag again. No newer version is released while the newest tag has no published release.
-- **While uploading:** delete the draft, keep its tag, and use **Re-run failed jobs**.
+- **After the tag was created, before the draft release:** use **Re-run failed jobs**. The run keeps its commit and its packages, and takes the same tag again. No newer version is released while the newest tag has no published release.
+- **While uploading the draft, or while publishing it:** delete the draft, keep its tag, and use **Re-run failed jobs**.
 
 An existing tag is never moved, and the files of a published version are never replaced.

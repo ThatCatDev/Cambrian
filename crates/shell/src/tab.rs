@@ -68,6 +68,7 @@ pub struct Tab {
     /// taken before the one seen at its top edge.
     named_colour: Option<(u8, u8, u8)>,
     /// When the page's colour was last looked at.
+    #[cfg(target_os = "macos")]
     colour_seen: Option<std::time::Instant>,
     /// The size last sent to the engine, in device pixels, with the scale factor.
     sent_size: Option<(u32, u32, f32)>,
@@ -142,7 +143,9 @@ pub enum SurfaceView {
     Unavailable,
 }
 
-/// How often the colour at the top of an engine's page is read.
+/// How often the colour at the top of an engine's page is read from a
+/// surface, which is slow.
+#[cfg(target_os = "macos")]
 const COLOUR_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The colour of a page's top row, from the pixels at its two ends (blue,
@@ -183,6 +186,7 @@ impl Tab {
             surface_view: SurfaceView::NotCreated,
             page_colour: None,
             named_colour: None,
+            #[cfg(target_os = "macos")]
             colour_seen: None,
             sent_size: None,
             visible: false,
@@ -666,22 +670,13 @@ impl Tab {
 
     /// Takes the colour at the top of the page, which the browser's bar is
     /// drawn in, from a frame of the page. `pixel` reads a pixel of the
-    /// page's top edge. Reading one can be slow, so a page is looked at a few
-    /// times a second at most. Returns whether the colour changed.
+    /// page's top edge. Returns whether the colour changed.
     fn look_at_colour(
         &mut self,
         width: usize,
         height: usize,
         pixel: impl Fn(usize) -> Option<[u8; 4]>,
     ) -> bool {
-        let now = std::time::Instant::now();
-        let due = self
-            .colour_seen
-            .is_none_or(|seen| now.duration_since(seen) >= COLOUR_EVERY);
-        if !due {
-            return false;
-        }
-        self.colour_seen = Some(now);
         if width <= 16 || height <= 8 {
             return false;
         }
@@ -720,10 +715,17 @@ impl Tab {
             }
             changed = true;
         }
-        // The top row of the page is the last row of the surface.
-        let (width, height) = (surface.width(), surface.height());
-        let row = height.saturating_sub(3);
-        changed |= self.look_at_colour(width, height, |x| surface.read_pixel(x, row));
+        let now = std::time::Instant::now();
+        let due = self
+            .colour_seen
+            .is_none_or(|seen| now.duration_since(seen) >= COLOUR_EVERY);
+        if due {
+            self.colour_seen = Some(now);
+            // The top row of the page is the last row of the surface.
+            let (width, height) = (surface.width(), surface.height());
+            let row = height.saturating_sub(3);
+            changed |= self.look_at_colour(width, height, |x| surface.read_pixel(x, row));
+        }
         // A new surface needs no GPUI repaint: the layer shows it directly.
         if let SurfaceView::Showing { layer, .. } = &mut self.surface_view {
             layer.show(surface);
@@ -830,10 +832,11 @@ mod tests {
         // A frame that is shorter than it says has no colour.
         assert!(!look(&mut tab, &[]));
         assert_eq!(tab.page_colour(), None);
-        // It was looked at just now, so it is not looked at again yet.
-        assert!(!look(&mut tab, &frame));
-        tab.colour_seen = None;
         assert!(look(&mut tab, &frame));
         assert_eq!(tab.page_colour(), Some((240, 190, 200)));
+        // The next frame counts however soon it comes, as it may be the last.
+        let green = [0, 255, 0, 255].repeat(width * height);
+        assert!(look(&mut tab, &green));
+        assert_eq!(tab.page_colour(), Some((0, 255, 0)));
     }
 }

@@ -18,16 +18,9 @@ fn probe_program() -> &'static PathBuf {
             .status()
             .expect("cargo should run");
         assert!(status.success(), "building the probe failed");
-        // Tests are built with the same profile, into the same directory.
-        let profile = if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        };
+        // That is the dev profile, whichever the tests are built with.
         PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join("..")
-            .join(profile)
-            .join("examples")
+            .join("../debug/examples")
             .join(format!("probe{}", std::env::consts::EXE_SUFFIX))
     })
 }
@@ -139,13 +132,15 @@ fn the_sandbox_leaves_only_computing_and_the_open_connection() {
     for name in NEEDED {
         assert!(results[name], "{name} should still work: {results:?}");
     }
+    // Only this test starts confined processes, so no other one's identity is
+    // found while it is still registered.
+    #[cfg(windows)]
+    nothing_is_left_of_a_process_s_identity();
 }
 
 /// Starting a process on Windows registers an identity and deletes it.
 #[cfg(windows)]
-#[test]
 fn nothing_is_left_of_a_process_s_identity() {
-    probe("confined");
     let packages =
         std::path::Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
     let ours = format!("cambrian.app.{}.", std::process::id());

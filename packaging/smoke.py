@@ -53,19 +53,41 @@ class Pages(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def process_names():
+def processes():
+    """Every process there is: its id, its parent's, and its command line."""
     if os.name == "nt":
-        listed = ["tasklist", "/fo", "csv", "/nh"]
+        query = (
+            "Get-CimInstance Win32_Process | ForEach-Object "
+            '{ "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }'
+        )
+        listed = ["powershell", "-NoProfile", "-Command", query]
     else:
-        listed = ["ps", "-axww", "-o", "command="]
-    return subprocess.run(listed, capture_output=True, text=True, check=True).stdout
+        listed = ["ps", "-axww", "-o", "pid=,ppid=,command="]
+    listed = subprocess.run(listed, capture_output=True, text=True, errors="replace", check=True)
+    fields = (line.split(None, 2) for line in listed.stdout.splitlines())
+    return [
+        (int(field[0]), int(field[1]), field[2])
+        for field in fields
+        if len(field) == 3 and field[0].isdigit() and field[1].isdigit()
+    ]
+
+
+def has_app_process(browser):
+    """Whether the browser has an app process, which it starts itself."""
+    return any(
+        parent == browser.pid and "browser-app" in command for _, parent, command in processes()
+    )
 
 
 def fail(why, log):
     log.flush()
     log.seek(0)
     said = log.read().decode(errors="replace")[-6000:]
-    ours = [line for line in process_names().splitlines() if "browser-" in line or "cambrian" in line]
+    ours = [
+        f"{process} (of {parent}) {command}"
+        for process, parent, command in processes()
+        if "browser-" in command or "cambrian" in command
+    ]
     sys.exit(
         "\n".join(
             [why, "--- what it asked for:", *requests, "--- its processes:", *ours]
@@ -75,12 +97,12 @@ def fail(why, log):
 
 
 def open_address(program, address, until, what):
-    """Runs the browser at `address` until `until()` holds."""
+    """Runs the browser at `address` until `until(browser)` holds."""
     with tempfile.TemporaryFile() as log:
         browser = subprocess.Popen([program, address], stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 90
-            while not until():
+            while not until(browser):
                 if browser.poll() is not None:
                     fail(f"the browser ended with {browser.returncode} before {what}", log)
                 if time.monotonic() > deadline:
@@ -88,7 +110,7 @@ def open_address(program, address, until, what):
                 time.sleep(0.2)
             # It has to stay, and not only to have started.
             time.sleep(3)
-            if browser.poll() is not None or not until():
+            if browser.poll() is not None or not until(browser):
                 fail(f"the browser ended or broke after {what}", log)
             print(f"ok: {what}")
         finally:
@@ -107,11 +129,11 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
-    open_address(program, f"{base}/", ran.is_set, "a web page ran")
+    open_address(program, f"{base}/", lambda _: ran.is_set(), "a web page ran")
     open_address(
         program,
         f"{base}/document.page",
-        lambda: document_sent.is_set() and "browser-app" in process_names(),
+        lambda browser: document_sent.is_set() and has_app_process(browser),
         "a document opened in an app process",
     )
 

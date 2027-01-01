@@ -10,7 +10,7 @@ Every system needs [rustup](https://rustup.rs), which installs the toolchain pin
 | --- | --- |
 | Linux (x86-64) | On Ubuntu or Debian: `sudo apt install build-essential cmake ninja-build pkg-config libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev`, and `mesa-vulkan-drivers` unless the graphics card's own driver has Vulkan. |
 | macOS (Apple silicon) | Full Xcode in `/Applications`, and `brew install cmake ninja`. Xcode does not need to be the `xcode-select` default: `.cargo/config.toml` points builds at it. |
-| Windows (x86-64) | The C++ tools of Visual Studio or its Build Tools, which include `cmake` and `ninja`, and Git, whose Git Bash runs the scripts below. |
+| Windows (x86-64) | The C++ tools of Visual Studio or its Build Tools, which include `cmake` and `ninja`, and Git, whose Git Bash runs the scripts below. The examples' server needs Python 3; where it is installed as `python` and not `python3`, start the server with `python examples/serve.py`. |
 
 ```sh
 engines/chromium/bundle.sh          # first build downloads Chromium (about 350 MB) to ~/.local/share/cef
