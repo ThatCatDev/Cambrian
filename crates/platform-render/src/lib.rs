@@ -172,6 +172,9 @@ pub struct AppView {
     input_edit: HashMap<NodeId, (text_edit::TextEdit, text_edit::Drawn)>,
     /// The text input a press began in, while its text is being selected.
     input_selecting: Option<NodeId>,
+    /// Whether the press being handled went to a node that hears the
+    /// pointer. A drag from there is the app's, and selects no text.
+    press_heard: bool,
     /// The text selected in the page, and what is needed to select it.
     selection: select::Selection,
     /// The link the pointer is over.
@@ -324,6 +327,7 @@ impl AppView {
             input_focus: HashMap::new(),
             input_edit: HashMap::new(),
             input_selecting: None,
+            press_heard: false,
             selection: select::Selection::default(),
             hovered_link: None,
             menu_link: None,
@@ -943,6 +947,9 @@ impl AppView {
         };
         if !node.listens_pointer {
             return;
+        }
+        if matches!(what, Pointer::Down) {
+            self.press_heard = true;
         }
         let at = at - bounds.origin;
         let at = Point {
@@ -1686,7 +1693,11 @@ impl Render for AppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    if !this.picking {
+                    let heard = std::mem::take(&mut this.press_heard);
+                    if heard {
+                        this.selection.clear();
+                        cx.notify();
+                    } else if !this.picking {
                         this.selection
                             .pressed(event.position, event.click_count, &this.tree);
                         cx.notify();
@@ -2528,6 +2539,28 @@ mod tests {
             listen(3, EventKind::Click),
         ]);
         batch
+    }
+
+    #[gpui::test]
+    fn a_drag_in_a_box_that_hears_the_pointer_selects_no_text(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.commit(a_page_of_text());
+        harness.commit(vec![Mutation::Listen {
+            id: ROOT,
+            kind: EventKind::Pointer,
+        }]);
+        let line = harness.cx.update(|window, _| window.line_height());
+        let at = |x: f32, row: f32| gpui::point(px(x), line * (row + 0.5));
+        let (left, none) = (MouseButton::Left, gpui::Modifiers::default());
+        harness.cx.simulate_mouse_down(at(30.0, 0.0), left, none);
+        harness
+            .cx
+            .simulate_mouse_move(at(40.0, 1.0), Some(left), none);
+        harness.cx.simulate_mouse_up(at(40.0, 1.0), left, none);
+        let selected = harness
+            .view
+            .read_with(harness.cx, |view, _| view.selected_text());
+        assert_eq!(selected, "");
     }
 
     #[gpui::test]

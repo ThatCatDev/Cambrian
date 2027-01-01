@@ -1262,7 +1262,8 @@ const (
 
 	// `pointer-down`, `pointer-moved` and `pointer-up` events, of a
 	// surface or a box. They reach a box also where the pointer is over
-	// something inside it, and what is there hears its `click` as well.
+	// something inside it, and what is there hears its `click` as well. A
+	// drag that begins in the node selects no text.
 	EventKindPointer
 
 	// `wheel` events, of a surface or a box.

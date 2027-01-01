@@ -102,9 +102,11 @@ class Drawn {
         return this.remove(it.id);
       case 'Listen':
         if (it.kind === 'Resized' && node) this.sizes?.observe(node);
+        if (it.kind === 'Pointer') node?.classList.add('cambrian-pointer');
         return this.listening(it.id).add(it.kind);
       case 'Unlisten':
         if (it.kind === 'Resized' && node) this.sizes?.unobserve(node);
+        if (it.kind === 'Pointer') node?.classList.remove('cambrian-pointer');
         return this.listening(it.id).delete(it.kind);
     }
   }
@@ -260,7 +262,7 @@ class Page {
     this.view.replaceChildren(...this.view.querySelectorAll(':scope > .cambrian-notice'), drawn.sheet, drawn.root);
     drawn.root.addEventListener('click', (event) => this.clicked(event));
     drawn.root.addEventListener('input', (event) => this.typed(event));
-    for (const [name, tag] of [['pointerdown', 'pointer-down'], ['pointermove', 'pointer-moved'], ['pointerup', 'pointer-up']]) {
+    for (const [name, tag] of [['pointerdown', 'pointer-down'], ['pointermove', 'pointer-moved'], ['pointerup', 'pointer-up'], ['pointercancel', 'pointer-up']]) {
       drawn.root.addEventListener(name, (event) => this.pointed(event, tag));
     }
     drawn.root.addEventListener('wheel', (event) => this.scrolled(event), { passive: false });
