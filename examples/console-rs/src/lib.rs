@@ -1,6 +1,6 @@
 //! An app to try the developer tools on. It says something as it starts,
 //! and each button makes it print, log, or go wrong in a different way.
-//! Open the tools (`cmd-alt-i`) on the Console to see what it says.
+//! Open the tools (`ctrl-shift-i`, or `cmd-alt-i` on macOS) on the Console to see what it says.
 //! With `?panic` on its address it panics as it starts.
 
 use browser_ui::console;

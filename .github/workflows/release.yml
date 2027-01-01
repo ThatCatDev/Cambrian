@@ -1,0 +1,131 @@
+# Builds and publishes a release. release-minor.yml and release-major.yml start
+# it. GitHub is often short of macOS machines, so the release does not wait for
+# macOS: the last job adds its package to the published release.
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      bump:
+        description: Which part of the newest version to raise, `minor` or `major`
+        required: true
+        type: string
+      confirm:
+        description: The tag of the new major, typed by the person who releases it
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          CONFIRM: ${{ inputs.confirm }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(.github/scripts/next-version.sh)
+          export VERSION
+          .github/scripts/release-tag.sh check
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: prepare
+    uses: ./.github/workflows/tests.yml
+
+  packages:
+    needs: prepare
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
+  # `publish` does not wait for this job.
+  macos:
+    needs: prepare
+    uses: ./.github/workflows/macos.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
+  publish:
+    name: Publish
+    needs: [prepare, tests, packages]
+    runs-on: ubuntu-latest
+    # Of two runs at once, the run that comes here second stops. The group holds
+    # this job alone, since a run can stay open for hours after its release while
+    # the macOS job waits for a machine.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ github.sha }}
+      # `release-tag.sh create` works the version out again.
+      BUMP: ${{ inputs.bump }}
+      CONFIRM: ${{ inputs.confirm }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cambrian-{linux,windows}
+          path: dist
+          merge-multiple: true
+      - name: Write the checksums
+        working-directory: dist
+        run: |
+          ls cambrian-linux-x86_64.deb cambrian-linux-x86_64.tar.gz cambrian-windows-x86_64.zip
+          sha256sum cambrian-* > SHA256SUMS
+      # A failed upload leaves a draft, never an incomplete public release.
+      - name: Create the tag and upload a draft release
+        run: |
+          .github/scripts/release-tag.sh create
+          gh release create "$VERSION" dist/* --verify-tag \
+            --title "$VERSION" --generate-notes --draft
+      - name: Publish the complete release
+        run: |
+          latest=$(.github/scripts/next-version.sh latest "$VERSION")
+          gh release edit "$VERSION" --draft=false --latest="$latest"
+
+  # When the macOS build fails or never gets a machine, the release stays
+  # without its package.
+  attach-macos:
+    name: Add the macOS package
+    needs: [prepare, publish, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cambrian-macos
+          path: dist
+      - run: .github/scripts/attach-assets.sh dist/cambrian-macos-arm64.zip

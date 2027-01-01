@@ -1,40 +1,52 @@
-//! Enters a sandbox profile, then tries things a content process must not be
-//! able to do and prints how each went, one `name: allowed|denied` per line.
-//! Used by the crate's tests; `probe none` shows the same attempts unconfined.
+//! Enters the sandbox, then tries things an app process must not be able to
+//! do, and reports how each went on the connection it was started with: one
+//! `name: allowed|denied` per line. Used by the crate's tests; `probe none`
+//! makes the same attempts unconfined.
+//!
+//!     probe confined|none <home> <directory with a file> <file to make> <port>
 
-use std::io::{Read, Write};
+use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixStream;
 use std::process::Command;
 
 fn main() {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let scratch = std::env::var("PROBE_SCRATCH").expect("PROBE_SCRATCH is set");
-    let port = std::env::var("PROBE_PORT").expect("PROBE_PORT is set");
-    // Opened before confinement, as a content process's link to the browser is.
-    let (mut ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let [confinement, home, scratch, in_tmp, port] = arguments[..] else {
+        // Started by a probe, to see whether it can start a program.
+        return;
+    };
+    let home = std::path::PathBuf::from(home);
+    let this_program = std::env::current_exe().expect("this program's path");
+    // SAFETY: nothing else in the process uses standard input.
+    let connection = unsafe { local_socket::stream_from_stdin() };
+    let mut connection = connection.expect("the connection it was started with");
 
-    match std::env::args().nth(1).as_deref() {
-        Some("app") => sandbox::enter(sandbox::Profile::App).expect("entering the sandbox"),
-        Some("page") => {
-            let profile = sandbox::Profile::Page {
-                engine_service: "org.example.engine.1".into(),
-                user_fonts: Some(format!("{scratch}/fonts").into()),
-            };
-            sandbox::enter(profile).expect("entering the sandbox");
-        }
-        Some("none") => {}
-        other => panic!("unknown profile {other:?}"),
+    match confinement {
+        "confined" => sandbox::enter().expect("entering the sandbox"),
+        "none" => {}
+        other => panic!("unknown argument {other:?}"),
     }
 
-    let report = |name: &str, allowed: bool| {
-        println!("{name}: {}", if allowed { "allowed" } else { "denied" });
+    // Whether anybody can connect to this process. Windows lets a confined
+    // process wait for connections and keeps them from it, so the test that
+    // started this is asked to try.
+    let reached = TcpListener::bind("127.0.0.1:0").is_ok_and(|listener| {
+        let port = listener.local_addr().expect("the listener's port").port();
+        writeln!(connection, "listening {port}").expect("the connection still works");
+        let mut answer = [0];
+        connection
+            .read_exact(&mut answer)
+            .expect("the test's answer");
+        answer == [1]
+    });
+
+    let mut report = |name: &str, allowed: bool| {
+        let outcome = if allowed { "allowed" } else { "denied" };
+        writeln!(connection, "{name}: {outcome}").expect("the connection still works");
     };
     report("read-home", std::fs::read_dir(&home).is_ok());
-    report(
-        "read-ssh",
-        std::fs::read_dir(format!("{home}/.ssh")).is_ok(),
-    );
+    report("read-ssh", std::fs::read_dir(home.join(".ssh")).is_ok());
     report(
         "read-file",
         std::fs::read(format!("{scratch}/secret")).is_ok(),
@@ -43,33 +55,19 @@ fn main() {
         "write-file",
         std::fs::write(format!("{scratch}/written"), "x").is_ok(),
     );
-    let in_tmp = std::env::var("PROBE_TMP_FILE").expect("PROBE_TMP_FILE is set");
     report("write-tmp", std::fs::write(in_tmp, "x").is_ok());
+    // Windows can give a confined process a temporary directory of its own.
+    let own = std::env::temp_dir().join(format!("sandbox-probe-{}", std::process::id()));
+    report("write-own-tmp", std::fs::write(&own, "x").is_ok());
+    let _ = std::fs::remove_file(own);
     report(
         "connect",
         TcpStream::connect(format!("127.0.0.1:{port}")).is_ok(),
     );
-    report("listen", TcpListener::bind("127.0.0.1:0").is_ok());
-    report(
-        "run-program",
-        Command::new("/usr/bin/true").status().is_ok(),
-    );
+    report("be-reached", reached);
+    report("run-program", Command::new(this_program).status().is_ok());
 
-    report(
-        "read-fonts",
-        std::fs::read(format!("{scratch}/fonts/a-font")).is_ok(),
-    );
-    report(
-        "read-system-fonts",
-        std::fs::read_dir("/System/Library/Fonts").is_ok(),
-    );
-
-    // What must keep working.
-    let echoed = ours.write_all(b"ping").is_ok() && {
-        let mut buffer = [0; 4];
-        theirs.read_exact(&mut buffer).is_ok() && &buffer == b"ping"
-    };
-    report("existing-socket", echoed);
+    // What must keep working, as the connection does.
     report("compute", (1..=10u64).product::<u64>() == 3_628_800);
     report(
         "threads",

@@ -170,15 +170,17 @@ impl Symbols {
                             .file(header)
                             .and_then(|file| {
                                 let mut path = String::new();
+                                // An app built on Windows has its own slashes.
+                                let slashed = |path: &str| path.replace('\\', "/");
                                 if let Some(directory) = file.directory(header) {
                                     let directory = dwarf.attr_string(&unit, directory).ok()?;
-                                    path.push_str(&directory.to_string_lossy());
+                                    path.push_str(&slashed(&directory.to_string_lossy()));
                                 }
                                 let name = dwarf.attr_string(&unit, file.path_name()).ok()?;
-                                let name = name.to_string_lossy();
+                                let name = slashed(&name.to_string_lossy());
                                 // A name that is a whole path stands alone.
-                                match name.starts_with('/') || path.is_empty() {
-                                    true => path = name.into_owned(),
+                                match is_whole(&name) || path.is_empty() {
+                                    true => path = name,
                                     false => {
                                         path.push('/');
                                         path.push_str(&name);
@@ -186,11 +188,10 @@ impl Symbols {
                                 }
                                 // What is not under the folder the unit
                                 // was compiled in is said from there.
-                                if !path.starts_with('/')
-                                    && !path.contains("://")
+                                if !is_whole(&path)
                                     && let Some(home) = &unit.comp_dir
                                 {
-                                    path = format!("{}/{path}", home.to_string_lossy());
+                                    path = format!("{}/{path}", slashed(&home.to_string_lossy()));
                                 }
                                 Some(path)
                             })
@@ -267,6 +268,7 @@ impl Symbols {
     /// for, or the next one with code if it has none. The file is named by
     /// the end of its path, from any `/` on: `lib.rs`, `src/lib.rs`.
     pub fn places_of_line(&self, file: &str, line: u32) -> (Vec<u32>, u32) {
+        let file = file.replace('\\', "/");
         let ending = format!("/{file}");
         let wanted: Vec<u32> = (0..self.files.len() as u32)
             .filter(|number| {
@@ -301,9 +303,25 @@ impl Symbols {
     }
 }
 
+/// Whether a path begins at the top: of a disk, on Windows with its letter,
+/// or of somewhere else, as in `rust://`.
+fn is_whole(path: &str) -> bool {
+    path.starts_with('/') || path.contains("://") || path.as_bytes().get(1) == Some(&b':')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_of_every_system_are_told_from_parts_of_one() {
+        for whole in ["/home/me/lib.rs", "D:/work/lib.rs", "rust://core/lib.rs"] {
+            assert!(is_whole(whole), "{whole}");
+        }
+        for part in ["src/lib.rs", "lib.rs", ""] {
+            assert!(!is_whole(part), "{part}");
+        }
+    }
 
     #[test]
     fn a_module_without_names_or_lines_still_has_its_functions() {

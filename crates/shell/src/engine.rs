@@ -3,14 +3,13 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::OwnedFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::Mutex;
 
 use engine_ipc::{FromEngine, OpenView, ToEngine, read_message, write_message};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use local_socket::{Listener, Stream};
 
 /// Something an engine process sent to the shell.
 pub enum EngineEvent {
@@ -29,7 +28,7 @@ pub struct Engine {
 
 enum Link {
     /// The view's connection to the engine process.
-    Connection(UnixStream),
+    Connection(Stream),
     /// Records commands instead of running an engine.
     #[cfg(test)]
     Fake(std::sync::mpsc::Sender<ToEngine>),
@@ -44,7 +43,7 @@ struct Process {
     socket: PathBuf,
     /// The engine ends when this closes, which it does when the shell ends
     /// in any way at all.
-    _lifeline: UnixStream,
+    _lifeline: Stream,
     /// Held for as long as this shell uses the profile.
     _profile: Option<File>,
 }
@@ -56,12 +55,12 @@ impl Process {
         let socket =
             std::env::temp_dir().join(format!("browser-engine-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket)?;
+        let listener = Listener::bind(&socket)?;
         let mut command = Command::new(engine_binary());
         // The engine receives the listening socket as standard input, which
         // keeps its stdout and stderr free for logs. Connections made before
         // it is ready wait in the socket's queue.
-        command.stdin(Stdio::from(OwnedFd::from(listener)));
+        command.stdin(local_socket::listener_as_stdin(listener)?);
 
         let (directory, lock) = profile();
         command.arg(format!("--profile={}", directory.display()));
@@ -69,7 +68,7 @@ impl Process {
             command.arg("--ephemeral");
         }
         let child = command.spawn()?;
-        let lifeline = UnixStream::connect(&socket)?;
+        let lifeline = Stream::connect(&socket)?;
         Ok(Self {
             child,
             socket,
@@ -80,7 +79,7 @@ impl Process {
 
     /// Opens a connection for a new view, starting the engine process if it
     /// is not running. Returns the connection and the process's id.
-    fn connect() -> io::Result<(UnixStream, u32)> {
+    fn connect() -> io::Result<(Stream, u32)> {
         let mut process = PROCESS.lock().map_err(|_| io::Error::other("poisoned"))?;
         // An engine that has ended (it crashed, or was killed) is replaced.
         if let Some(running) = process.as_mut()
@@ -92,7 +91,7 @@ impl Process {
             Some(running) => running,
             None => process.insert(Self::start()?),
         };
-        Ok((UnixStream::connect(&running.socket)?, running.child.id()))
+        Ok((Stream::connect(&running.socket)?, running.child.id()))
     }
 }
 
@@ -238,19 +237,25 @@ impl Drop for Engine {
     }
 }
 
-/// Finds the engine's program: an explicit override, then next to the
-/// shell's own executable (an installed layout), then the development build
-/// directory. Chromium only runs from inside its app bundle, which
-/// `engines/chromium/bundle.sh` assembles.
+/// Finds the engine's program: an explicit override, then beside the shell's
+/// own executable (an installed layout), then the development build
+/// directory. Chromium only runs with its files laid out around it, which
+/// `engines/chromium/bundle.sh` does.
 fn engine_binary() -> PathBuf {
-    const BUNDLED: &str = "browser-chromium.app/Contents/MacOS/browser-chromium";
+    const BUNDLED: &str = if cfg!(target_os = "macos") {
+        "browser-chromium.app/Contents/MacOS/browser-chromium"
+    } else if cfg!(windows) {
+        "chromium/browser-chromium.exe"
+    } else {
+        "chromium/browser-chromium"
+    };
     if let Some(path) = std::env::var_os("BROWSER_ENGINE_BIN") {
         return path.into();
     }
     if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name(BUNDLED);
-        if sibling.exists() {
-            return sibling;
+        let beside = exe.with_file_name(BUNDLED);
+        if beside.exists() {
+            return beside;
         }
     }
     let profile = if cfg!(debug_assertions) {

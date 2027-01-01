@@ -19,8 +19,9 @@ What is not there yet, or is there only in part. The numbers an app or page is h
 - The engine process itself (`browser-chromium`) is not sandboxed: it holds the network, the profile and the GPU, as Chromium's browser process does in any browser built on it.
 - Chromium paints in software and each frame is copied once into the surface the shell shows. Painting on the GPU straight into a shared surface is not built.
 - Pages cannot print or show their own alerts (`alert`, `confirm`, `prompt`), and a page asking where to save a file is refused. A page's own cursor image is not shown, only the standard shapes. The menu of the other mouse button has no "save image", "save link" or spelling suggestions.
-- The engine builds and runs on macOS only so far. App processes are sandboxed on macOS only; on other platforms they say so on standard error and run unconfined.
-- GPU surface sharing is macOS only; other platforms would use the slow pixel path and have not been built.
+- There are packages for x86-64 on Linux and Windows and for Apple silicon on macOS, not for other processors. They are not signed by a known developer, and the browser does not update itself.
+- Frames are shared as GPU surfaces on macOS only. On Linux and Windows each frame's pixels go over the connection to the shell.
+- On Linux, app processes need a kernel with seccomp, which all common distributions have. Landlock (Linux 5.13 and later) is a second layer there, and is left out on older kernels.
 
 ## The app platform
 

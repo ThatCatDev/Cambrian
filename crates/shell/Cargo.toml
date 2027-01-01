@@ -22,6 +22,8 @@ name = "browser-doc"
 path = "src/bin/browser-doc.rs"
 
 [dependencies]
+local-socket.workspace = true
+sandbox.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 engine-ipc.workspace = true
@@ -29,9 +31,15 @@ platform-render.workspace = true
 design.workspace = true
 platform-host.workspace = true
 ureq.workspace = true
+dirs.workspace = true
+getrandom = "0.4"
 futures.workspace = true
 image.workspace = true
 smallvec.workspace = true
+
+# Puts the browser's picture into the program on Windows.
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
@@ -40,3 +48,14 @@ gpui = { workspace = true, features = ["test-support"] }
 surface-share.workspace = true
 objc2.workspace = true
 objc2-core-foundation.workspace = true
+
+# Reads the browser's own picture.
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { workspace = true, features = ["png"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.180"
+seccompiler = "0.5"

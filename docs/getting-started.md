@@ -181,7 +181,7 @@ The Go library that does the connections and sessions for you is described in [`
 
 ## Looking inside a page
 
-`cmd-alt-i` opens the developer tools on any of these pages. The Tree pane shows the nodes and their styles, the Console shows what went wrong, and for a live page the Console's *Stream* button lists every change the server sent beside every event the page posted. The [README](developer-tools.md) lists everything the tools do.
+`ctrl-shift-i` (`cmd-alt-i` on macOS) opens the developer tools on any of these pages. The Tree pane shows the nodes and their styles, the Console shows what went wrong, and for a live page the Console's *Stream* button lists every change the server sent beside every event the page posted. The [README](developer-tools.md) lists everything the tools do.
 
 ## Where to go next
 

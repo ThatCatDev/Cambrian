@@ -324,9 +324,11 @@ impl Browser {
                     rows.push(match total {
                         0 => nothing(
                             "No bookmarks yet",
-                            "The pages you mark are kept here. To mark the page you are on, \
-                             press the star in the address, or ⌘D."
-                                .to_owned(),
+                            format!(
+                                "The pages you mark are kept here. To mark the page you are on, \
+                                 press the star in the address, or {}.",
+                                design::keys("⌘D", "Ctrl+D")
+                            ),
                         ),
                         _ => nothing(
                             "No matches",

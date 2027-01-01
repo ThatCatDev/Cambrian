@@ -1,4 +1,6 @@
 target/
 .DS_Store
 examples/dist/
+/dist/
 examples/counter-go/build/
+__pycache__/

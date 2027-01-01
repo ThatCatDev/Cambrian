@@ -92,4 +92,5 @@
   <text x="552" y="406" fill="#4a5058" font-size="11">these two, so they agree.</text>
   <text x="552" y="430" fill="#4a5058" font-size="11">platform-host uses engine-ipc</text>
   <text x="552" y="444" fill="#4a5058" font-size="11">too, for how it sends messages.</text>
+<text x="24" y="475" fill="#6b7076" font-size="11">Not drawn: local-socket, the connections between processes, which the shell, platform-host, sandbox and the engine use.</text>
 </svg>

@@ -3,10 +3,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -15,6 +13,7 @@ use std::time::{Duration, Instant};
 use engine_ipc::{
     FromEngine, LoadStatus, MouseButton, OpenView, ToEngine, read_message, write_message,
 };
+use local_socket::{Listener, Stream};
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 300;
@@ -26,6 +25,13 @@ const INDEX: &str = r#"<!doctype html><title>Probe index</title>
 <a href="/second">go</a><div></div>"#;
 const SECOND: &str = r#"<!doctype html><title>Probe second</title>
 <style>body{margin:0;background:#0f0}</style>"#;
+
+/// A field that puts what it holds in the page's title.
+const EDITS: &str = r#"<!doctype html><title>text:</title>
+<body style="background: #00ff00"><textarea autofocus
+oninput="document.title = 'text:' + this.value"
+onkeydown="this.pressed = event.code"
+onblur="document.title = 'pressed:' + this.pressed"></textarea>"#;
 
 /// What the engine has reported so far.
 #[derive(Debug, Default)]
@@ -122,7 +128,7 @@ struct Process {
     socket: PathBuf,
     profile: PathBuf,
     /// The engine ends when this closes.
-    lifeline: Mutex<Option<UnixStream>>,
+    lifeline: Mutex<Option<Stream>>,
 }
 
 impl Process {
@@ -135,15 +141,15 @@ impl Process {
         );
         let socket = std::env::temp_dir().join(format!("{name}.sock"));
         let profile = std::env::temp_dir().join(name);
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = Listener::bind(&socket).unwrap();
         let child = Command::new(engine_program())
             .arg(format!("--profile={}", profile.display()))
             .arg("--ephemeral")
             .arg(format!("--downloads={}", profile.join("saved").display()))
-            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .stdin(local_socket::listener_as_stdin(listener).unwrap())
             .spawn()
             .unwrap();
-        let lifeline = UnixStream::connect(&socket).unwrap();
+        let lifeline = Stream::connect(&socket).unwrap();
         Arc::new(Self {
             child: Mutex::new(child),
             socket,
@@ -189,7 +195,7 @@ impl Drop for Process {
 /// A view in an engine process.
 struct Engine {
     process: Arc<Process>,
-    socket: UnixStream,
+    socket: Stream,
     messages: Receiver<(FromEngine, Vec<u8>)>,
     state: State,
 }
@@ -202,7 +208,7 @@ impl Engine {
 
     /// Another view in a running engine process.
     fn open(process: &Arc<Process>, surface_service: Option<&str>) -> Self {
-        let mut ours = UnixStream::connect(&process.socket).unwrap();
+        let mut ours = Stream::connect(&process.socket).unwrap();
         let open = OpenView {
             surface_service: surface_service.map(str::to_owned),
         };
@@ -320,13 +326,17 @@ impl Engine {
     }
 }
 
-/// The engine inside its app bundle, which `bundle.sh` assembles: Chromium
-/// will not start from the bare program Cargo builds.
+/// The engine as `bundle.sh` lays it out: Chromium will not start from the
+/// bare program Cargo builds.
 fn engine_program() -> std::path::PathBuf {
     let built = std::path::Path::new(env!("CARGO_BIN_EXE_browser-chromium"));
-    let bundled = built
-        .with_file_name("browser-chromium.app")
-        .join("Contents/MacOS/browser-chromium");
+    let bundled = built.with_file_name(if cfg!(target_os = "macos") {
+        "browser-chromium.app/Contents/MacOS/browser-chromium"
+    } else if cfg!(windows) {
+        "chromium/browser-chromium.exe"
+    } else {
+        "chromium/browser-chromium"
+    });
     assert!(
         bundled.exists(),
         "run engines/chromium/bundle.sh first: {} is missing",
@@ -381,6 +391,7 @@ fn respond(mut stream: TcpStream) {
         Some("/links-to-app") => LINKS_TO_APP,
         Some("/basics") => BASICS,
         Some("/file.bin") => FILE,
+        Some("/edits") => EDITS,
         _ => "",
     };
     let status = if body.is_empty() {
@@ -657,12 +668,12 @@ fn measures_frame_rate() {
 
 /// A page that names a colour for the browser, and changes it when asked.
 const COLOURED: &str = r##"<!doctype html><meta name="theme-color" content="#e8552d">
-<title>Coloured</title><body style="margin:0;height:100vh" onclick="document.querySelector('meta').content='rebeccapurple'">x"##;
+<title>Coloured</title><body style="margin:0;height:100vh;background:#0f0" onclick="document.querySelector('meta').content='rebeccapurple'">x"##;
 
 /// A page that plays a tone, made on the spot, while it is pressed on an
 /// odd number of times.
 const SOUNDS: &str = r#"<!doctype html><title>Sounds</title>
-<body style="margin:0;height:100vh">x<script>
+<body style="margin:0;height:100vh;background:#0f0"><script>
 const rate = 8000, seconds = 30, count = rate * seconds;
 const bytes = new DataView(new ArrayBuffer(44 + count));
 const word = (at, text) => [...text].forEach((c, i) => bytes.setUint8(at + i, c.charCodeAt(0)));
@@ -692,7 +703,9 @@ fn says_when_a_page_makes_a_sound_and_when_it_stops() {
     engine.send(ToEngine::Navigate {
         url: format!("{base}/sounds"),
     });
-    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 255, 0])
+    });
     assert!(engine.state.sounds.is_empty());
 
     let press = |engine: &mut Engine| {
@@ -740,8 +753,11 @@ fn reports_the_colour_a_page_names_and_when_it_changes() {
     engine.wait_until("the page's colour", |state| !state.colours.is_empty());
     assert_eq!(engine.state.colours, [Some((232, 85, 45))]);
 
-    // The page changes what it names, and the engine says so.
-    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    // The page changes what it names, and the engine says so. A press counts
+    // only once the page itself is painted, and not the empty view before it.
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 255, 0])
+    });
     engine.send(ToEngine::MouseMove { x: 100.0, y: 100.0 });
     for down in [true, false] {
         engine.send(ToEngine::MouseButton {
@@ -786,7 +802,9 @@ fn reports_the_icon_and_hands_new_views_to_the_shell() {
 
     // A link that opens a new view becomes a request for a new tab, and the
     // page that asked stays where it is.
-    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 0, 255])
+    });
     engine.send(ToEngine::MouseMove { x: 200.0, y: 50.0 });
     engine.send(ToEngine::MouseButton {
         x: 200.0,
@@ -897,9 +915,92 @@ fn does_what_pages_expect_of_a_browser() {
             .any(|(_, _, state)| *state == DownloadState::Complete)
     });
     let (path, received, _) = engine.state.downloads.last().unwrap().clone();
-    assert!(path.ends_with("/saved/probe.bin"), "{path}");
+    assert!(
+        std::path::Path::new(&path).ends_with("saved/probe.bin"),
+        "{path}"
+    );
     assert_eq!(received as usize, FILE.len());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+}
+
+#[test]
+fn edits_with_the_systems_own_shortcuts() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(None);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/edits"),
+    });
+    engine.wait_until("the page to load", |state| {
+        // Chromium takes no input for a page it has not painted yet.
+        state.top_left == Some([0, 255, 0])
+            && state.title.as_deref() == Some("text:")
+            && state.load_status == Some(LoadStatus::Complete)
+    });
+    // Into the field, as somebody about to type would press it.
+    for down in [true, false] {
+        engine.send(ToEngine::MouseButton {
+            x: 30.0,
+            y: 20.0,
+            button: MouseButton::Primary,
+            down,
+        });
+    }
+    let typed = engine_ipc::Modifiers::default();
+    let command = engine_ipc::Modifiers {
+        meta: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..typed
+    };
+    let press = |engine: &mut Engine, key: &str, modifiers| {
+        for down in [true, false] {
+            let key = engine_ipc::Key::Character(key.into());
+            engine.send(ToEngine::Key {
+                key,
+                modifiers,
+                down,
+            });
+        }
+    };
+    let holds = |engine: &mut Engine, text: &str| {
+        let title = format!("text:{text}");
+        engine.wait_until(&title, |state| state.title.as_deref() == Some(&title));
+    };
+    press(&mut engine, "h", typed);
+    press(&mut engine, "i", typed);
+    holds(&mut engine, "hi");
+    press(&mut engine, "a", command);
+    press(&mut engine, "x", command);
+    holds(&mut engine, "");
+    press(&mut engine, "v", command);
+    press(&mut engine, "v", command);
+    holds(&mut engine, "hihi");
+    press(&mut engine, "z", command);
+    holds(&mut engine, "hi");
+    // Letters that no key of a plain keyboard types.
+    press(&mut engine, "é", typed);
+    press(&mut engine, "日", typed);
+    holds(&mut engine, "hié日");
+
+    // The page is told which key it was, by its place on the keyboard.
+    press(&mut engine, "k", typed);
+    holds(&mut engine, "hié日k");
+    for down in [true, false] {
+        engine.send(ToEngine::MouseButton {
+            x: 300.0,
+            y: 200.0,
+            button: MouseButton::Primary,
+            down,
+        });
+    }
+    engine.wait_until("the key's place", |state| {
+        state.title.as_deref() == Some("pressed:KeyK")
+    });
 }
 
 #[test]
@@ -936,7 +1037,8 @@ fn asks_the_shell_before_granting_a_permission() {
         });
         let (id, feature) = engine.state.permission_requests[0];
         assert_eq!(feature, engine_ipc::Permission::Notifications);
-        // The page is still waiting.
+        // The page is still waiting. Its title may arrive after its request.
+        engine.wait_until("the page's title", |state| state.title.is_some());
         assert_eq!(engine.state.title.as_deref(), Some("Probe asking"));
 
         engine.send(ToEngine::PermissionResponse { id, allow });
@@ -982,7 +1084,7 @@ fn reports_a_link_that_leads_to_an_app() {
         url: format!("{base}/links-to-app"),
     });
     engine.wait_until("the page to load", |state| {
-        state.top_left.is_some() && state.load_status == Some(LoadStatus::Complete)
+        state.top_left == Some([0, 0, 255]) && state.load_status == Some(LoadStatus::Complete)
     });
     // An ordinary page is not reported as an app.
     assert_eq!(engine.state.app_documents, [] as [&str; 0]);
@@ -1014,39 +1116,62 @@ fn reports_a_link_that_leads_to_an_app() {
     assert_eq!(engine.state.history, Some((0, 1, linking)));
 }
 
-/// The processes `parent` has started.
-fn children_of(parent: u32) -> Vec<u32> {
-    let output = Command::new("/usr/bin/pgrep")
-        .args(["-P", &parent.to_string()])
-        .output()
-        .expect("pgrep should run");
-    let listed = String::from_utf8_lossy(&output.stdout);
-    listed
+/// A process as the system lists it.
+#[derive(Clone)]
+struct Listed {
+    id: u32,
+    parent: u32,
+    command_line: String,
+}
+
+/// Every process there is.
+fn processes() -> Vec<Listed> {
+    let output = if cfg!(windows) {
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(
+                "Get-CimInstance Win32_Process | ForEach-Object { \
+                 \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }",
+            )
+            .output()
+    } else {
+        Command::new("ps")
+            .args(["-axww", "-o", "pid=,ppid=,command="])
+            .output()
+    };
+    let output = output.expect("the processes should be listed");
+    let listed: Vec<Listed> = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|line| line.trim().parse().ok())
+        .filter_map(|line| {
+            let (id, rest) = line.trim_start().split_once(' ')?;
+            let (parent, command_line) = rest.trim_start().split_once(' ')?;
+            Some(Listed {
+                id: id.parse().ok()?,
+                parent: parent.parse().ok()?,
+                command_line: command_line.to_owned(),
+            })
+        })
+        .collect();
+    // None at all would look as if every process had ended.
+    assert!(
+        output.status.success() && !listed.is_empty(),
+        "the processes were not listed, {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    listed
+}
+
+/// The processes of `all` that `parent` has started, and those they have: on
+/// Linux a renderer is started by a helper of Chromium's.
+fn children_of(parent: u32, all: &[Listed]) -> Vec<Listed> {
+    all.iter()
+        .filter(|process| process.parent == parent && process.id != parent)
+        .flat_map(|child| [vec![child.clone()], children_of(child.id, all)].concat())
         .collect()
 }
 
-fn is_running(process: u32) -> bool {
-    let status = Command::new("/bin/kill")
-        .args(["-0", &process.to_string()])
-        .output();
-    status.is_ok_and(|output| output.status.success())
-}
-
-/// Whether the kernel is confining the process.
-#[cfg(target_os = "macos")]
-fn is_sandboxed(process: u32) -> bool {
-    unsafe extern "C" {
-        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
-    }
-    // SAFETY: with no operation named, the call only reads whether the
-    // process has a sandbox.
-    unsafe { sandbox_check(process as i32, std::ptr::null(), 0) == 1 }
-}
-
 #[test]
-#[cfg(target_os = "macos")]
 fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     let base = serve_pages();
     let mut engine = Engine::spawn(None);
@@ -1066,44 +1191,74 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     // The page was loaded and painted, so its scripts and layout ran: in a
     // renderer process of Chromium's, which the kernel confines.
     let engine_process = engine.process.id();
-    let content = children_of(engine_process);
-    let command_line = |process: u32| {
-        let listed = Command::new("/bin/ps")
-            .args(["-o", "command=", "-p", &process.to_string()])
-            .output()
-            .expect("ps should run");
-        String::from_utf8_lossy(&listed.stdout).into_owned()
+    let all = processes();
+    let content = children_of(engine_process, &all);
+    // On Linux a renderer is a copy of Chromium's helper and keeps its
+    // command line: it is what the confined helper has started and has
+    // started nothing itself.
+    let renderers: Vec<u32> = if cfg!(target_os = "linux") {
+        let helper = content
+            .iter()
+            .find(|process| {
+                let line = &process.command_line;
+                line.contains("--type=zygote") && !line.contains("--no-zygote-sandbox")
+            })
+            .expect("the confined helper");
+        let started = children_of(helper.id, &all).into_iter();
+        started
+            .filter(|process| children_of(process.id, &all).is_empty())
+            .map(|process| process.id)
+            .collect()
+    } else {
+        let started = content.iter();
+        started
+            .filter(|process| process.command_line.contains("--type=renderer"))
+            .map(|process| process.id)
+            .collect()
     };
-    let renderers: Vec<u32> = content
-        .iter()
-        .copied()
-        .filter(|process| command_line(*process).contains("--type=renderer"))
-        .collect();
     assert!(
         !renderers.is_empty(),
         "the page should have a process of its own"
     );
     for process in &renderers {
         assert!(
-            is_sandboxed(*process),
+            sandbox::is_confined(*process) == Some(true),
             "renderer process {process} is not confined"
         );
     }
 
     // The engine itself holds the network and the screen, and is not.
-    assert!(!is_sandboxed(engine_process));
+    assert!(sandbox::is_confined(engine_process) == Some(false));
 
     // Killed outright, as the shell does when a tab closes, the engine takes
     // its content processes with it.
     engine.process.kill();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while content.iter().any(|process| is_running(*process)) {
+    let lives = |now: &[Listed]| {
+        now.iter()
+            .any(|process| content.iter().any(|known| known.id == process.id))
+    };
+    while lives(&processes()) {
         assert!(
             Instant::now() < deadline,
             "content processes outlived the engine"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Every file under a directory, if there is one.
+fn files_under(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(listed) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let paths = listed.flatten().map(|entry| entry.path());
+    paths
+        .flat_map(|path| match path.is_dir() {
+            true => files_under(&path),
+            false => vec![path],
+        })
+        .collect()
 }
 
 /// Every tab is a view in the one engine process, so what a site keeps in
@@ -1144,5 +1299,9 @@ fn views_share_what_sites_keep_and_close_apart() {
     // When the shell goes, so does the engine, and the profile it was told
     // was only for this run.
     assert!(process.ends_when_let_go(), "the engine outlived the shell");
-    assert!(!process.profile.exists(), "the profile was left behind");
+    let left = files_under(&process.profile);
+    assert!(
+        !process.profile.exists(),
+        "the profile was left behind, with {left:?}"
+    );
 }

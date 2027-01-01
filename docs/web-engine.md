@@ -32,9 +32,9 @@ flowchart LR
 ```
 
 - **One engine process for every tab.** Chromium allows one process per profile, and the profile is what makes a site you signed in to in one tab signed in in the next.
-- **One connection per tab.** The shell creates a listening Unix socket and gives it to the engine as its standard input. Each tab connects and sends `OpenView` first.
+- **One connection per tab.** The shell creates a listening socket (a Unix domain socket, which Windows has too) and gives it to the engine as its standard input. Each tab connects and sends `OpenView` first.
 - **The lifeline.** The first connection is never used for messages. When it closes, the shell has gone, and the engine exits. No engine is left behind if the shell crashes.
-- **The profile** lives in `~/Library/Application Support/browser/chromium`. A second browser running at the same time cannot share it and gets a temporary one.
+- **The profile** lives in `browser/chromium` among the user's own data ([where that is](#the-profile-and-how-fast-it-paints)). A second browser running at the same time cannot share it and gets a temporary one.
 
 ## What goes over a connection
 
@@ -83,7 +83,7 @@ flowchart LR
     layer --> screen([Screen])
 ```
 
-On macOS the engine copies each frame into an IOSurface and passes the shell a right to it over a Mach port, so the pixels are not sent through the socket. The shell only accepts surfaces from the engine process it started. Where there is no surface service (tests, other systems) the pixels go over the connection instead.
+On macOS the engine copies each frame into an IOSurface and passes the shell a right to it over a Mach port, so the pixels are not sent through the socket. The shell only accepts surfaces from the engine process it started. Where there is no surface service (Linux, Windows, and some tests) the pixels go over the connection instead.
 
 Chromium paints in software here, and each frame is copied once. Painting on the GPU straight into a shared surface is not built.
 
@@ -115,6 +115,6 @@ Printing and a page's own alerts are not carried yet. See [Current limits](limit
 
 ## The profile, and how fast it paints
 
-The web engine is a separate workspace and process. One `browser-chromium` process serves every tab, because Chromium keeps one profile (cookies, cache, what sites have stored) and allows one process to a profile: a site signed in to in one tab is signed in to in the next, and stays so between runs. The shell starts it with a listening Unix socket as its standard input and opens one connection for each tab's view; input goes out and page state comes back over it. The first connection carries nothing: it is how the engine knows the shell is still there. The profile is kept in `~/Library/Application Support/browser/chromium` (`BROWSER_PROFILE_DIR` names another). A second browser running at the same time cannot share it and gets one of its own that lasts only as long as it runs.
+The web engine is a separate workspace and process. One `browser-chromium` process serves every tab, because Chromium keeps one profile (cookies, cache, what sites have stored) and allows one process to a profile: a site signed in to in one tab is signed in to in the next, and stays so between runs. The shell starts it with a listening socket as its standard input and opens one connection for each tab's view; input goes out and page state comes back over it. The first connection carries nothing: it is how the engine knows the shell is still there. The profile is kept in `browser/chromium` under the system's folder for a user's data (`~/.local/share` on Linux, `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows; `BROWSER_PROFILE_DIR` names another). A second browser running at the same time cannot share it and gets one of its own that lasts only as long as it runs.
 
-Chromium paints each view off screen. On macOS the engine copies every frame into a surface it hands to the shell as a Mach port right, and the shell puts it on screen; the shell only accepts surfaces from the engine process it started. Without a surface service (other platforms, and the tests' pixel mode) each frame's pixels go over the connection. At a 2200x1420 page, debug build, a full-page animation runs at 60 frames per second either way, which is the rate Chromium is asked to paint at (`cargo test --test probe -- --ignored --nocapture` in `engines/chromium`).
+Chromium paints each view off screen. On macOS the engine copies every frame into a surface it hands to the shell as a Mach port right, and the shell puts it on screen; the shell only accepts surfaces from the engine process it started. Without a surface service (Linux, Windows, and the tests' pixel mode) each frame's pixels go over the connection. At a 2200x1420 page, debug build, a full-page animation runs at 60 frames per second either way, which is the rate Chromium is asked to paint at (`cargo test --test probe -- --ignored --nocapture` in `engines/chromium`).

@@ -30,7 +30,8 @@ Code from the internet only ever runs in the two sandboxed kinds: Chromium's ren
 | `crates/platform-host` | Runs apps (Wasmtime) on top of `platform-core`, which it passes on. The body of `browser-app`. |
 | `crates/platform-render` | Draws a tree with GPUI in the shell, and sends events back. Also the developer tools. |
 | `crates/guest-sdk-rust` | `browser-ui`: the library apps written in Rust use. Compiled into the app, not the browser. |
-| `crates/sandbox` | Applies the operating system's sandbox to a process (macOS so far). |
+| `crates/sandbox` | Starts a process confined by the operating system: Linux, macOS and Windows each have their own way. |
+| `crates/local-socket` | Connections between processes of one computer, and handing one to a process as it starts. |
 | `crates/design` | The browser's own look: colours, sizes and the parts its bar and screens are made of. |
 | `crates/gallery` | A program that shows every part of `design` by itself, in each of its states. |
 

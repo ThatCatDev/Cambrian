@@ -17,6 +17,7 @@ The top-level `README.md` is the short introduction. These pages are the rest: t
 | [Security](security.md) | What is sandboxed, what is trusted, and where each check happens. |
 | [Developer tools](developer-tools.md) | Every pane, the options that go with them, the debugging port and LLDB. |
 | [Building and running](building.md) | What to install, the examples, shortcuts, the design system's gallery, the tests. |
+| [Releasing](releasing.md) | How a version is built, tried and published for each system. |
 | [Current limits](limits.md) | What is not there yet. |
 | [In other browsers](other-browsers.md) | Documents, live pages, apps and the developer tools in a browser that is not Cambrian: the browser's own core as WebAssembly, and what differs. |
 | [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, and what it keeps on disk. |
