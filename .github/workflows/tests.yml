@@ -1,0 +1,110 @@
+# Runs the checks that CONTRIBUTING.md asks for before a change is sent. The
+# browser runs on macOS only so far, so its tests run there. The Linux job
+# compiles the code without running it, to keep a later port within reach.
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Formatting and clippy
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - name: Formatting of the web engine
+        run: cargo fmt --check
+        working-directory: engines/chromium
+      - name: Formatting of the page for other browsers
+        run: cargo fmt --all --check
+        working-directory: web
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  workspace:
+    name: Workspace tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      # The tests that build the Go counter are ignored by default, because
+      # they need these tools.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+      - run: brew install tinygo-org/tools/tinygo wasm-tools
+      - name: Go counter tests
+        run: cargo test -p platform-host --locked -- --ignored
+
+  engine:
+    name: Web engine tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/chromium
+      # Cargo.lock pins the bindings, and the bindings pin Chromium.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: brew install cmake ninja
+      - run: engines/chromium/bundle.sh
+      - run: cargo test --locked
+        working-directory: engines/chromium
+
+  web:
+    name: Tests of the page for other browsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: web
+      - run: cargo test --workspace --locked
+        working-directory: web
+      - run: web/build.sh
+
+  go:
+    name: Go example tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+      - run: go vet ./... && go test ./...
+        working-directory: examples/live-go
+
+  linux:
+    name: Linux compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
