@@ -172,11 +172,18 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: cambrian-macos
           path: dist
-      - run: .github/scripts/attach-assets.sh dist/cambrian-macos-arm64.zip
+      # Its checksum goes in a file of its own: SHA256SUMS is already
+      # published, and a published file is not replaced. A file this job
+      # uploaded before is left as it is, so the job can be run again.
+      - name: Upload the package and its checksum
+        working-directory: dist
+        run: |
+          sha256sum cambrian-macos-arm64.zip > cambrian-macos-arm64.zip.sha256
+          had=$(gh release view "$VERSION" --json assets --jq '.assets[].name')
+          for file in cambrian-macos-arm64.zip cambrian-macos-arm64.zip.sha256; do
+            grep -Fxq "$file" <<< "$had" || gh release upload "$VERSION" "$file"
+          done

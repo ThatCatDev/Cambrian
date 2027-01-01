@@ -56,7 +56,7 @@ Below 1.0 a breaking change raises the minor number, because a rule in `.release
 
 ## macOS
 
-A release does not wait for macOS, because GitHub is often short of macOS machines. The same run builds and tests the browser there too (`macos.yml`). When that succeeds, the last job adds the package to the published release and its checksum to `SHA256SUMS` (`.github/scripts/attach-assets.sh`). When it fails or never gets a machine, the release stays without a macOS package; **Re-run failed jobs** builds it again.
+A release does not wait for macOS, because GitHub is often short of macOS machines. The same run builds and tests the browser there too (`macos.yml`). When that succeeds, the last job adds the package to the published release, with its checksum in a file of its own, `cambrian-macos-arm64.zip.sha256`: `SHA256SUMS` lists the Linux and Windows packages alone. When the build fails or never gets a machine, the release stays without a macOS package; **Re-run failed jobs** builds it again.
 
 The package is signed without a name, which is enough for a Mac to run it and not enough for macOS to trust it: the user has to allow it once. Signing it properly takes an Apple Developer account.
 
