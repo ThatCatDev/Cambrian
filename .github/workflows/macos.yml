@@ -99,12 +99,7 @@ jobs:
       - run: packaging/package.sh "$VERSION"
         env:
           VERSION: ${{ inputs.version }}
-      - name: Start the package
-        env:
-          VERSION: ${{ inputs.version || 'development build' }}
-        run: |
-          ditto -x -k dist/cambrian-macos-arm64.zip "$RUNNER_TEMP"
-          packaging/smoke.py "$RUNNER_TEMP/Cambrian.app/Contents/MacOS/cambrian" "$VERSION"
+      # Before it is started, so that one that does not start can be looked at.
       - uses: actions/upload-artifact@v4
         with:
           name: cambrian-macos
@@ -112,3 +107,9 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+      - name: Start the package
+        env:
+          VERSION: ${{ inputs.version || 'development build' }}
+        run: |
+          ditto -x -k dist/cambrian-macos-arm64.zip "$RUNNER_TEMP"
+          packaging/smoke.py "$RUNNER_TEMP/Cambrian.app/Contents/MacOS/cambrian" "$VERSION"

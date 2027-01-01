@@ -25,10 +25,12 @@ PAGE = b"<!doctype html><title>Smoke</title><script>fetch('/ran')</script>It run
 DOCUMENT = b'document 1\n\ncolumn {\n    "It runs."\n}\n'
 ran = threading.Event()
 document_sent = threading.Event()
+requests = []
 
 
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        requests.append(f"{self.command} {self.path}")
         document = self.path.startswith("/document")
         if self.path == "/ran":
             ran.set()
@@ -62,7 +64,14 @@ def process_names():
 def fail(why, log):
     log.flush()
     log.seek(0)
-    sys.exit(f"{why}\n--- the browser's log:\n{log.read().decode(errors='replace')[-6000:]}")
+    said = log.read().decode(errors="replace")[-6000:]
+    ours = [line for line in process_names().splitlines() if "browser-" in line or "cambrian" in line]
+    sys.exit(
+        "\n".join(
+            [why, "--- what it asked for:", *requests, "--- its processes:", *ours]
+            + ["--- its log:", said]
+        )
+    )
 
 
 def open_address(program, address, until, what):
