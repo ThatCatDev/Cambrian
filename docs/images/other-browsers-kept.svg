@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>An app is taken apart once in another browser and kept under its hash</title>
+  <rect width="760" height="330" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">Taken apart once, then kept</text>
+  <text x="24" y="50" fill="#6b7076">The file is the one Cambrian loads. What the web browser can run is made of it in the page.</text>
+
+  <!-- row 1 -->
+  <text x="24" y="86" font-weight="700" fill="#1f2328">An app not met before</text>
+  <rect x="24" y="98" width="120" height="60" rx="8" fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5"/>
+  <text x="84" y="124" text-anchor="middle" font-weight="700" fill="#1f2328">The app</text>
+  <text x="84" y="142" text-anchor="middle" fill="#4a5058" font-size="12">a component</text>
+
+  <rect x="172" y="98" width="120" height="60" rx="8" fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5"/>
+  <text x="232" y="124" text-anchor="middle" font-weight="700" fill="#1f2328">Its SHA-256</text>
+  <text x="232" y="142" text-anchor="middle" fill="#4a5058" font-size="12">nothing kept</text>
+
+  <rect x="320" y="98" width="140" height="60" rx="8" fill="#fbf1dd" stroke="#e0a54a" stroke-width="1.5"/>
+  <text x="390" y="124" text-anchor="middle" font-weight="700" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">cambrian-apps.wasm</text>
+  <text x="390" y="142" text-anchor="middle" fill="#4a5058" font-size="12">takes it apart</text>
+
+  <rect x="488" y="98" width="120" height="60" rx="8" fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5"/>
+  <text x="548" y="124" text-anchor="middle" font-weight="700" fill="#1f2328">Modules</text>
+  <text x="548" y="142" text-anchor="middle" fill="#4a5058" font-size="12">and a script</text>
+
+  <rect x="636" y="98" width="100" height="60" rx="8" fill="#eaf4ec" stroke="#17692e" stroke-width="1.5"/>
+  <text x="686" y="124" text-anchor="middle" font-weight="700" fill="#1f2328">Running</text>
+  <text x="686" y="142" text-anchor="middle" fill="#4a5058" font-size="12">in its worker</text>
+
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M148,128H168M163,123l5,5l-5,5"/>
+    <path d="M296,128H316M311,123l5,5l-5,5"/>
+    <path d="M464,128H484M479,123l5,5l-5,5"/>
+    <path d="M612,128H632M627,123l5,5l-5,5"/>
+  </g>
+
+  <!-- the cache -->
+  <rect x="320" y="186" width="288" height="40" rx="8" fill="#1f2328"/>
+  <text x="464" y="211" text-anchor="middle" fill="#ffffff" font-weight="700">Cache Storage, under the hash</text>
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M548,158V180M543,175l5,5l5,-5"/>
+    <path d="M360,226V258M355,253l5,5l5,-5"/>
+  </g>
+  <text x="558" y="174" fill="#3b5fb0" font-size="11">kept</text>
+  <text x="370" y="246" fill="#3b5fb0" font-size="11">read back</text>
+
+  <!-- row 2 -->
+  <text x="24" y="252" font-weight="700" fill="#1f2328">The same app again</text>
+  <rect x="24" y="264" width="120" height="48" rx="8" fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5"/>
+  <text x="84" y="293" text-anchor="middle" font-weight="700" fill="#1f2328">The app</text>
+  <rect x="172" y="264" width="120" height="48" rx="8" fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5"/>
+  <text x="232" y="285" text-anchor="middle" font-weight="700" fill="#1f2328">Its SHA-256</text>
+  <text x="232" y="302" text-anchor="middle" fill="#4a5058" font-size="12">found</text>
+  <rect x="320" y="264" width="140" height="48" rx="8" fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5"/>
+  <text x="390" y="285" text-anchor="middle" font-weight="700" fill="#1f2328">Modules</text>
+  <text x="390" y="302" text-anchor="middle" fill="#4a5058" font-size="12">and a script</text>
+  <rect x="488" y="264" width="120" height="48" rx="8" fill="#eaf4ec" stroke="#17692e" stroke-width="1.5"/>
+  <text x="548" y="285" text-anchor="middle" font-weight="700" fill="#1f2328">Running</text>
+  <text x="548" y="302" text-anchor="middle" fill="#4a5058" font-size="12">in its worker</text>
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M148,288H168M163,283l5,5l-5,5"/>
+    <path d="M296,288H316M311,283l5,5l-5,5"/>
+    <path d="M464,288H484M479,283l5,5l-5,5"/>
+  </g>
+  <text x="624" y="276" fill="#4a5058" font-size="12">At an address met</text>
+  <text x="624" y="292" fill="#4a5058" font-size="12">before, the tool is</text>
+  <text x="624" y="308" fill="#4a5058" font-size="12">not fetched at all.</text>
+</svg>
