@@ -1787,18 +1787,77 @@ fn texts_of(batch: Vec<Mutation>) -> Vec<String> {
         .collect()
 }
 
-/// Windows confines a process as it is created, so one that somebody else
-/// created has to notice. Elsewhere the process confines itself.
+/// A command that runs the app process where it cannot be confined: under a
+/// filter that keeps the kernel's own from being set.
+#[cfg(target_os = "linux")]
+fn unconfinable() -> Command {
+    use std::os::unix::process::CommandExt as _;
+
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule,
+    };
+
+    let sets_filter = SeccompCondition::new(
+        0,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::Eq,
+        libc::PR_SET_SECCOMP as u64,
+    )
+    .unwrap();
+    let filter = SeccompFilter::new(
+        [
+            (libc::SYS_seccomp, vec![]),
+            (
+                libc::SYS_prctl,
+                vec![SeccompRule::new(vec![sets_filter]).unwrap()],
+            ),
+        ]
+        .into(),
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EPERM as u32),
+        std::env::consts::ARCH.try_into().unwrap(),
+    );
+    let filter: BpfProgram = filter.unwrap().try_into().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_browser-app"));
+    // SAFETY: setting the filter makes system calls and nothing else.
+    unsafe {
+        command.pre_exec(move || {
+            seccompiler::apply_filter(&filter).map_err(|_| std::io::Error::last_os_error())
+        })
+    };
+    command
+}
+
+/// As above: a process that has a sandbox already cannot enter another.
+#[cfg(target_os = "macos")]
+fn unconfinable() -> Command {
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .args(["-p", "(version 1)(allow default)"])
+        .arg(env!("CARGO_BIN_EXE_browser-app"));
+    command
+}
+
+/// As above: Windows confines a process only as it is created, and this is
+/// not how the browser creates one.
 #[cfg(windows)]
+fn unconfinable() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_browser-app"))
+}
+
 #[test]
 fn refuses_to_run_unconfined() {
-    let (ours, theirs) = Stream::pair().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_browser-app"))
+    let (mut ours, theirs) = Stream::pair().unwrap();
+    let output = unconfinable()
         .stdin(local_socket::stream_as_stdin(theirs).unwrap())
         .output()
         .unwrap();
-    drop(ours);
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("without a sandbox"), "{said}");
+    assert!(said.contains("could not be confined"), "{said}");
+    // It said nothing to the browser either.
+    let mut answer = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut ours, &mut answer);
+    assert_eq!(answer, b"");
 }

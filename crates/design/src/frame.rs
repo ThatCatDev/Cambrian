@@ -24,7 +24,7 @@ pub fn without_title_bar(options: WindowOptions) -> WindowOptions {
             traffic_light_position: Some(gpui::point(px(20.0), px(13.0))),
             title: options.titlebar.and_then(|titlebar| titlebar.title),
         }),
-        // Linux alone asks this of a program.
+        // Linux alone asks this of a program; the others take no notice.
         window_decorations: Some(WindowDecorations::Client),
         ..options
     }

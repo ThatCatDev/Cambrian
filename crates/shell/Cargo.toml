@@ -55,3 +55,7 @@ image = { workspace = true, features = ["png"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.180"
+seccompiler = "0.5"

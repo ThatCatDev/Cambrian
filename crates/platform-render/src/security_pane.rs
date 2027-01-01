@@ -435,6 +435,6 @@ mod tests {
         ));
         assert!(said.contains("NOT confining"));
         let (fine, said) = confinement_said(&held(None, 1), true);
-        assert!(!fine && said.contains("WebAssembly alone"));
+        assert!(!fine && said.contains("could not be read"));
     }
 }

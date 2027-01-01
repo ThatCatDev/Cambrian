@@ -1,4 +1,5 @@
-//! The browser's picture: in the Dock on macOS, and on its windows on Linux.
+//! The browser's picture: in the Dock on macOS, and on its windows on Linux
+//! and Windows.
 //!
 //! A program started from an app bundle, a desktop entry or the Start menu
 //! gets its picture from there. The browser is also run as a bare program

@@ -163,42 +163,70 @@ fn named(key: NamedKey) -> (i32, i32, u16) {
     let native = if cfg!(target_os = "macos") {
         mac
     } else if cfg!(windows) {
-        key_message(scan)
+        scan
     } else {
         x11
     };
     (code, native, character)
 }
 
-/// A PC scan code as a key message on Windows carries it: pressed once, the
-/// code, and whether the key is one of the extended ones.
-fn key_message(scan: i32) -> i32 {
-    1 | (scan & 0xFF) << 16 | i32::from(scan > 0xFF) << 24
-}
-
 /// The code of the key that types `character` on a keyboard of this system
-/// laid out as in the United States, or 0. The page is told of it as the
-/// place of the key; what the key types is said separately.
+/// laid out as in the United States, or one that no key has. The page is
+/// told of it as the place of the key; what the key types is said separately.
 fn place_of(character: char) -> i32 {
-    // The rows of the keyboard, each with the scan code of its first key.
-    const ROWS: [(i32, &str, &str); 5] = [
-        (0x02, "1234567890-=", "!@#$%^&*()_+"),
-        (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
-        (0x1E, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
-        (0x2B, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
-        (0x39, " ", " "),
+    /// A row of the keyboard: what its keys type, without and with shift.
+    struct Row {
+        plain: &'static str,
+        shifted: &'static str,
+        /// The PC scan code of its first key. The others follow it.
+        scan: i32,
+        /// The codes its keys have on a Mac, which follow no order.
+        mac: &'static [i32],
+    }
+    const ROWS: [Row; 5] = [
+        Row {
+            plain: "1234567890-=",
+            shifted: "!@#$%^&*()_+",
+            scan: 0x02,
+            mac: &[18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24],
+        },
+        Row {
+            plain: "qwertyuiop[]",
+            shifted: "QWERTYUIOP{}",
+            scan: 0x10,
+            mac: &[12, 13, 14, 15, 17, 16, 32, 34, 31, 35, 33, 30],
+        },
+        Row {
+            plain: "asdfghjkl;'`",
+            shifted: "ASDFGHJKL:\"~",
+            scan: 0x1E,
+            mac: &[0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39, 50],
+        },
+        Row {
+            plain: "\\zxcvbnm,./",
+            shifted: "|ZXCVBNM<>?",
+            scan: 0x2B,
+            mac: &[42, 6, 7, 8, 9, 11, 45, 46, 43, 47, 44],
+        },
+        Row {
+            plain: " ",
+            shifted: " ",
+            scan: 0x39,
+            mac: &[49],
+        },
     ];
-    let scan = ROWS.iter().find_map(|(first, plain, shifted)| {
-        let along = |row: &str| row.chars().position(|typed| typed == character);
-        Some(first + along(plain).or_else(|| along(shifted))? as i32)
+    let found = ROWS.iter().find_map(|row| {
+        let along = |keys: &str| keys.chars().position(|typed| typed == character);
+        Some((row, along(row.plain).or_else(|| along(row.shifted))?))
     });
-    match scan {
-        // A Mac numbers its keys another way, and Chromium does without.
-        _ if cfg!(target_os = "macos") => 0,
+    match found {
+        // On a Mac, 0 is the key for A.
+        None if cfg!(target_os = "macos") => 0xFFFF,
         None => 0,
-        Some(scan) if cfg!(windows) => key_message(scan),
+        Some((row, along)) if cfg!(target_os = "macos") => row.mac[along],
+        Some((row, along)) if cfg!(windows) => row.scan + along as i32,
         // X11 numbers these keys as a PC does, from eight.
-        Some(scan) => scan + 8,
+        Some((row, along)) => row.scan + along as i32 + 8,
     }
 }
 
@@ -255,5 +283,21 @@ pub fn key_events(key: &Key, down: bool, modifiers: Modifiers) -> Vec<KeyEvent> 
             }
             events
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_has_one_place_whatever_shift_makes_it_type() {
+        assert_eq!(place_of('k'), place_of('K'));
+        assert_eq!(place_of('/'), place_of('?'));
+        assert_eq!(place_of('é'), place_of('日'));
+        let keys = "1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./ ";
+        let places: std::collections::HashSet<i32> = keys.chars().map(place_of).collect();
+        assert_eq!(places.len(), keys.len(), "two keys share a place");
+        assert!(!places.contains(&place_of('é')));
     }
 }

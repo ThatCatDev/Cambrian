@@ -24,7 +24,7 @@ sequenceDiagram
 
     S->>P: start, with one socket
     Note over P: close every other inherited file descriptor
-    Note over P: apply a deny-by-default sandbox profile to itself
+    Note over P: enter the operating system's sandbox
     Note over P: from here: no files, no connections, no new programs
     S->>P: Start (bytes from the internet)
     Note over P: only now is untrusted input read
@@ -43,7 +43,7 @@ Each operating system confines the process in its own way:
 | System | How |
 | --- | --- |
 | Linux | The process gives up, for good, every system call but those for memory, threads and the connection it has (seccomp), and every right to the file system (Landlock). |
-| macOS | The process enters a sandbox profile that denies everything but reading the system's libraries. |
+| macOS | The process enters a sandbox profile that denies everything except what running code takes: reading the system's libraries, random numbers and facts about the processor, and making code of its own. |
 | Windows | The browser starts the process in an app container that is granted nothing, so the user's files and the network do not admit it, and in a job that lets it start no other process and ends it with the browser. |
 
 A process that cannot be confined does not run: it says why on standard error and ends, and the tab says that the app stopped.

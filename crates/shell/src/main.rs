@@ -1540,9 +1540,8 @@ impl Browser {
             cx.notify();
         }
         // A link pressed with the command key held (control, but on a Mac), or
-        // with the middle
-        // button, opens in a tab behind this one, and the page hears
-        // nothing of the press.
+        // with the middle button, opens in a tab behind this one, and the
+        // page hears nothing of the press.
         let aside = button == MouseButton::Middle
             || (button == MouseButton::Left && window.modifiers().secondary(cx));
         if aside && let Some(link) = self.hovered_link(cx) {

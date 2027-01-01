@@ -34,7 +34,7 @@ flowchart LR
 - **One engine process for every tab.** Chromium allows one process per profile, and the profile is what makes a site you signed in to in one tab signed in in the next.
 - **One connection per tab.** The shell creates a listening socket (a Unix domain socket, which Windows has too) and gives it to the engine as its standard input. Each tab connects and sends `OpenView` first.
 - **The lifeline.** The first connection is never used for messages. When it closes, the shell has gone, and the engine exits. No engine is left behind if the shell crashes.
-- **The profile** lives in `~/Library/Application Support/browser/chromium`. A second browser running at the same time cannot share it and gets a temporary one.
+- **The profile** lives in `browser/chromium` among the user's own data ([where that is](#the-profile-and-how-fast-it-paints)). A second browser running at the same time cannot share it and gets a temporary one.
 
 ## What goes over a connection
 

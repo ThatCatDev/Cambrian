@@ -980,8 +980,7 @@ fn edits_with_the_systems_own_shortcuts() {
     press(&mut engine, "日", typed);
     holds(&mut engine, "hié日");
 
-    // The page is told which key it was, by its place on the keyboard. A Mac
-    // has other numbers for its keys, which the engine does not give.
+    // The page is told which key it was, by its place on the keyboard.
     press(&mut engine, "k", typed);
     holds(&mut engine, "hié日k");
     for down in [true, false] {
@@ -992,13 +991,8 @@ fn edits_with_the_systems_own_shortcuts() {
             down,
         });
     }
-    let code = if cfg!(target_os = "macos") {
-        ""
-    } else {
-        "KeyK"
-    };
     engine.wait_until("the key's place", |state| {
-        state.title.as_deref() == Some(&format!("pressed:{code}"))
+        state.title.as_deref() == Some("pressed:KeyK")
     });
 }
 
@@ -1238,6 +1232,20 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     }
 }
 
+/// Every file under a directory, if there is one.
+fn files_under(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(listed) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let paths = listed.flatten().map(|entry| entry.path());
+    paths
+        .flat_map(|path| match path.is_dir() {
+            true => files_under(&path),
+            false => vec![path],
+        })
+        .collect()
+}
+
 /// Every tab is a view in the one engine process, so what a site keeps in
 /// one tab it finds in the next; and a view can go without the others.
 #[test]
@@ -1276,5 +1284,9 @@ fn views_share_what_sites_keep_and_close_apart() {
     // When the shell goes, so does the engine, and the profile it was told
     // was only for this run.
     assert!(process.ends_when_let_go(), "the engine outlived the shell");
-    assert!(!process.profile.exists(), "the profile was left behind");
+    let left = files_under(&process.profile);
+    assert!(
+        !process.profile.exists(),
+        "the profile was left behind, with {left:?}"
+    );
 }
