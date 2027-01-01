@@ -11,8 +11,12 @@
 // as the browser does, which is what the tools (cambrian-tools.js, fetched
 // only when they are opened) ask it about.
 //
-// What it does not do is in docs/other-browsers.md. In short: apps do not
-// run here yet, and layout is the web browser's, so it can differ in detail.
+// An app is run too, from the very file Cambrian loads, by this browser's
+// own engine in a worker (cambrian-app.js, fetched only when one is met).
+//
+// What differs from Cambrian is in docs/other-browsers.md. In short: layout
+// is the web browser's, so it can differ in detail, and an app is held in
+// by the web browser's sandbox and not by Cambrian's.
 
 const here = new URL('.', import.meta.url);
 let core; // The compiled module, fetched once.
@@ -35,7 +39,14 @@ const KINDS = { Click: 0, TextChanged: 1 };
 
 /// A tree drawn as HTML elements: the page as it is, or as it was.
 class Drawn {
-  constructor() {
+  /// `resized(id, size)` is called with the size of each node that listens
+  /// for its size, when it is first laid out and when it changes.
+  constructor(resized) {
+    this.sizes = resized && new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries) {
+        resized(Number(target.dataset.n), { width: contentRect.width, height: contentRect.height });
+      }
+    });
     this.nodes = new Map();
     this.listens = new Map();
     this.styles = new Map();
@@ -80,8 +91,10 @@ class Drawn {
       case 'Remove':
         return this.remove(it.id);
       case 'Listen':
+        if (it.kind === 'Resized' && node) this.sizes?.observe(node);
         return this.listening(it.id).add(it.kind);
       case 'Unlisten':
+        if (it.kind === 'Resized' && node) this.sizes?.unobserve(node);
         return this.listening(it.id).delete(it.kind);
     }
   }
@@ -174,13 +187,10 @@ class Page {
       // The page before stays until there is something to put in its place.
       this.wasm = wasm;
       this.now = now;
-      this.drawn = drawn = new Drawn();
-      this.past = null;
+      this.app = null;
       this.saidApps = false;
       this.posts = Promise.resolve();
-      this.view.replaceChildren(drawn.sheet, drawn.root);
-      drawn.root.addEventListener('click', (event) => this.clicked(event));
-      drawn.root.addEventListener('input', (event) => this.typed(event));
+      drawn = this.fresh();
     };
 
     const response = await fetch(this.url, { headers: { accept: DOCUMENT_TYPES } });
@@ -188,7 +198,7 @@ class Page {
     const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
     if (type === 'application/wasm') {
       begin();
-      this.notice('This address is an app. Apps run in the Cambrian browser; this page cannot run one yet.');
+      await this.start(new Uint8Array(await response.arrayBuffer()), this.url);
       return false;
     }
     wasm.cambrian_begin(type === 'application/vnd.browser.document-stream' ? 1 : 0);
@@ -204,8 +214,58 @@ class Page {
     }
     wasm.cambrian_end(now());
     if (!drawn) begin();
-    this.take(answered(wasm));
+    const last = answered(wasm);
+    if (this.take(last) && last.app) {
+      // The document is what shows until its app has built the page.
+      const from = new URL(last.app, this.url);
+      const app = await this.request(from, {}, 'the page');
+      if (!app.ok) throw new Error(`the page's app could not be fetched: the server answered ${app.status}`);
+      await this.start(new Uint8Array(await app.arrayBuffer()), from);
+    }
     return this.live;
+  }
+
+  /// A new page to draw on, in place of the one showing.
+  fresh() {
+    const drawn = new Drawn((id, size) => this.app?.heard(id, { tag: 'resized', val: size }));
+    this.drawn = drawn;
+    this.past = null;
+    this.view.replaceChildren(...this.view.querySelectorAll(':scope > .cambrian-notice'), drawn.sheet, drawn.root);
+    drawn.root.addEventListener('click', (event) => this.clicked(event));
+    drawn.root.addEventListener('input', (event) => this.typed(event));
+    for (const [name, tag] of [['pointerdown', 'pointer-down'], ['pointermove', 'pointer-moved'], ['pointerup', 'pointer-up']]) {
+      drawn.root.addEventListener(name, (event) => this.pointed(event, tag));
+    }
+    return drawn;
+  }
+
+  /// Runs an app as this page's.
+  async start(bytes, from) {
+    const { run } = await import(new URL('cambrian-app.js', here));
+    this.app = await run(this, bytes, from);
+  }
+
+  /// Draws what an app committed, as the core answered it.
+  draw(answer) {
+    // An app that takes a document's page over builds it anew.
+    if (answer.anew) this.fresh();
+    for (const batch of answer.batches) for (const change of batch) this.drawn.apply(change);
+  }
+
+  /// Calls the core with `data` written for it (text or bytes) after the
+  /// numbers in `first`, and gives its answer.
+  core(name, data, ...first) {
+    if (data == null) this.wasm[name](this.now());
+    else {
+      const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+      this.wasm[name](...first, ...written(this.wasm, bytes), this.now());
+    }
+    return answered(this.wasm);
+  }
+
+  /// Makes a request. `who` is who wanted it, for the tools.
+  request(to, options, who) {
+    return fetch(to, options);
   }
 
   /// Applies what the core answered. False if the document is at fault.
@@ -219,9 +279,9 @@ class Page {
     this.live = answer.live;
     this.fields = answer.fields;
     for (const batch of answer.batches) for (const change of batch) this.drawn.apply(change);
-    if ((answer.app || answer.islands.length) && !this.saidApps) {
+    if (answer.islands.length && !this.saidApps) {
       this.saidApps = true;
-      this.notice('Part of this page is an app. Apps run in the Cambrian browser; here the page is shown without them.');
+      this.notice('Part of this page is an app of its own. Here the page is shown as its document wrote it, without that part running.');
     }
     if (answer.batches.length) this.changed();
     return true;
@@ -239,7 +299,9 @@ class Page {
     const { root, listens } = this.drawn;
     for (let node = event.target; node && node !== root; node = node.parentElement) {
       const id = Number(node.dataset?.n);
-      if (listens.get(id)?.has('Click') && this.post(id, KINDS.Click, () => ({ fields: this.typedIn() }), 'click')) return;
+      if (this.app) {
+        if (this.app.heard(id, { tag: 'click' })) return;
+      } else if (listens.get(id)?.has('Click') && this.post(id, KINDS.Click, () => ({ fields: this.typedIn() }), 'click')) return;
       if (node.dataset?.link != null) {
         const to = new URL(node.dataset.link, this.url);
         if (to.protocol === 'http:' || to.protocol === 'https:') location.href = to.href;
@@ -250,8 +312,24 @@ class Page {
 
   typed(event) {
     const id = Number(event.target.dataset?.n);
-    if (this.drawn.listens.get(id)?.has('TextChanged')) {
+    if (this.app) this.app.heard(id, { tag: 'text-changed', val: event.target.value });
+    else if (this.drawn.listens.get(id)?.has('TextChanged')) {
       this.post(id, KINDS.TextChanged, () => ({ text: event.target.value }), 'text-changed');
+    }
+  }
+
+  /// The pointer, over a node whose app listens for it: where it is,
+  /// counted from the node's own corner.
+  pointed(event, tag) {
+    if (!this.app || (tag !== 'pointer-moved' && event.button !== 0)) return;
+    const { root, listens } = this.drawn;
+    for (let node = event.target; node && node !== root; node = node.parentElement) {
+      const id = Number(node.dataset?.n);
+      if (!listens.get(id)?.has('Pointer')) continue;
+      if (tag === 'pointer-down') node.setPointerCapture(event.pointerId);
+      const box = node.getBoundingClientRect();
+      this.app.heard(id, { tag, val: { x: event.clientX - box.left, y: event.clientY - box.top } });
+      return;
     }
   }
 
@@ -332,7 +410,7 @@ function written(wasm, bytes) {
 /// What the core answered its last call with.
 function answered(wasm) {
   const bytes = new Uint8Array(wasm.memory.buffer, wasm.cambrian_answer(), wasm.cambrian_answer_length());
-  return JSON.parse(new TextDecoder().decode(bytes));
+  return bytes.length ? JSON.parse(new TextDecoder().decode(bytes)) : null;
 }
 
 const DOCUMENT_TYPES = 'text/vnd.browser.document, application/vnd.browser.document-stream, application/wasm';

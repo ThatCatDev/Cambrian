@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 platform-core = { path = "../crates/platform-core" }
+serde = "1"
 serde_json = "1"
 
 [profile.release]
@@ -21,3 +22,4 @@ panic = "abort"
 
 # Built by itself, for wasm32-unknown-unknown: see web/build.sh.
 [workspace]
+members = ["unwrap"]

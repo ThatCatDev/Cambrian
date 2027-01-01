@@ -1,0 +1,13 @@
+[package]
+name = "cambrian-unwrap"
+description = "Takes an app apart into what a web browser can load: the standard js-component-bindgen, built as WebAssembly so that it runs in the page the app arrives at."
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+js-component-bindgen = "=2.21.1"

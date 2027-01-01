@@ -7,21 +7,33 @@
 //! it, and here each batch of changes is handed to the script beside this
 //! (`cambrian.js`) as JSON, which makes HTML elements of it.
 
+mod shaped;
+
 use std::cell::RefCell;
 use std::time::Duration;
 
+use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_CALL, MAX_RANDOM_BYTES};
 use platform_core::document::markup::style_text;
 use platform_core::document::{Format, Reader};
+use platform_core::storage::Storage;
 use platform_core::tools::as_batch;
-use platform_core::tools::console::{Entry, MAX_ENTRIES, kind_name, role_name, shorten};
+use platform_core::tools::console::{
+    Entry, MAX_ENTRIES, differences, kind_name, role_name, shorten,
+};
 use platform_core::tools::history::History;
-use platform_core::{EventKind, Mutation, NodeId, ROOT, Tree, Voice};
+use platform_core::{Event, EventKind, Mutation, NodeId, ROOT, Tree, Voice, kind_of};
 use serde_json::{Value, json};
 
 /// One page: its document as far as it has been read, the tree that has
 /// been built of it, and what the tools keep about it.
 struct Page {
-    reader: Reader,
+    /// The document being read, if the page is one.
+    reader: Option<Reader>,
+    /// What the page's app has queued, asked for and said, if it has one.
+    app: Option<Calls>,
+    /// Whether the app's next commit builds the page anew, in place of
+    /// the page its document wrote.
+    taking_over: bool,
     tree: Tree,
     history: History,
     console: Vec<Entry>,
@@ -36,6 +48,9 @@ thread_local! {
     static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
     /// What the last call answered, for the script to read.
     static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// What an app has stored. Kept where the app runs, which is not
+    /// where its page is.
+    static STORAGE: RefCell<Storage> = RefCell::new(Storage::default());
 }
 
 /// Room for the script to write `length` bytes into.
@@ -65,15 +80,7 @@ pub extern "C" fn cambrian_begin(format: u32) {
         0 => Format::Text,
         _ => Format::Stream,
     };
-    let page = Page {
-        reader: Reader::new(format),
-        tree: Tree::new(),
-        history: History::new(),
-        console: Vec::new(),
-        commits: 0,
-        arrived: false,
-    };
-    PAGE.with(|slot| *slot.borrow_mut() = Some(page));
+    PAGE.with(|slot| *slot.borrow_mut() = Some(Page::new(Some(Reader::new(format)))));
 }
 
 /// Reads the next piece of the document, which the script wrote at
@@ -105,7 +112,8 @@ pub extern "C" fn cambrian_told(node: u32, kind: u32) {
     };
     let told = with_page(|page| {
         let listens = page.tree.listens(node, kind);
-        page.reader.told(node, kind).filter(|_| listens)
+        let reader = page.reader.as_ref()?;
+        reader.told(node, kind).filter(|_| listens)
     });
     // `told` is already written as it goes into what is posted.
     set_answer(told.flatten().unwrap_or_else(|| "null".into()).into_bytes());
@@ -161,33 +169,341 @@ fn since(now: f64) -> Duration {
 /// the document has said about itself so far.
 fn answer_with(now: f64, step: impl FnOnce(&mut Reader) -> Result<Vec<Vec<Mutation>>, String>) {
     let answer = with_page(|page| {
-        let read = step(&mut page.reader).and_then(|batches| page.commit(batches, now));
-        match read {
-            Ok(batches) => json!({
+        let Some(reader) = page.reader.as_mut() else {
+            return json!({ "error": "no document was begun" });
+        };
+        let read = step(reader).and_then(|batches| page.commit(batches, now));
+        let reader = page.reader.as_ref();
+        match (read, reader) {
+            (Ok(batches), Some(reader)) => json!({
                 "batches": batches,
-                "events": page.reader.events(),
-                "live": page.reader.live(),
-                "app": page.reader.app().map(|app| app.url.clone()),
-                "islands": page
-                    .reader
+                "events": reader.events(),
+                "live": reader.live(),
+                "app": reader.app().map(|app| app.url.clone()),
+                "islands": reader
                     .islands()
                     .iter()
                     .map(|island| (island.node, island.url.clone()))
                     .collect::<Vec<_>>(),
-                "fields": page.reader.fields(),
+                "fields": reader.fields(),
             }),
-            Err(error) => {
+            (Err(error), _) => {
                 let said = format!("This document cannot be shown: {error}");
                 page.say(Entry::stopped(&said), now);
                 json!({ "error": error })
             }
+            (Ok(_), None) => Value::Null,
         }
     });
     let answer = answer.unwrap_or_else(|| json!({ "error": "no document was begun" }));
     set_answer(serde_json::to_vec(&answer).unwrap_or_default());
 }
 
+// What follows is for a page's app, which a web browser's own engine runs
+// in a worker (cambrian-app.js). Its calls arrive here to be answered by
+// the rules the browser answers them by (`platform_core::app`).
+
+/// What was written at `pointer`, which is the script's no longer.
+///
+/// # Safety
+/// `pointer` must be what `cambrian_alloc(length)` gave, written in full.
+unsafe fn taken(pointer: *mut u8, length: usize) -> Vec<u8> {
+    unsafe { Vec::from_raw_parts(pointer, length, length.max(1)) }
+}
+
+/// A limit the script keeps to: 0 is how long a call into an app may take,
+/// in milliseconds; 1 the most random bytes given in one call; 2 how finely
+/// an app is told the time, in nanoseconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_limit(which: u32) -> u32 {
+    match which {
+        0 => MAX_CALL.as_millis() as u32,
+        1 => MAX_RANDOM_BYTES as u32,
+        _ => CLOCK_STEP.as_nanos() as u32,
+    }
+}
+
+/// The page is an app's from here on. If a document was shown first, the
+/// app's first commit builds the page anew in its place.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_app_begin() {
+    PAGE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let page = slot.get_or_insert_with(|| Page::new(None));
+        page.app = Some(Calls::new());
+        page.taking_over = page.commits > 0;
+    });
+}
+
+/// The app committed the changes written at `pointer`, a JSON list, each as
+/// its call gave it. The answer is `{ batches, anew }`, or `{ stopped }`
+/// with why the app is to be stopped.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_app_commit(pointer: *mut u8, length: usize, now: f64) {
+    let bytes = unsafe { taken(pointer, length) };
+    let answer = with_page(|page| match page.app_commit(&bytes, now) {
+        Ok((batch, anew)) => json!({ "batches": [batch], "anew": anew }),
+        Err(why) => {
+            let said = format!("The app was stopped: {why}.");
+            page.say(Entry::stopped(&said), now);
+            json!({ "stopped": said })
+        }
+    });
+    set_answer(serde_json::to_vec(&answer.unwrap_or(Value::Null)).unwrap_or_default());
+}
+
+/// The app wrote to standard output (0) or standard error (1).
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_app_wrote(
+    stream: u32,
+    pointer: *mut u8,
+    length: usize,
+    now: f64,
+) {
+    let bytes = unsafe { taken(pointer, length) };
+    with_page(|page| {
+        let lines = page.calls().wrote(since(now), stream as usize, &bytes);
+        page.said(lines, now);
+    });
+}
+
+/// The app logged a message: `level` is 0 for debug, then info, warn, error.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_app_logged(
+    level: u32,
+    pointer: *mut u8,
+    length: usize,
+    now: f64,
+) {
+    let bytes = unsafe { taken(pointer, length) };
+    let voice = [Voice::Debug, Voice::Info, Voice::Warn, Voice::Error][level.min(3) as usize];
+    with_page(|page| {
+        // A message of several lines is several lines.
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let lines = page.calls().say(since(now), voice, line);
+            page.said(lines, now);
+        }
+    });
+}
+
+/// A call into the app has returned: what it printed without ending the
+/// line is a line.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_app_returned(now: f64) {
+    with_page(|page| {
+        let lines = page.calls().finish_lines(since(now));
+        page.said(lines, now);
+    });
+}
+
+/// The app makes a request. The answer is `null`, or why it is stopped.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_app_asked(now: f64) {
+    let refused = with_page(|page| {
+        let why = page.calls().asked().err()?;
+        let said = format!("The app stopped: {why}");
+        page.say(Entry::stopped(&said), now);
+        Some(said)
+    });
+    set_answer(serde_json::to_vec(&refused.flatten()).unwrap_or_default());
+}
+
+/// A request of the app's has been answered.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_app_answered() {
+    with_page(|page| page.calls().answered());
+}
+
+/// Something happened to a node: the event is written at `pointer`, as
+/// JSON. The answer is whether the app is to be told, which it is if the
+/// node listens for such events.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_app_heard(node: u32, pointer: *mut u8, length: usize, now: f64) {
+    let bytes = unsafe { taken(pointer, length) };
+    let listens = with_page(|page| {
+        let written: Value = serde_json::from_slice(&bytes).ok()?;
+        let event: Event = shaped::read(&written).ok()?;
+        if let Event::TextChanged(text) = &event {
+            page.tree.set_input_text(node, text.clone());
+        }
+        let listens = page.tree.listens(node, kind_of(&event));
+        if listens {
+            page.say(Entry::event(node, &event), now);
+        }
+        Some(listens)
+    });
+    set_answer(serde_json::to_vec(&listens.flatten().unwrap_or(false)).unwrap_or_default());
+}
+
+/// The app has stopped, and why is written at `pointer`.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_app_stopped(pointer: *mut u8, length: usize, now: f64) {
+    let bytes = unsafe { taken(pointer, length) };
+    with_page(|page| {
+        let lines = page.calls().finish_lines(since(now));
+        page.said(lines, now);
+        page.say(Entry::stopped(&String::from_utf8_lossy(&bytes)), now);
+    });
+}
+
+/// Something to note in the console, written at `pointer`.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_noted(pointer: *mut u8, length: usize, now: f64) {
+    let bytes = unsafe { taken(pointer, length) };
+    with_page(|page| page.say(Entry::notice(&String::from_utf8_lossy(&bytes)), now));
+}
+
+// An app's store. These are called where the app runs, since it reads its
+// store and expects the answer at once.
+
+/// Begins with what was kept last time, written at `pointer`, or with
+/// nothing if that cannot be read.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_store_begin(pointer: *mut u8, length: usize) {
+    let bytes = unsafe { taken(pointer, length) };
+    let kept = Storage::decode(&bytes).unwrap_or_default();
+    STORAGE.with(|storage| *storage.borrow_mut() = kept);
+}
+
+/// Reads the key written at `pointer`: 1 if there is a value, which is
+/// then the answer as it is, and 0 if there is none.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_store_get(pointer: *mut u8, length: usize) -> u32 {
+    let key = unsafe { taken(pointer, length) };
+    let key = String::from_utf8_lossy(&key);
+    let found = STORAGE.with(|storage| storage.borrow().get(&key).map(<[u8]>::to_vec));
+    let is_there = found.is_some();
+    set_answer(found.unwrap_or_default());
+    u32::from(is_there)
+}
+
+/// Sets a key to a value: 1 if it was kept, and 0 if not, with why as the
+/// answer, in words.
+///
+/// # Safety
+/// Each pointer as for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_store_set(
+    key: *mut u8,
+    key_length: usize,
+    value: *mut u8,
+    value_length: usize,
+) -> u32 {
+    let key = unsafe { taken(key, key_length) };
+    let value = unsafe { taken(value, value_length) };
+    let key = String::from_utf8_lossy(&key).into_owned();
+    match STORAGE.with(|storage| storage.borrow_mut().set(key, value)) {
+        Ok(()) => 1,
+        Err(why) => {
+            set_answer(why.into_bytes());
+            0
+        }
+    }
+}
+
+/// Removes a key.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_store_remove(pointer: *mut u8, length: usize) {
+    let key = unsafe { taken(pointer, length) };
+    STORAGE.with(|storage| storage.borrow_mut().remove(&String::from_utf8_lossy(&key)));
+}
+
+/// The store as it is to be kept, as the answer.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_store_kept() {
+    set_answer(STORAGE.with(|storage| storage.borrow().encode()));
+}
+
 impl Page {
+    fn new(reader: Option<Reader>) -> Self {
+        Self {
+            reader,
+            app: None,
+            taking_over: false,
+            tree: Tree::new(),
+            history: History::new(),
+            console: Vec::new(),
+            commits: 0,
+            arrived: false,
+        }
+    }
+
+    fn calls(&mut self) -> &mut Calls {
+        self.app.get_or_insert_with(Calls::new)
+    }
+
+    /// Puts lines the app said in the console.
+    fn said(&mut self, lines: Vec<Line>, now: f64) {
+        for (voice, text) in lines {
+            self.say(Entry::said(voice, &text), now);
+        }
+    }
+
+    /// Takes what an app committed: each change is read, queued and checked
+    /// as the browser does, and applied to the tree. Gives the changes to
+    /// draw, and whether they build the page anew.
+    fn app_commit(&mut self, written: &[u8], now: f64) -> Result<(Vec<Mutation>, bool), String> {
+        let written: Vec<Value> =
+            serde_json::from_slice(written).map_err(|error| error.to_string())?;
+        for change in &written {
+            let change: Mutation = shaped::read(change).map_err(|error| error.to_string())?;
+            self.calls().push(change)?;
+        }
+        let batch = self.calls().commit();
+        self.commits += 1;
+        let anew = std::mem::take(&mut self.taking_over);
+        if anew {
+            // The page is built anew in one go, as in the browser.
+            self.say(Entry::takeover(&batch), now);
+            let cause = "the page's app taking over";
+            self.history
+                .push(self.commits, since(now), cause, &batch, true);
+            let before = std::mem::replace(&mut self.tree, Tree::new());
+            self.tree
+                .apply(batch.clone())
+                .map_err(|error| error.to_string())?;
+            for difference in differences(&before, &self.tree) {
+                self.say(Entry::notice(&difference), now);
+            }
+        } else {
+            self.say(Entry::commit(self.commits, &batch), now);
+            let cause = "a call into the app";
+            self.history
+                .push(self.commits, since(now), cause, &batch, false);
+            self.tree
+                .apply(batch.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok((batch, anew))
+    }
+
     /// Applies what the document said to the tree, which checks it as the
     /// browser's does, and keeps it for the tools. Only what the tree took
     /// is passed on to be drawn.
@@ -196,7 +512,8 @@ impl Page {
         batches: Vec<Vec<Mutation>>,
         now: f64,
     ) -> Result<Vec<Vec<Mutation>>, String> {
-        for line in self.reader.take_changes() {
+        let changes = self.reader.as_mut().map(Reader::take_changes);
+        for line in changes.unwrap_or_default() {
             self.say(Entry::said(Voice::Change, &line), now);
         }
         for batch in &batches {
@@ -214,7 +531,12 @@ impl Page {
         }
         // A page that goes on arriving has sent its first page once it
         // says where its events go.
-        if self.reader.events().is_some() && self.commits > 0 {
+        if self
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.events().is_some())
+            && self.commits > 0
+        {
             self.arrived = true;
         }
         Ok(batches)

@@ -10,8 +10,9 @@
 set -eu
 cd "$(dirname "$0")"
 out="${1:-../examples/dist/_cambrian}"
-cargo build --release --target wasm32-unknown-unknown
+cargo build --workspace --release --target wasm32-unknown-unknown
 mkdir -p "$out"
 cp target/wasm32-unknown-unknown/release/cambrian_web.wasm "$out/cambrian.wasm"
-cp cambrian.js cambrian.css cambrian-tools.js cambrian-tools.css "$out/"
+cp target/wasm32-unknown-unknown/release/cambrian_unwrap.wasm "$out/cambrian-apps.wasm"
+cp cambrian.js cambrian.css cambrian-tools.js cambrian-tools.css cambrian-app.js cambrian-worker.js "$out/"
 ls -l "$out"
