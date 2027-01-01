@@ -14,6 +14,7 @@ The top-level `README.md` is the short introduction. These pages are the rest: t
 | [The app platform](app-platform.md) | Apps as WebAssembly components: the tree, commits, events, requests, storage, start-up. |
 | [Starting an app fast](starting-fast.md) | The two compilers, kept code, how it compares with a JIT, and what an author can do. |
 | [Documents](documents.md) | Pages with no code, pages an app takes over, pages with apps in parts of them. |
+| [Hydration, and why Cambrian needs less of it](hydration.md) | An app taking a document over, beside React's server rendering and hydration: which jobs are gone, and what is still paid. |
 | [Security](security.md) | What is sandboxed, what is trusted, and where each check happens. |
 | [Developer tools](developer-tools.md) | Every pane, the options that go with them, the debugging port and LLDB. |
 | [Building and running](building.md) | What to install, the examples, shortcuts, the design system's gallery, the tests. |

@@ -101,7 +101,7 @@ The browser's part is above. These are the author's, in rough order of how much 
 | --- | --- |
 | **Keep the app small.** Build for size (`opt-level = "s"`, `lto = true`, `strip = true`, as the examples do). | Compiling takes time in proportion to size, and so does downloading. Under 256 KiB an app never runs on slow code at all. |
 | **Split a large app into several.** `examples/tracker` is five apps that share a crate. | A visit downloads and compiles only the parts it shows. Each part is kept on its own. |
-| **Put a document in front.** Write the page as a document that names the app, or make one from the app with `browser-doc render`. | The page is readable as soon as its first bytes arrive, before the app has even been asked for. See [Documents](documents.md#a-page-its-app-takes-over). |
+| **Put a document in front.** Write the page as a document that names the app, or make one from the app with `browser-doc render`. | The page is readable as soon as its first bytes arrive, before the app has even been asked for. See [Documents](documents.md#a-page-its-app-takes-over), and [Hydration](hydration.md) for how the app then takes the page without rebuilding it. |
 | **Give apps only the parts that need them.** Islands: `app=` on a box. | The rest of the page needs no code at all. |
 | **Start on first use.** `app counter.wasm start=first-use`. | The app is downloaded and compiled, but runs nothing until something is pressed. A visit that only reads runs no code. |
 | **Wait to render when the page depends on a request.** `cx.wait_to_render()` in the SDK. | The browser keeps showing the page before until there is something to show, not an empty one. |
