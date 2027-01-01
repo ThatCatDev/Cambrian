@@ -1150,7 +1150,9 @@ fn an_app_wanted_on_first_use_is_not_started_until_something_is_done() {
         .socket
         .set_read_timeout(Some(Duration::from_millis(1500)))
         .unwrap();
-    assert!(read_message::<FromApp>(&mut process.socket).is_err());
+    if let Ok((said, _)) = read_message::<FromApp>(&mut process.socket) {
+        panic!("the app process spoke before anything was done: {said:?}");
+    }
     process
         .socket
         .set_read_timeout(Some(Duration::from_secs(60)))
