@@ -5439,6 +5439,7 @@ version = "0.0.1"
 dependencies = [
  "design",
  "dirs",
+ "embed-resource",
  "engine-ipc",
  "futures",
  "getrandom 0.4.4",
@@ -5454,6 +5455,7 @@ dependencies = [
  "smallvec",
  "surface-share",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

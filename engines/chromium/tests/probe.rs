@@ -1087,26 +1087,51 @@ fn reports_a_link_that_leads_to_an_app() {
     assert_eq!(engine.state.history, Some((0, 1, linking)));
 }
 
-/// The processes `parent` has started, and those they have: on Linux a
-/// renderer is started by a helper of Chromium's.
-fn children_of(parent: u32) -> Vec<u32> {
-    let output = Command::new("/usr/bin/pgrep")
-        .args(["-P", &parent.to_string()])
-        .output()
-        .expect("pgrep should run");
-    let listed = String::from_utf8_lossy(&output.stdout);
-    listed
+/// A process as the system lists it.
+#[derive(Clone)]
+struct Listed {
+    id: u32,
+    parent: u32,
+    command_line: String,
+}
+
+/// Every process there is.
+fn processes() -> Vec<Listed> {
+    let output = if cfg!(windows) {
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(
+                "Get-CimInstance Win32_Process | ForEach-Object { \
+                 \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }",
+            )
+            .output()
+    } else {
+        Command::new("ps")
+            .args(["-axww", "-o", "pid=,ppid=,command="])
+            .output()
+    };
+    let output = output.expect("the processes should be listed");
+    String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|line| line.trim().parse().ok())
-        .flat_map(|child| [vec![child], children_of(child)].concat())
+        .filter_map(|line| {
+            let (id, rest) = line.trim_start().split_once(' ')?;
+            let (parent, command_line) = rest.trim_start().split_once(' ')?;
+            Some(Listed {
+                id: id.parse().ok()?,
+                parent: parent.parse().ok()?,
+                command_line: command_line.to_owned(),
+            })
+        })
         .collect()
 }
 
-fn is_running(process: u32) -> bool {
-    let status = Command::new("/bin/kill")
-        .args(["-0", &process.to_string()])
-        .output();
-    status.is_ok_and(|output| output.status.success())
+/// The processes of `all` that `parent` has started, and those they have: on
+/// Linux a renderer is started by a helper of Chromium's.
+fn children_of(parent: u32, all: &[Listed]) -> Vec<Listed> {
+    all.iter()
+        .filter(|process| process.parent == parent && process.id != parent)
+        .flat_map(|child| [vec![child.clone()], children_of(child.id, all)].concat())
+        .collect()
 }
 
 #[test]
@@ -1129,34 +1154,29 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     // The page was loaded and painted, so its scripts and layout ran: in a
     // renderer process of Chromium's, which the kernel confines.
     let engine_process = engine.process.id();
-    let content = children_of(engine_process);
-    let command_line = |process: u32| {
-        let listed = Command::new("/bin/ps")
-            .args(["-o", "command=", "-p", &process.to_string()])
-            .output()
-            .expect("ps should run");
-        String::from_utf8_lossy(&listed.stdout).into_owned()
-    };
+    let all = processes();
+    let content = children_of(engine_process, &all);
     // On Linux a renderer is a copy of Chromium's helper and keeps its
     // command line: it is what the confined helper has started and has
     // started nothing itself.
     let renderers: Vec<u32> = if cfg!(target_os = "linux") {
         let helper = content
             .iter()
-            .copied()
             .find(|process| {
-                let line = command_line(*process);
+                let line = &process.command_line;
                 line.contains("--type=zygote") && !line.contains("--no-zygote-sandbox")
             })
             .expect("the confined helper");
-        let started = children_of(helper).into_iter();
+        let started = children_of(helper.id, &all).into_iter();
         started
-            .filter(|process| children_of(*process).is_empty())
+            .filter(|process| children_of(process.id, &all).is_empty())
+            .map(|process| process.id)
             .collect()
     } else {
-        let started = content.iter().copied();
+        let started = content.iter();
         started
-            .filter(|process| command_line(*process).contains("--type=renderer"))
+            .filter(|process| process.command_line.contains("--type=renderer"))
+            .map(|process| process.id)
             .collect()
     };
     assert!(
@@ -1177,7 +1197,11 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     // its content processes with it.
     engine.process.kill();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while content.iter().any(|process| is_running(*process)) {
+    let lives = |now: &[Listed]| {
+        now.iter()
+            .any(|process| content.iter().any(|known| known.id == process.id))
+    };
+    while lives(&processes()) {
         assert!(
             Instant::now() < deadline,
             "content processes outlived the engine"

@@ -823,6 +823,7 @@ fn exits_when_the_browser_goes_away() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn keeps_nothing_the_browser_had_open() {
     unsafe extern "C" {
@@ -871,6 +872,53 @@ fn keeps_nothing_the_browser_had_open() {
         !open.contains(name),
         "the app process kept the browser's file open:\n{open}"
     );
+}
+
+/// As above. Windows lists no process's open files, but a file opened with
+/// no sharing cannot be opened again while any process has it open.
+#[cfg(windows)]
+#[test]
+fn keeps_nothing_the_browser_had_open() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("open-in-the-browser");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&path)
+    };
+    let file = open().unwrap();
+    // SAFETY: the handle is this test's own and is open.
+    let inherited = unsafe {
+        SetHandleInformation(
+            file.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    };
+    assert_ne!(inherited, 0);
+    assert!(open().is_err(), "the test should see that the file is open");
+
+    let mut process = AppProcess::spawn();
+    process.start(1, &counter(), "http://localhost/counter.wasm");
+    process.commit(1);
+    drop(file);
+    // A compiler that another test started meanwhile may have the file open
+    // until it ends.
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while open().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the app process kept the browser's file open"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(process.child.try_wait().unwrap().is_none());
 }
 
 #[test]

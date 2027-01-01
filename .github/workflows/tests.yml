@@ -72,4 +72,65 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo test --workspace --locked --no-fail-fast
+
+  engine:
+    name: Web engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/chromium
+      # Cargo.lock pins the bindings, and the bindings pin Chromium.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build xvfb
+      # Chromium's sandbox needs them, and Ubuntu keeps them from programs it
+      # does not know.
+      - name: Allow user namespaces
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: engines/chromium
+      - run: engines/chromium/bundle.sh
+      - run: xvfb-run -a cargo test --locked --no-fail-fast
+        working-directory: engines/chromium
+
+  windows-workspace:
+    name: Workspace tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests run even when clippy has found something.
+      - if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast
+
+  windows-engine:
+    name: Web engine tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CEF_PATH: ${{ github.workspace }}/../cef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/chromium
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CEF_PATH }}
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: choco install ninja --no-progress -y
+      - run: engines/chromium/bundle.sh
+      - run: cargo test --locked --no-fail-fast
+        working-directory: engines/chromium

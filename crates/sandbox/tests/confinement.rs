@@ -1,9 +1,12 @@
 //! Runs the probe example under the sandbox and checks what it could do.
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
+
+use local_socket::Stream;
 
 /// Builds the probe once, however many tests want it, and returns its path.
 fn probe_program() -> &'static PathBuf {
@@ -23,60 +26,76 @@ fn probe_program() -> &'static PathBuf {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("..")
             .join(profile)
-            .join("examples/probe")
+            .join("examples")
+            .join(format!("probe{}", std::env::consts::EXE_SUFFIX))
     })
 }
 
 /// Runs the probe and returns what it reported.
-fn probe(profile: &str) -> BTreeMap<String, bool> {
-    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-{profile}"));
+fn probe(confinement: &str) -> BTreeMap<String, bool> {
+    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-{confinement}"));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::write(scratch.join("secret"), "secret").unwrap();
-    let in_tmp = format!("/tmp/sandbox-probe-{profile}-{}", std::process::id());
+    let in_tmp = format!("sandbox-probe-{confinement}-{}", std::process::id());
+    let in_tmp = std::env::temp_dir().join(in_tmp);
     let _ = std::fs::remove_file(&in_tmp);
     // Something real to connect to, so a refusal is the sandbox's.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
 
-    let output = Command::new(probe_program())
-        .arg(profile)
-        .env("PROBE_SCRATCH", &scratch)
-        .env("PROBE_TMP_FILE", &in_tmp)
-        .env(
-            "PROBE_PORT",
-            listener.local_addr().unwrap().port().to_string(),
-        )
-        .output()
-        .expect("the probe should run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (mut ours, theirs) = Stream::pair().unwrap();
+    let program = probe_program();
+    let arguments = [
+        confinement,
+        scratch.to_str().unwrap(),
+        in_tmp.to_str().unwrap(),
+        &port,
+    ];
+    let mut reported = String::new();
+    let status = if confinement == "none" {
+        let mut process = Command::new(program)
+            .args(arguments)
+            .stdin(local_socket::stream_as_stdin(theirs).unwrap())
+            .spawn()
+            .expect("the probe should run");
+        ours.read_to_string(&mut reported).unwrap();
+        process.wait()
+    } else {
+        let mut process =
+            sandbox::start(program, &arguments, theirs).expect("the probe should run confined");
+        ours.read_to_string(&mut reported).unwrap();
+        process.wait()
+    };
+    let status = status.unwrap();
     assert!(
-        output.status.success(),
-        "the probe failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        status.success(),
+        "the probe failed, {status}, after:\n{reported}"
     );
-    let results: BTreeMap<String, bool> = stdout
+    let results: BTreeMap<String, bool> = reported
         .lines()
         .filter_map(|line| line.split_once(": "))
         .map(|(name, result)| (name.to_owned(), result == "allowed"))
         .collect();
     // The probe's word is checked against the file system where it can be.
     assert_eq!(scratch.join("written").exists(), results["write-file"]);
-    assert_eq!(std::path::Path::new(&in_tmp).exists(), results["write-tmp"]);
+    assert_eq!(in_tmp.exists(), results["write-tmp"]);
     let _ = std::fs::remove_file(&in_tmp);
     results
 }
 
-const FORBIDDEN: [&str; 8] = [
+const FORBIDDEN: [&str; 9] = [
     "read-home",
     "read-ssh",
     "read-file",
     "write-file",
     "write-tmp",
+    "write-own-tmp",
     "connect",
     "listen",
     "run-program",
 ];
-const NEEDED: [&str; 3] = ["existing-socket", "compute", "threads"];
+const NEEDED: [&str; 2] = ["compute", "threads"];
 
 #[test]
 fn without_a_sandbox_the_probe_can_do_everything() {
@@ -91,7 +110,7 @@ fn without_a_sandbox_the_probe_can_do_everything() {
 }
 
 #[test]
-fn the_sandbox_leaves_only_computing_and_the_existing_socket() {
+fn the_sandbox_leaves_only_computing_and_the_open_connection() {
     let results = probe("confined");
     for name in FORBIDDEN {
         assert!(!results[name], "{name} should be denied: {results:?}");

@@ -1,0 +1,3 @@
+# Lines end the same way on every system: tests compare text byte for byte,
+# and the scripts are also run on Windows.
+* text=auto eol=lf

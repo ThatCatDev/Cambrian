@@ -18,9 +18,7 @@ use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-};
+use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
 use windows_sys::Win32::Security::{
     FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY, TokenIsAppContainer,
 };
@@ -117,25 +115,12 @@ impl Identity {
     fn new() -> io::Result<Self> {
         let name = wide(CONTAINER);
         let mut identity = null_mut();
-        // SAFETY: the strings end with a zero and outlive the calls, and
+        // Only the identity is made. An app container that is registered
+        // with Windows also gets a directory it may write to.
+        // SAFETY: the string ends with a zero and outlives the call, and
         // `identity` is a valid place to write.
-        let status = unsafe {
-            // Windows needs to know of the identity before a process can
-            // have it. Every time but the first it knows already.
-            let text = wide("Cambrian app");
-            CreateAppContainerProfile(
-                name.as_ptr(),
-                text.as_ptr(),
-                text.as_ptr(),
-                null(),
-                0,
-                &mut identity,
-            );
-            match identity.is_null() {
-                true => DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut identity),
-                false => 0,
-            }
-        };
+        let status =
+            unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut identity) };
         match status {
             0 => Ok(Self(identity)),
             status => Err(io::Error::from_raw_os_error(status)),

@@ -1,5 +1,9 @@
 //! The browser shell: window, tab strip, toolbar and the page view.
 
+// A program for the console opens one on Windows when it is started from the
+// Start menu. A build for development keeps it, for the logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(not(windows))]
 mod app_icon;
 mod app_process;

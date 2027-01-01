@@ -1788,11 +1788,16 @@ mod tests {
         drop(same_origin);
         assert_eq!(processes.process_count(), 1);
         // The process was waited for when its last app closed, so it is gone.
-        let gone = Command::new("/bin/kill")
-            .args(["-0", &process_id.to_string()])
-            .output()
-            .unwrap();
-        assert!(!gone.status.success());
+        let gone = if cfg!(windows) {
+            sandbox::is_confined(process_id).is_none()
+        } else {
+            let signal = Command::new("/bin/kill")
+                .args(["-0", &process_id.to_string()])
+                .output()
+                .unwrap();
+            !signal.status.success()
+        };
+        assert!(gone);
 
         // The origin gets a fresh process the next time it is needed.
         let again = start(&mut processes, "https://one.example/a.wasm");
