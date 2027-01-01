@@ -201,7 +201,7 @@ cargo build -p shell
 ./target/debug/browser --devtools=console localhost:8000/live/tracker.page
 ```
 
-The developer tools (`cmd-alt-i`) are how a page is debugged: **Tree** for
+The developer tools (`ctrl-shift-i`, or `cmd-alt-i` on macOS) are how a page is debugged: **Tree** for
 nodes and their styles, **Console** for faults (its *Stream* button lists
 every change a live page was sent and every event it posted), **Network**,
 **History** for stepping back through commits.

@@ -508,8 +508,7 @@ impl DevTools {
     /// Asks where to save every request as a HAR file, and writes it.
     fn save_har(&mut self, cx: &mut Context<Self>) {
         let file = self.network.as_har();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let directory = home.map_or_else(std::env::temp_dir, |home| home.join("Downloads"));
+        let directory = crate::downloads_directory();
         let chosen = cx.prompt_for_new_path(&directory, Some("requests.har"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {

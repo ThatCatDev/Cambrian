@@ -1,0 +1,17 @@
+Cambrian for Linux
+
+Start the browser with ./cambrian. It needs a Vulkan driver, which the package
+mesa-vulkan-drivers provides on Debian, Ubuntu and Fedora.
+
+Chromium confines web pages in a sandbox, and does not start without it. Some
+systems, Ubuntu 23.10 and later among them, keep the sandbox's user namespaces
+from programs they do not know. There, give Chromium its own helper instead:
+
+    sudo chown root:root chromium/chrome-sandbox
+    sudo chmod 4755 chromium/chrome-sandbox
+
+The .deb package does this when it is installed.
+
+cambrian.desktop and cambrian.png are for a menu entry: copy them to
+~/.local/share/applications and ~/.local/share/icons, and change Exec and Icon
+in cambrian.desktop to where the files are.

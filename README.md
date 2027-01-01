@@ -60,7 +60,9 @@ Code from the web runs only in sandboxed processes: Chromium's renderers, and on
 
 ## Try it
 
-macOS only so far. It needs rustup (the toolchain is pinned), full Xcode in `/Applications`, and `cmake` and `ninja` (`brew install cmake ninja`).
+Cambrian runs on Linux and Windows (x86-64) and on macOS (Apple silicon). The [releases](../../releases) have a package for each: a `.deb` or an archive for Linux, and a zip file for Windows and for macOS. The packages are not signed by a known developer, so Windows and macOS ask before they start one: choose *More info*, then *Run anyway* on Windows; on macOS, allow it under *Privacy & Security* in System Settings.
+
+To build it, install rustup (the toolchain is pinned), `cmake`, `ninja` and [what your system needs besides](docs/building.md#building). On Windows, run the scripts in Git Bash.
 
 ```sh
 engines/chromium/bundle.sh          # first build downloads Chromium (about 350 MB)
@@ -69,7 +71,7 @@ examples/serve.py &                 # serves them on localhost:8000
 cargo run -p shell -- localhost:8000/index.page
 ```
 
-That opens a document that links to the examples. `cmd-alt-i` opens the developer tools on any of them. [Building and running](docs/building.md) has the details, the shortcuts and the tests.
+That opens a document that links to the examples. `ctrl-shift-i` (`cmd-alt-i` on macOS) opens the developer tools on any of them. [Building and running](docs/building.md) has the details, the shortcuts and the tests.
 
 ## Where to read more
 

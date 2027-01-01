@@ -1,5 +1,6 @@
-//! Chromium's other processes: its renderers, GPU process and network
-//! service each run this program, from an app bundle inside the engine's.
+//! Chromium's other processes on macOS: its renderers, GPU process and
+//! network service each run this program, from an app bundle inside the
+//! engine's. On other systems they run the engine's own program again.
 
 use cef::{args::Args, *};
 

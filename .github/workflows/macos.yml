@@ -1,0 +1,115 @@
+# Runs the tests on macOS and packs the browser for it, on the same events as
+# tests.yml. It is a workflow of its own so that nothing waits for it: GitHub is
+# often short of macOS machines, and its jobs can be queued for a long time.
+# release.yml calls it too, and does not wait for it either.
+name: macOS
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version that the browser reports, such as v0.3
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one.
+concurrency:
+  # A release calls this workflow, and then the group is the release's own.
+  group: macos-${{ inputs.version || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Clippy
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  workspace:
+    name: Workspace tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked --no-fail-fast
+      # The tests that build the Go counter are ignored by default, because
+      # they need these tools. They run even when a test above has failed.
+      - uses: actions/setup-go@v5
+        if: ${{ !cancelled() }}
+        with:
+          go-version: "1.26"
+          cache: false
+      - run: brew install tinygo-org/tools/tinygo wasm-tools
+        if: ${{ !cancelled() }}
+      - name: Go counter tests
+        if: ${{ !cancelled() }}
+        run: cargo test -p platform-host --locked --no-fail-fast -- --ignored
+
+  engine:
+    name: Web engine tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/chromium
+      # Cargo.lock pins the bindings, and the bindings pin Chromium.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: brew install cmake ninja
+      - run: engines/chromium/bundle.sh
+      - run: cargo test --locked --no-fail-fast
+        working-directory: engines/chromium
+
+  package:
+    name: Package
+    # A pull request is not packed: it builds everything again for release.
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            engines/chromium
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: brew install cmake ninja
+      - run: packaging/package.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      # Before it is started, so that one that does not start can be looked at.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cambrian-macos
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - name: Start the package
+        env:
+          VERSION: ${{ inputs.version || 'development build' }}
+        run: |
+          ditto -x -k dist/cambrian-macos-arm64.zip "$RUNNER_TEMP"
+          packaging/smoke.py "$RUNNER_TEMP/Cambrian.app/Contents/MacOS/cambrian" "$VERSION"

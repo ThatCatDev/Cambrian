@@ -35,23 +35,25 @@ The reload button stops the page while it loads. The star marks the page as a bo
 
 ## Tabs
 
+The shortcuts here are those of Linux and Windows; [Building and running](building.md#shortcuts) lists those of macOS beside them.
+
 | What | How |
 | --- | --- |
-| Choose | A press, `cmd-1` to `cmd-8`, `cmd-9` for the last. |
+| Choose | A press, `ctrl-1` to `ctrl-8`, `ctrl-9` for the last. |
 | Move | Drag a tab onto another's place. |
-| Open behind | Press a link with `cmd` held (in a web page the middle button does it too), or use the link's menu. |
-| Bring back | `cmd-shift-t` opens the tab closed last, up to 25 back. |
-| Another window | `cmd-n`. Windows share history, bookmarks and settings. |
+| Open behind | Press a link with `ctrl` held (in a web page the middle button does it too), or use the link's menu. |
+| Bring back | `ctrl-shift-t` opens the tab closed last, up to 25 back. |
+| Another window | `ctrl-n`. Windows share history, bookmarks and settings. |
 
 ## Screens in the page's place
 
-History (`cmd-y`), Bookmarks (`cmd-alt-b`) and Settings (`cmd-,`) are not pages with addresses. They are the shell's own, drawn where the page would be, and going anywhere puts the page back. Each has a field at its top: it narrows History and Bookmarks, and holds the home page in Settings.
+History (`ctrl-h`), Bookmarks (`ctrl-shift-o`) and Settings (`ctrl-,`) are not pages with addresses. They are the shell's own, drawn where the page would be, and going anywhere puts the page back. Each has a field at its top: it narrows History and Bookmarks, and holds the home page in Settings.
 
 A web page that could not be loaded is shown the same way: Chromium reports its name for the failure (`ERR_NAME_NOT_RESOLVED`), and the shell says what that means in words, with a button to try again.
 
 ## What the shell keeps
 
-All of it is plain text under `~/Library/Application Support/browser/` on macOS (`$XDG_DATA_HOME/browser/` elsewhere), beside the stores of app origins. Each file is written whole, to a file beside it that is then renamed over it, so a crash leaves the old one.
+All of it is plain text under `~/.local/share/browser/` on Linux (or `$XDG_DATA_HOME/browser/`), `~/Library/Application Support/browser/` on macOS and `%LOCALAPPDATA%\browser\` on Windows, beside the stores of app origins. Each file is written whole, to a file beside it that is then renamed over it, so a crash leaves the old one.
 
 | File | Holds | A line is |
 | --- | --- | --- |

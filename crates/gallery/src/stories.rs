@@ -7,8 +7,8 @@ use design::{
     Tone, Trust, TrustMark, Weight, panel, radius, rule, size, space, text,
 };
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement, ParentElement, Pixels, Rgba, SharedString, Styled,
-    div, px,
+    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, Rgba,
+    SharedString, Styled, div, px,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -778,9 +778,11 @@ fn icon_buttons(look: Theme, frame: Theme) -> Vec<AnyElement> {
             "What it says when the pointer rests on it",
             "Every icon button has a name, and the keys that do the same if there are any. The name is also what a screen reader says.",
             on(look.bar, look, frame).items_center().children([
-                design::Tip::new("Back", look).keys("⌘[").element(),
+                design::Tip::new("Back", look)
+                    .keys(design::keys("⌘[", "Alt+Left"))
+                    .element(),
                 design::Tip::new("Reload this page", look)
-                    .keys("⌘R")
+                    .keys(design::keys("⌘R", "Ctrl+R"))
                     .element(),
                 design::Tip::new("Keep this page", look).element(),
             ]),
@@ -1201,9 +1203,9 @@ fn menus(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 panel(look)
                     .w(px(248.0))
                     .py(space::TIGHT)
-                    .child(MenuRow::new("new-tab", "New tab", look).keys("⌘T"))
+                    .child(MenuRow::new("new-tab", "New tab", look).keys(design::keys("⌘T", "Ctrl+T")))
                     .child(rule(look).my(space::TIGHT))
-                    .child(MenuRow::new("find", "Find in page", look).keys("⌘F").hovered(true))
+                    .child(MenuRow::new("find", "Find in page", look).keys(design::keys("⌘F", "Ctrl+F")).hovered(true))
                     .child(
                         div()
                             .flex()
@@ -1231,11 +1233,11 @@ fn menus(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                             ),
                     )
                     .child(rule(look).my(space::TIGHT))
-                    .child(MenuRow::new("history", "History", look).keys("⌘Y"))
-                    .child(MenuRow::new("bookmarks", "Bookmarks", look).keys("⌥⌘B"))
+                    .child(MenuRow::new("history", "History", look).keys(design::keys("⌘Y", "Ctrl+H")))
+                    .child(MenuRow::new("bookmarks", "Bookmarks", look).keys(design::keys("⌥⌘B", "Ctrl+Shift+O")))
                     .child(MenuRow::new("paste", "Paste and go", look).enabled(false))
                     .child(rule(look).my(space::TIGHT))
-                    .child(MenuRow::new("tools", "Developer tools", look).keys("⌥⌘I")),
+                    .child(MenuRow::new("tools", "Developer tools", look).keys(design::keys("⌥⌘I", "Ctrl+Shift+I"))),
             ),
         ),
         specimen(
@@ -1549,6 +1551,24 @@ fn bar(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
                 "Counter",
                 "no page",
             )),
+        ),
+        specimen(
+            frame,
+            "The window's buttons",
+            "On Windows and Linux the bar ends with them: in an ordinary window, and in one that fills the screen. macOS draws its own at the start of the bar.",
+            div()
+                .flex()
+                .gap(space::APART)
+                .child(div().id("window-ordinary").child(design::frame::buttons(
+                    false,
+                    look,
+                    |_, _| {},
+                )))
+                .child(
+                    div()
+                        .id("window-filling-the-screen")
+                        .child(design::frame::buttons(true, look, |_, _| {})),
+                ),
         ),
     ]
 }

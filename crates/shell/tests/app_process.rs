@@ -1,12 +1,11 @@
 //! Drives the real app process over its socket, as the browser does.
 
 use std::io::Read as _;
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use local_socket::Stream;
 use platform_host::ipc::{FromApp, InstanceId, ToApp, decode_update, read_message, write_message};
 use platform_host::{AppUpdate, Event, Mutation, NodeId, ROOT, Tree, Voice};
 
@@ -38,8 +37,8 @@ fn hostile() -> Vec<u8> {
 }
 
 struct AppProcess {
-    child: Child,
-    socket: UnixStream,
+    child: sandbox::Child,
+    socket: Stream,
     /// What apps asked the browser to keep, in order.
     stored: Vec<(String, String)>,
     /// What the process compiled and gave the browser to keep.
@@ -48,13 +47,11 @@ struct AppProcess {
 
 impl AppProcess {
     fn spawn() -> Self {
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         ours.set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_browser-app"))
-            .stdin(Stdio::from(OwnedFd::from(theirs)))
-            .spawn()
-            .expect("the app process should start");
+        let program = Path::new(env!("CARGO_BIN_EXE_browser-app"));
+        let child = sandbox::start(program, &[], theirs).unwrap();
         Self {
             child,
             socket: ours,
@@ -768,10 +765,9 @@ fn an_app_that_crashes_says_why_and_where() {
             .any(|line| line.contains("1 cannot be shared between nobody")),
         "{printed:?}"
     );
-    assert!(
-        printed.iter().any(|line| line.contains("src/lib.rs")),
-        "{printed:?}"
-    );
+    // With the slashes of the system the app was built on.
+    let in_lib = |line: &&str| line.replace('\\', "/").contains("src/lib.rs");
+    assert!(printed.iter().any(in_lib), "{printed:?}");
     // The stack, innermost first, with the app's own function in it by
     // name and by line.
     let frames: Vec<&str> = said
@@ -826,6 +822,7 @@ fn exits_when_the_browser_goes_away() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn keeps_nothing_the_browser_had_open() {
     unsafe extern "C" {
@@ -838,6 +835,19 @@ fn keeps_nothing_the_browser_had_open() {
     // SAFETY: duplicates a descriptor this test owns; the copy is leaked.
     assert!(unsafe { dup(file.as_raw_fd()) } > 2);
 
+    // The program a process runs and the files it has open.
+    #[cfg(target_os = "linux")]
+    let open_files = |process: u32| {
+        let process = std::path::PathBuf::from(format!("/proc/{process}"));
+        let open = std::fs::read_dir(process.join("fd")).expect("the process's files are listed");
+        open.map(|file| file.unwrap().path())
+            .chain([process.join("exe")])
+            // One may have been closed since it was listed.
+            .filter_map(|link| std::fs::read_link(link).ok())
+            .map(|path| format!("{}\n", path.display()))
+            .collect::<String>()
+    };
+    #[cfg(not(target_os = "linux"))]
     let open_files = |process: u32| {
         let listed = Command::new("/usr/sbin/lsof")
             .args(["-p", &process.to_string(), "-Fn"])
@@ -855,12 +865,59 @@ fn keeps_nothing_the_browser_had_open() {
     let open = open_files(process.child.id());
     assert!(
         open.contains("browser-app"),
-        "lsof should list the process:\n{open}"
+        "the process should be listed:\n{open}"
     );
     assert!(
         !open.contains(name),
         "the app process kept the browser's file open:\n{open}"
     );
+}
+
+/// As above. Windows lists no process's open files, but a file opened with
+/// no sharing cannot be opened again while any process has it open.
+#[cfg(windows)]
+#[test]
+fn keeps_nothing_the_browser_had_open() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("open-in-the-browser");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&path)
+    };
+    let file = open().unwrap();
+    // SAFETY: the handle is this test's own and is open.
+    let inherited = unsafe {
+        SetHandleInformation(
+            file.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    };
+    assert_ne!(inherited, 0);
+    assert!(open().is_err(), "the test should see that the file is open");
+
+    let mut process = AppProcess::spawn();
+    process.start(1, &counter(), "http://localhost/counter.wasm");
+    process.commit(1);
+    drop(file);
+    // A compiler that another test started meanwhile may have the file open
+    // until it ends.
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while open().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the app process kept the browser's file open"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(process.child.try_wait().unwrap().is_none());
 }
 
 #[test]
@@ -1727,4 +1784,79 @@ fn texts_of(batch: Vec<Mutation>) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// A command that runs the app process where it cannot be confined: under a
+/// filter that keeps the kernel's own from being set.
+#[cfg(target_os = "linux")]
+fn unconfinable() -> Command {
+    use std::os::unix::process::CommandExt as _;
+
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule,
+    };
+
+    let sets_filter = SeccompCondition::new(
+        0,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::Eq,
+        libc::PR_SET_SECCOMP as u64,
+    )
+    .unwrap();
+    let filter = SeccompFilter::new(
+        [
+            (libc::SYS_seccomp, vec![]),
+            (
+                libc::SYS_prctl,
+                vec![SeccompRule::new(vec![sets_filter]).unwrap()],
+            ),
+        ]
+        .into(),
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EPERM as u32),
+        std::env::consts::ARCH.try_into().unwrap(),
+    );
+    let filter: BpfProgram = filter.unwrap().try_into().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_browser-app"));
+    // SAFETY: setting the filter makes system calls and nothing else.
+    unsafe {
+        command.pre_exec(move || {
+            seccompiler::apply_filter(&filter).map_err(|_| std::io::Error::last_os_error())
+        })
+    };
+    command
+}
+
+/// As above: a process that has a sandbox already cannot enter another.
+#[cfg(target_os = "macos")]
+fn unconfinable() -> Command {
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .args(["-p", "(version 1)(allow default)"])
+        .arg(env!("CARGO_BIN_EXE_browser-app"));
+    command
+}
+
+/// As above: Windows confines a process only as it is created, and this is
+/// not how the browser creates one.
+#[cfg(windows)]
+fn unconfinable() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_browser-app"))
+}
+
+#[test]
+fn refuses_to_run_unconfined() {
+    let (mut ours, theirs) = Stream::pair().unwrap();
+    let output = unconfinable()
+        .stdin(local_socket::stream_as_stdin(theirs).unwrap())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("could not be confined"), "{said}");
+    // It said nothing to the browser either.
+    let mut answer = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut ours, &mut answer);
+    assert_eq!(answer, b"");
 }

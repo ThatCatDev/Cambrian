@@ -142,6 +142,6 @@ It was left for now. Splitting a large program into apps that arrive as they are
 
 ## Seeing it for a real app
 
-The developer tools' Performance pane (`cmd-alt-i`) says, under *Starting*, how long the app took to download, how large it is, how its code was made ready (compiled by the thorough compiler, by the quick one, or kept from an earlier visit and only read in) and how long that took, when an app started on the quick compiler's code was moved to better code, how long its own start-up ran, and when its first commit came.
+The developer tools' Performance pane (`ctrl-shift-i`, or `cmd-alt-i` on macOS) says, under *Starting*, how long the app took to download, how large it is, how its code was made ready (compiled by the thorough compiler, by the quick one, or kept from an earlier visit and only read in) and how long that took, when an app started on the quick compiler's code was moved to better code, how long its own start-up ran, and when its first commit came.
 
 *Compile afresh* in the Faults pane ignores kept code, so that every start behaves like a first visit.

@@ -178,7 +178,7 @@ pub(crate) fn confinement_said(confinement: &Confinement, is_app: bool) -> (bool
         None => (
             false,
             format!(
-                "{process} There is no confinement by the operating system on this platform: the page's code is held by WebAssembly alone."
+                "{process} Whether the operating system confines that process could not be read. A process that it does not confine refuses to run a page's code."
             ),
         ),
     }
@@ -435,6 +435,6 @@ mod tests {
         ));
         assert!(said.contains("NOT confining"));
         let (fine, said) = confinement_said(&held(None, 1), true);
-        assert!(!fine && said.contains("WebAssembly alone"));
+        assert!(!fine && said.contains("could not be read"));
     }
 }

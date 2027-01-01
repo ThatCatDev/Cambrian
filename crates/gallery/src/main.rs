@@ -95,7 +95,7 @@ fn parse_size(text: &str) -> Option<(f32, f32)> {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The gallery's own frame is the browser's dark, whatever page the
         // parts are being tried over.
         let frame = Theme::default();
@@ -105,6 +105,7 @@ impl Render for Gallery {
             let chosen = dark == self.dark;
             div()
                 .id(name)
+                .block_mouse_except_scroll()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -127,6 +128,7 @@ impl Render for Gallery {
             let page = *page;
             div()
                 .id(("page", index))
+                .block_mouse_except_scroll()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -208,6 +210,7 @@ impl Render for Gallery {
         }
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -215,14 +218,14 @@ impl Render for Gallery {
             .text_color(frame.text)
             .text_size(text::BODY)
             .child(
-                // The top row, with room for the window's own buttons.
-                div()
+                // The top row, which is the window's title bar as well.
+                design::frame::moves_window(div(), window)
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(space::TIGHT)
                     .h(size::BAR)
-                    .pl(px(96.0))
+                    .pl(design::frame::start(window))
                     .pr(space::PANEL)
                     .border_b_1()
                     .border_color(frame.line)
@@ -244,7 +247,10 @@ impl Render for Gallery {
                     )
                     .children(modes)
                     .child(div().flex_none().w(space::BASE))
-                    .children(pages),
+                    .children(pages)
+                    .children(design::frame::window_buttons(window, frame, |window, _| {
+                        window.remove_window()
+                    })),
             )
             .child(
                 div().flex().flex_1().min_h_0().child(list).child(
@@ -285,6 +291,7 @@ impl Render for Gallery {
                         ),
                 ),
             )
+            .children(design::frame::edges(window))
     }
 }
 
@@ -301,15 +308,14 @@ fn main() {
             .unwrap_or((1100.0, 750.0));
         let bounds = Bounds::centered(None, extent(px(width), px(height)), cx);
         cx.open_window(
-            WindowOptions {
+            design::frame::without_title_bar(WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Gallery".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(20.0), px(13.0))),
+                    ..Default::default()
                 }),
                 ..Default::default()
-            },
+            }),
             |_, cx| cx.new(|_| Gallery::from_arguments(std::env::args().skip(1))),
         )
         .detach_and_log_err(cx);

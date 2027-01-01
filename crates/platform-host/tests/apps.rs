@@ -1159,21 +1159,28 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
         other => panic!("expected what the start cost, got {other:?}"),
     }
 
-    // A call that never ends is stopped after the time a call may take,
-    // though the clock ticks a hundred times faster while it is profiled.
+    // A call that never ends is stopped after the time a call may take, or
+    // on a fast machine the work it may do, whichever is first; and not
+    // before, though the clock ticks a hundred times faster while it is
+    // profiled.
     let began = std::time::Instant::now();
     app.send_event(button_around(&tree, "Never return"), Event::Click);
     let cost = match next() {
         AppUpdate::Called(cost) => cost,
         other => panic!("expected what the call cost, got {other:?}"),
     };
+    let worked_all_it_may = cost.fuel >= platform_host::FUEL_PER_CALL / 100 * 99;
     assert!(
-        began.elapsed() >= Duration::from_secs(4),
-        "{:?}",
+        began.elapsed() >= Duration::from_secs(4) || worked_all_it_may,
+        "{:?}, {cost:?}",
         began.elapsed()
     );
     assert!(cost.what.starts_with("a click"), "{}", cost.what);
-    assert!(cost.micros >= 4_000_000, "{}", cost.micros);
+    assert!(
+        cost.micros >= 4_000_000 || worked_all_it_may,
+        "{}",
+        cost.micros
+    );
 
     // It stops, and what the profiler found comes before that is said.
     assert_eq!(next(), AppUpdate::Profiling(false));
@@ -1181,12 +1188,20 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
         AppUpdate::Profile(profile) => *profile,
         other => panic!("expected the profile, got {other:?}"),
     };
-    // The clock of an app that is not profiled ticks about fifty times in
-    // such a call. How near a profiled one comes to a thousand a second is
-    // up to the system: a busy machine wakes the clock late.
-    assert!(profile.samples > 200, "{} samples", profile.samples);
+    // The clock of an app that is not profiled ticks ten times a second. How
+    // near a profiled one comes to a thousand is up to the system, as a busy
+    // machine wakes the clock late, but it is more than twenty.
+    assert!(
+        u64::from(profile.samples) > cost.micros / 50_000,
+        "{} samples in {} microseconds",
+        profile.samples,
+        cost.micros
+    );
     assert!(!profile.cut);
-    // The time is in what the browser called, and nearly all of it there.
+    // The time is in what the browser called, and nearly all of it there. It
+    // is what the samples stand for, which is less than the call took where
+    // the clock woke late: one sample stands for a fiftieth of a second at
+    // most.
     let root = &profile.frames[0];
     assert_eq!(root.parent, None);
     let found: u64 = profile
@@ -1195,7 +1210,22 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
         .filter(|frame| frame.parent.is_none())
         .map(|frame| frame.total)
         .sum();
-    assert!((3_000_000..=6_000_000).contains(&found), "{found}");
+    let file: serde_json::Value = serde_json::from_slice(&profile.file).unwrap();
+    let sampled: u64 = file["threads"][0]["samples"]["threadCPUDelta"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stretch| stretch.as_u64().unwrap())
+        .sum();
+    assert!(
+        (sampled / 10 * 9..=sampled).contains(&found),
+        "{found} of {sampled}"
+    );
+    assert!(
+        found > 0 && found <= cost.micros / 10 * 12,
+        "{found} of {}",
+        cost.micros
+    );
     let own: u64 = profile.frames.iter().map(|frame| frame.own).sum();
     assert_eq!(own, found);
     for frame in &profile.frames {

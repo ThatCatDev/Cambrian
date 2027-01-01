@@ -1752,8 +1752,10 @@ pub(crate) fn frame_names(frame: &wasmtime::FrameInfo) -> (String, Option<String
 
 /// A source file's path, with the long prefix of a file from Rust's own
 /// library (`/rustc/<the compiler's commit>/library/`) cut to `rust/`, and
-/// that of one from the C library under it to `libc/`.
+/// that of one from the C library under it to `libc/`. The slashes of an app
+/// built on Windows are turned.
 fn language_path(file: &str) -> String {
+    let file = file.replace('\\', "/");
     let rust = file
         .strip_prefix("/rustc/")
         .and_then(|rest| rest.split_once("/library/"));
@@ -1766,7 +1768,7 @@ fn language_path(file: &str) -> String {
         .flatten();
     match libc {
         Some((_, inside)) => format!("libc/{inside}"),
-        None => file.to_owned(),
+        None => file,
     }
 }
 
@@ -1957,6 +1959,7 @@ mod tests {
             language_path("/rustc/0ef1bc386059596d/library/std/src/panicking.rs"),
             "rust/std/src/panicking.rs"
         );
+        assert_eq!(language_path(r"D:\app\src/lib.rs"), "D:/app/src/lib.rs");
         assert_eq!(
             language_path("/home/me/app/src/lib.rs"),
             "/home/me/app/src/lib.rs"

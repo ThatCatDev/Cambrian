@@ -68,6 +68,7 @@ pub struct Tab {
     /// taken before the one seen at its top edge.
     named_colour: Option<(u8, u8, u8)>,
     /// When the page's colour was last looked at.
+    #[cfg(target_os = "macos")]
     colour_seen: Option<std::time::Instant>,
     /// The size last sent to the engine, in device pixels, with the scale factor.
     sent_size: Option<(u32, u32, f32)>,
@@ -142,7 +143,8 @@ pub enum SurfaceView {
     Unavailable,
 }
 
-/// How often the colour at the top of an engine's page is read.
+/// How often the colour at the top of an engine's page is read from a
+/// surface, which is slow.
 #[cfg(target_os = "macos")]
 const COLOUR_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -184,6 +186,7 @@ impl Tab {
             surface_view: SurfaceView::NotCreated,
             page_colour: None,
             named_colour: None,
+            #[cfg(target_os = "macos")]
             colour_seen: None,
             sent_size: None,
             visible: false,
@@ -530,6 +533,8 @@ impl Tab {
                 }
             }
             FromEngine::Frame { width, height } => {
+                let (across, down) = (width as usize, height as usize);
+                self.look_at_colour(across, down, |x| pixel_at(&payload, across, x, 2));
                 if let Some(frame) = render_image(width, height, payload) {
                     replace_image(&mut self.frame, Some(frame), window, cx);
                 }
@@ -663,6 +668,26 @@ impl Tab {
         None
     }
 
+    /// Takes the colour at the top of the page, which the browser's bar is
+    /// drawn in, from a frame of the page. `pixel` reads a pixel of the
+    /// page's top edge. Returns whether the colour changed.
+    fn look_at_colour(
+        &mut self,
+        width: usize,
+        height: usize,
+        pixel: impl Fn(usize) -> Option<[u8; 4]>,
+    ) -> bool {
+        if width <= 16 || height <= 8 {
+            return false;
+        }
+        let colour = edge_colour(pixel(4), pixel(width - 5));
+        if colour.is_none() || colour == self.page_colour {
+            return false;
+        }
+        self.page_colour = colour;
+        true
+    }
+
     /// Puts a shared GPU surface on screen, creating the native view that
     /// displays surfaces the first time one arrives. Returns whether the
     /// tab's element tree changed.
@@ -690,8 +715,6 @@ impl Tab {
             }
             changed = true;
         }
-        // The browser's bar takes the colour at the top of the page. Reading
-        // a surface is slow, so it is looked at a few times a second.
         let now = std::time::Instant::now();
         let due = self
             .colour_seen
@@ -700,17 +723,8 @@ impl Tab {
             self.colour_seen = Some(now);
             // The top row of the page is the last row of the surface.
             let (width, height) = (surface.width(), surface.height());
-            if width > 16 && height > 8 {
-                let row = height - 3;
-                let colour = edge_colour(
-                    surface.read_pixel(4, row),
-                    surface.read_pixel(width - 5, row),
-                );
-                if colour.is_some() && colour != self.page_colour {
-                    self.page_colour = colour;
-                    changed = true;
-                }
-            }
+            let row = height.saturating_sub(3);
+            changed |= self.look_at_colour(width, height, |x| surface.read_pixel(x, row));
         }
         // A new surface needs no GPUI repaint: the layer shows it directly.
         if let SurfaceView::Showing { layer, .. } = &mut self.surface_view {
@@ -725,6 +739,12 @@ impl Tab {
         replace_image(&mut self.frame, None, window, cx);
         replace_image(&mut self.favicon, None, window, cx);
     }
+}
+
+/// A pixel of a frame of four-byte pixels, or `None` if it has none there.
+fn pixel_at(pixels: &[u8], width: usize, x: usize, y: usize) -> Option<[u8; 4]> {
+    let start = (y * width + x) * 4;
+    pixels.get(start..start + 4)?.try_into().ok()
 }
 
 /// Wraps BGRA pixels for display, or `None` if there are none or their length
@@ -798,5 +818,25 @@ mod tests {
         // Something else is under one end: no answer.
         assert_eq!(edge_colour(Some(pink), Some([0, 0, 0, 255])), None);
         assert_eq!(edge_colour(None, Some(pink)), None);
+    }
+
+    #[test]
+    fn a_pages_colour_is_taken_from_a_frame_of_pixels() {
+        let (width, height) = (20, 10);
+        let pink = [200, 190, 240, 255];
+        let frame = pink.repeat(width * height);
+        let mut tab = tab_at("https://example.org/");
+        let look = |tab: &mut Tab, frame: &[u8]| {
+            tab.look_at_colour(width, height, |x| pixel_at(frame, width, x, 2))
+        };
+        // A frame that is shorter than it says has no colour.
+        assert!(!look(&mut tab, &[]));
+        assert_eq!(tab.page_colour(), None);
+        assert!(look(&mut tab, &frame));
+        assert_eq!(tab.page_colour(), Some((240, 190, 200)));
+        // The next frame counts however soon it comes, as it may be the last.
+        let green = [0, 255, 0, 255].repeat(width * height);
+        assert!(look(&mut tab, &green));
+        assert_eq!(tab.page_colour(), Some((0, 255, 0)));
     }
 }

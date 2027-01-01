@@ -1,7 +1,8 @@
 # Runs the checks that CONTRIBUTING.md asks for before a change is sent, other
-# than building the examples, which examples-image.yml does on master. The
-# browser runs on macOS only so far, so its tests run there. The Linux job
-# compiles the code without running it, to keep a later port within reach.
+# than building the examples, which examples-image.yml does on master.
+#
+# macOS has a workflow of its own, macos.yml: GitHub is often short of macOS
+# machines, and nothing here waits for one.
 name: Tests
 
 on:
@@ -9,23 +10,29 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+  # release.yml runs the tests before it publishes.
+  workflow_call:
 
 permissions:
   contents: read
 
 # A newer push to a pull request replaces the run of the older one.
 concurrency:
-  group: tests-${{ github.ref }}
+  # A release runs them apart from those of the branch it is made from.
+  group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  # Writing it takes a large part of a build, most of all on Windows, and
+  # nobody debugs here.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   lint:
     name: Formatting and clippy
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -36,47 +43,9 @@ jobs:
       - name: Formatting of the page for other browsers
         run: cargo fmt --all --check
         working-directory: web
+      # What the browser's window is built with on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  workspace:
-    name: Workspace tests
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked --no-fail-fast
-      # The tests that build the Go counter are ignored by default, because
-      # they need these tools. They run even when a test above has failed.
-      - uses: actions/setup-go@v5
-        if: ${{ !cancelled() }}
-        with:
-          go-version: "1.26"
-          cache: false
-      - run: brew install tinygo-org/tools/tinygo wasm-tools
-        if: ${{ !cancelled() }}
-      - name: Go counter tests
-        if: ${{ !cancelled() }}
-        run: cargo test -p platform-host --locked --no-fail-fast -- --ignored
-
-  engine:
-    name: Web engine tests
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: engines/chromium
-      # Cargo.lock pins the bindings, and the bindings pin Chromium.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.local/share/cef
-          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
-      - run: brew install cmake ninja
-      - run: engines/chromium/bundle.sh
-      - run: cargo test --locked --no-fail-fast
-        working-directory: engines/chromium
 
   web:
     name: Tests of the page for other browsers
@@ -104,11 +73,83 @@ jobs:
       - run: go vet ./... && go test ./...
         working-directory: examples/live-go
 
-  linux:
-    name: Linux compile check
+  workspace:
+    name: Workspace tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets --locked
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  engine:
+    name: Web engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/chromium
+      # Cargo.lock pins the bindings, and the bindings pin Chromium.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build xvfb
+      # Chromium's sandbox needs them, and Ubuntu keeps them from programs it
+      # does not know.
+      - name: Allow user namespaces
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: engines/chromium
+      - run: engines/chromium/bundle.sh
+      - run: xvfb-run -a cargo test --locked --no-fail-fast
+        working-directory: engines/chromium
+
+  windows-clippy:
+    name: Clippy on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  windows-workspace:
+    name: Workspace tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  windows-engine:
+    name: Web engine tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CEF_PATH: ${{ github.workspace }}/../cef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/chromium
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CEF_PATH }}
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: choco install ninja --no-progress -y
+      - run: engines/chromium/bundle.sh
+      - run: cargo test --locked --no-fail-fast
+        working-directory: engines/chromium

@@ -1,6 +1,6 @@
 # Builds the examples and publishes them as a container image:
 # harbor.floret.dev/floret/cambrian-examples. The examples are built on macOS,
-# where the browser's own tools build, and the image on Linux.
+# where Homebrew has the tools for the Go example, and the image on Linux.
 name: Examples image
 
 on:
