@@ -5,6 +5,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use local_socket::Stream;
@@ -26,21 +27,39 @@ fn probe_program() -> &'static PathBuf {
 }
 
 /// Reads all that the probe reports. Where it waits for connections, tries to
-/// make one and tells it whether that worked.
-fn listen_to(probe: &mut Stream) -> String {
-    let mut answers = probe.try_clone().unwrap();
-    let mut reported = String::new();
-    for line in BufReader::new(probe).lines() {
-        let line = line.unwrap();
-        if let Some(port) = line.strip_prefix("listening ") {
-            let address = SocketAddr::from(([127, 0, 0, 1], port.parse().unwrap()));
-            let reached = TcpStream::connect_timeout(&address, Duration::from_secs(3)).is_ok();
-            answers.write_all(&[reached.into()]).unwrap();
+/// make one and tells it whether that worked. A probe that says nothing for a
+/// minute is stopped, and the test fails with what it had said by then: a
+/// confined process that hangs would otherwise hold the whole run.
+fn listen_to(probe: Stream, stop: &mut dyn FnMut()) -> String {
+    let (lines, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut answers = probe.try_clone().unwrap();
+        for line in BufReader::new(probe).lines() {
+            let Ok(line) = line else { break };
+            if let Some(port) = line.strip_prefix("listening ") {
+                let address = SocketAddr::from(([127, 0, 0, 1], port.parse().unwrap()));
+                let reached = TcpStream::connect_timeout(&address, Duration::from_secs(3)).is_ok();
+                let _ = answers.write_all(&[reached.into()]);
+            }
+            if lines.send(line).is_err() {
+                break;
+            }
         }
-        reported.push_str(&line);
-        reported.push('\n');
+    });
+    let mut reported = String::new();
+    loop {
+        match said.recv_timeout(Duration::from_secs(60)) {
+            Ok(line) => {
+                reported.push_str(&line);
+                reported.push('\n');
+            }
+            Err(RecvTimeoutError::Disconnected) => return reported,
+            Err(RecvTimeoutError::Timeout) => {
+                stop();
+                panic!("the probe said nothing for a minute, after:\n{reported}");
+            }
+        }
     }
-    reported
 }
 
 /// Runs the probe and returns what it reported.
@@ -56,7 +75,7 @@ fn probe(confinement: &str) -> BTreeMap<String, bool> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
 
-    let (mut ours, theirs) = Stream::pair().unwrap();
+    let (ours, theirs) = Stream::pair().unwrap();
     let program = probe_program();
     let home = std::env::home_dir().expect("a home directory");
     let arguments = [
@@ -73,12 +92,12 @@ fn probe(confinement: &str) -> BTreeMap<String, bool> {
             .stdin(local_socket::stream_as_stdin(theirs).unwrap())
             .spawn()
             .expect("the probe should run");
-        reported = listen_to(&mut ours);
+        reported = listen_to(ours, &mut || drop(process.kill()));
         process.wait()
     } else {
         let mut process =
             sandbox::start(program, &arguments, theirs).expect("the probe should run confined");
-        reported = listen_to(&mut ours);
+        reported = listen_to(ours, &mut || drop(process.kill()));
         process.wait()
     };
     let status = status.unwrap();
