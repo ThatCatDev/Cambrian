@@ -61,3 +61,4 @@ button.cambrian-tools-row:hover { background: var(--ground); }
 .cambrian-tools-outline[hidden] { display: none; }
 .cambrian-tools-request .cambrian-tools-text { flex: 1; }
 .cambrian-tools-side button.cambrian-tools-tab { margin-top: 8px; background: var(--ground); }
+.cambrian-tools-arriving { color: var(--accent); }

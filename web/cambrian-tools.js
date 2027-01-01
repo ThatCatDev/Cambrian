@@ -101,8 +101,16 @@ class Tools {
   draw() {
     const kept = this.body.firstElementChild?.scrollTop ?? 0;
     const atEnd = this.atEnd();
+    // What is read beside the list stays where it was read to, and an
+    // answer still arriving is followed if its end was in view.
+    const side = this.body.querySelector('.cambrian-tools-side');
+    const read = side?.scrollTop ?? 0;
+    const following = side && side.dataset.arriving && side.scrollTop + side.clientHeight >= side.scrollHeight - 4;
+    const same = side?.dataset.about;
     this.body.replaceChildren();
     this[this.pane]();
+    const beside = this.body.querySelector('.cambrian-tools-side');
+    if (beside && beside.dataset.about === same) beside.scrollTop = following ? beside.scrollHeight : read;
     const list = this.body.firstElementChild;
     if (list) list.scrollTop = (this.pane === 'console' || this.pane === 'history') && atEnd ? list.scrollHeight : kept;
     this.status.textContent = this.shown == null ? '' : `Showing the page after commit ${this.shown}`;
@@ -143,6 +151,7 @@ class Tools {
   about() {
     const side = make('div', 'cambrian-tools-side');
     const node = this.chosen == null ? null : this.page.ask(ASK.node, this.chosen);
+    side.dataset.about = `node ${this.chosen}`;
     if (!node) {
       side.append(make('p', 'cambrian-tools-empty', 'Choose a node to see its style and what changed it.'));
       return side;
@@ -192,6 +201,8 @@ class Tools {
 
   network() {
     const requests = this.page.ask(ASK.network) ?? [];
+    // Until one is chosen, the page's own request is the one shown.
+    if (this.asked == null && requests.length) this.asked = requests[0].id;
     const list = make('div', 'cambrian-tools-list');
     if (!requests.length) list.append(make('p', 'cambrian-tools-empty', 'No requests have been made yet.'));
     for (const request of requests) {
@@ -205,6 +216,7 @@ class Tools {
         make('span', 'cambrian-tools-kind', request.method),
         make('span', 'cambrian-tools-text', request.name),
         make('span', 'cambrian-tools-mark', String(outcome)),
+        request.progress === 'receiving' ? make('span', 'cambrian-tools-mark cambrian-tools-arriving', 'still arriving') : '',
         make('span', 'cambrian-tools-faint', request.type ?? ''),
         make('span', 'cambrian-tools-faint', size(request.received)),
         make('span', 'cambrian-tools-faint', took),
@@ -223,6 +235,8 @@ class Tools {
   exchange() {
     const side = make('div', 'cambrian-tools-side');
     const request = this.asked == null ? null : this.page.ask(ASK.request, this.asked);
+    side.dataset.about = `request ${this.asked}`;
+    if (request?.progress === 'receiving') side.dataset.arriving = 'yes';
     if (!request) {
       side.append(make('p', 'cambrian-tools-empty', 'Choose a request to see what was sent and what came back.'));
       return side;
@@ -235,14 +249,16 @@ class Tools {
     };
     const headers = (list) => (list ?? []).map(([name, value]) => `${name}: ${value}`).join('\n');
     fact('asked by', request.who === 'navigation' ? 'the page' : `the ${request.who}`);
+    const arriving = request.progress === 'receiving';
     fact('outcome', request.why ? `${request.progress}: ${request.why}` : (request.status ?? request.progress));
+    if (arriving) fact('state', 'still arriving: the server keeps this answer open and adds to it. What it adds shows at the end of the body below, and one line at a time in the Console.');
     fact('first answer', request.after == null ? null : `${Math.round(request.after * 1000)} ms`);
     fact('took', request.took == null ? null : `${Math.round(request.took * 1000)} ms`);
     fact('received', size(request.received));
     fact('sent headers', headers(request.asked));
     fact('sent body', request.sent);
     fact('answer headers', headers(request.answered));
-    fact('answer body', request.received ? request.body : null);
+    fact(arriving ? 'answer body so far' : 'answer body', request.received ? request.body : null);
     side.append(facts);
     const copy = make('button', 'cambrian-tools-tab', 'Copy as curl');
     copy.addEventListener('click', () => navigator.clipboard?.writeText(request.curl));

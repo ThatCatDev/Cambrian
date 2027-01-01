@@ -63,7 +63,7 @@ Press alt-T, or add `?tools` to the address (`?tools=console` opens at a pane). 
 | --- | --- |
 | Tree | Every node, with an outline over the one pointed at. Choosing a node shows its style as a document writes it, its role, what it listens for, and which commits changed it. |
 | Console | Each commit summed up, what an app printed or logged, each event it was told of, each change a live page's server sent and each event posted to it, and why an app was stopped. |
-| Network | The page's own fetch, its app's download, what the app asked for and what a live page posted: status, type, size, time, headers, bodies, and the request as a `curl` command. |
+| Network | The page's own fetch, its app's download, what the app asked for and what a live page posted: status, type, size, time, headers, bodies, and the request as a `curl` command. The page's own request is shown until another is chosen. A live page's is marked *still arriving*, and its body grows as the server sends changes: scroll to its end and it is followed. |
 | History | Every commit. Choosing one shows the page as it stood after it, while the page itself goes on underneath. |
 
 The panel asks the core and draws the answers. The lines, the summaries and the history are made by the code Cambrian's own tools use.
