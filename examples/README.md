@@ -8,6 +8,14 @@ examples/serve.py                       # serves examples/dist on localhost:8000
 ./target/debug/browser localhost:8000/index.page
 ```
 
+They are also served, already built, at `examples.cambrian.floretos.com`, so the browser is all you need to try them:
+
+```sh
+./target/debug/browser https://examples.cambrian.floretos.com/index.page
+```
+
+That server is the Go one (`examples/live-go`) in a container, built by `examples/Dockerfile` and the *Examples image* workflow whenever the examples change. Its live pages are shared by everyone who opens them and start afresh when it restarts. Another browser will not show these pages; it downloads them as files.
+
 The Go counter is built only if [TinyGo](https://tinygo.org) and `wasm-tools` are installed. Adding `?slow` to an address makes the server send the file a little at a time, to show a page appearing as it arrives.
 
 New here? [Your first three pages](../docs/getting-started.md) walks through `docs/`, `hello-rs` and `live-go/hello` in that order.
