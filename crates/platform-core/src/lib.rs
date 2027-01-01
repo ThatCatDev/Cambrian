@@ -39,6 +39,7 @@ pub mod bindings {
 
 pub mod app;
 pub mod document;
+pub mod island;
 pub mod replay;
 pub mod storage;
 pub mod tools;

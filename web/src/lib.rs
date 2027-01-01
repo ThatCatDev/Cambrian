@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_CALL, MAX_RANDOM_BYTES};
 use platform_core::document::markup::style_text;
-use platform_core::document::{Format, Reader};
+use platform_core::document::{Format, Reader, check_islands};
+use platform_core::island::{Part, Whole, ids_of, island_of};
 use platform_core::storage::Storage;
 use platform_core::tools::as_batch;
 use platform_core::tools::console::{
@@ -35,6 +36,14 @@ struct Page {
     /// Whether the app's next commit builds the page anew, in place of
     /// the page its document wrote.
     taking_over: bool,
+    /// The apps the document gave parts of its page to, by their place in
+    /// what it named: those that have begun.
+    islands: Vec<Option<Island>>,
+    /// The page the document built, in the islands' keeping once the
+    /// first of them begins.
+    whole: Option<Whole>,
+    /// Whose calls are being answered: the page's app, or an island.
+    speaking: Option<usize>,
     tree: Tree,
     history: History,
     console: Vec<Entry>,
@@ -42,6 +51,15 @@ struct Page {
     /// Whether the document itself has all arrived: what comes after is
     /// what its server sends to change it.
     arrived: bool,
+}
+
+/// An app that was given part of a document's page.
+struct Island {
+    /// Where it is, as the document wrote it.
+    url: String,
+    /// Its part of the page, by the browser's own rules for one.
+    part: Part,
+    calls: Calls,
 }
 
 thread_local! {
@@ -259,6 +277,86 @@ pub extern "C" fn cambrian_app_begin() {
     });
 }
 
+/// Says whose calls come next: 0 for the page's app, and one more than its
+/// place among those the document named for an app given part of a page.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_app_for(which: u32) {
+    with_page(|page| page.speaking = (which as usize).checked_sub(1));
+}
+
+/// Begins the app the document gave part of its page to, which is the one
+/// whose calls come next. The document must have ended. The answer is
+/// `null`, or why the app is not to be started.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_island_begin(now: f64) {
+    let refused = with_page(|page| {
+        let index = page.speaking?;
+        let why = page.island_begin(index).err()?;
+        page.say(Entry::notice(&why), now);
+        Some(why)
+    });
+    set_answer(serde_json::to_vec(&refused.flatten()).unwrap_or_default());
+}
+
+/// The start-up of the app given part of a page has finished: what the
+/// document put in its part goes and what the app built comes, in one
+/// step. The answer is as for [`cambrian_app_commit`].
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_island_started(now: f64) {
+    let answer = with_page(|page| island_answer(page, None, now));
+    set_answer(serde_json::to_vec(&answer.unwrap_or(Value::Null)).unwrap_or_default());
+}
+
+fn island_answer(page: &mut Page, written: Option<&[u8]>, now: f64) -> Value {
+    match page.island_commit(written, now) {
+        Ok(batch) if batch.is_empty() => json!({ "batches": [], "anew": false }),
+        Ok(batch) => json!({ "batches": [batch], "anew": false }),
+        Err(why) => {
+            let said = page.island_stop(&why);
+            if let Some(said) = &said {
+                page.say(Entry::stopped(said), now);
+            }
+            json!({ "stopped": said.unwrap_or(why) })
+        }
+    }
+}
+
+/// Something happened to a node of a page with apps in parts of it: the
+/// event is written at `pointer`, as JSON. The answer is which app is to
+/// be told and its own number for the node, `[which, node]` with `which`
+/// as [`cambrian_app_for`] takes it, or `null` if none is.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_island_heard(
+    node: u32,
+    pointer: *mut u8,
+    length: usize,
+    now: f64,
+) {
+    let bytes = unsafe { taken(pointer, length) };
+    let told = with_page(|page| {
+        let written: Value = serde_json::from_slice(&bytes).ok()?;
+        let event: Event = shaped::read(&written).ok()?;
+        let index = island_of(node)?;
+        let island = page.islands.get(index)?.as_ref()?;
+        let own = island.part.island_id(node)?;
+        if island.part.stopped() {
+            return None;
+        }
+        if let Event::TextChanged(text) = &event {
+            page.tree.set_input_text(node, text.clone());
+        }
+        if !page.tree.listens(node, kind_of(&event)) {
+            return None;
+        }
+        page.say(Entry::event(node, &event), now);
+        Some((index + 1, own))
+    });
+    set_answer(serde_json::to_vec(&told.flatten()).unwrap_or_default());
+}
+
 /// The app committed the changes written at `pointer`, a JSON list, each as
 /// its call gave it. The answer is `{ batches, anew }`, or `{ stopped }`
 /// with why the app is to be stopped.
@@ -268,15 +366,24 @@ pub extern "C" fn cambrian_app_begin() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cambrian_app_commit(pointer: *mut u8, length: usize, now: f64) {
     let bytes = unsafe { taken(pointer, length) };
-    let answer = with_page(|page| match page.app_commit(&bytes, now) {
+    let answer = with_page(|page| {
+        if page.speaking.is_some() {
+            return island_answer(page, Some(&bytes), now);
+        }
+        app_answer(page, &bytes, now)
+    });
+    set_answer(serde_json::to_vec(&answer.unwrap_or(Value::Null)).unwrap_or_default());
+}
+
+fn app_answer(page: &mut Page, bytes: &[u8], now: f64) -> Value {
+    match page.app_commit(bytes, now) {
         Ok((batch, anew)) => json!({ "batches": [batch], "anew": anew }),
         Err(why) => {
             let said = format!("The app was stopped: {why}.");
             page.say(Entry::stopped(&said), now);
             json!({ "stopped": said })
         }
-    });
-    set_answer(serde_json::to_vec(&answer.unwrap_or(Value::Null)).unwrap_or_default());
+    }
 }
 
 /// The app wrote to standard output (0) or standard error (1).
@@ -381,7 +488,15 @@ pub unsafe extern "C" fn cambrian_app_stopped(pointer: *mut u8, length: usize, n
     with_page(|page| {
         let lines = page.calls().finish_lines(since(now));
         page.said(lines, now);
-        page.say(Entry::stopped(&String::from_utf8_lossy(&bytes)), now);
+        let why = String::from_utf8_lossy(&bytes).into_owned();
+        let said = match page.speaking {
+            // Of an app given part of a page, which app is said too.
+            Some(_) => page.island_stop(why.trim_start_matches("The app stopped: ")),
+            None => Some(why),
+        };
+        if let Some(said) = said {
+            page.say(Entry::stopped(&said), now);
+        }
     });
 }
 
@@ -610,6 +725,9 @@ impl Page {
             reader,
             app: None,
             taking_over: false,
+            islands: Vec::new(),
+            whole: None,
+            speaking: None,
             tree: Tree::new(),
             history: History::new(),
             console: Vec::new(),
@@ -618,8 +736,106 @@ impl Page {
         }
     }
 
+    /// What the app whose calls are being answered has queued and said.
     fn calls(&mut self) -> &mut Calls {
-        self.app.get_or_insert_with(Calls::new)
+        let island = self.speaking.and_then(|index| self.islands.get_mut(index));
+        match island {
+            Some(Some(island)) => &mut island.calls,
+            _ => self.app.get_or_insert_with(Calls::new),
+        }
+    }
+
+    fn island(&mut self) -> Option<&mut Island> {
+        self.islands.get_mut(self.speaking?)?.as_mut()
+    }
+
+    /// Begins the island numbered `index` among those the document named.
+    /// An error is why it was not begun.
+    fn island_begin(&mut self, index: usize) -> Result<(), String> {
+        let reader = self.reader.as_ref().ok_or("the page is not a document")?;
+        let named = reader.islands().to_vec();
+        let island = named.get(index).ok_or("the document names no such app")?;
+        let url = island.url.clone();
+        let begun = (|| {
+            if self.whole.is_none() {
+                check_islands(&self.tree, &named)?;
+                // The islands keep the document's page apart from the one
+                // shown, which has their own nodes in it too.
+                let mut tree = Tree::new();
+                tree.apply(as_batch(&self.tree))
+                    .map_err(|error| error.to_string())?;
+                self.whole = Some(Whole::new(tree));
+            }
+            let whole = self.whole.as_ref().ok_or("the page is not whole")?;
+            Part::new(&whole.tree, island.node, ids_of(index))
+        })();
+        let part = begun.map_err(|why: String| {
+            format!("The app `{url}` for part of the page was not started: {why}")
+        })?;
+        if self.islands.len() <= index {
+            self.islands.resize_with(index + 1, || None);
+        }
+        let calls = Calls::new();
+        self.islands[index] = Some(Island { url, part, calls });
+        Ok(())
+    }
+
+    /// Takes what an island committed, or, with nothing `written`, that
+    /// its start-up has finished. Gives the changes to draw, in the page's
+    /// numbers: none while the island is starting.
+    fn island_commit(&mut self, written: Option<&[u8]>, now: f64) -> Result<Vec<Mutation>, String> {
+        let mut batch = Vec::new();
+        if let Some(written) = written {
+            let written: Vec<Value> =
+                serde_json::from_slice(written).map_err(|error| error.to_string())?;
+            for change in &written {
+                let change: Mutation = shaped::read(change).map_err(|error| error.to_string())?;
+                self.calls().push(change)?;
+            }
+            batch = self.calls().commit();
+        }
+        let whole = self.whole.as_mut();
+        let island = self
+            .speaking
+            .and_then(|index| self.islands.get_mut(index)?.as_mut());
+        let (Some(whole), Some(island)) = (whole, island) else {
+            return Ok(Vec::new());
+        };
+        let shown = match written {
+            Some(_) => island.part.commit(batch, whole)?,
+            None => {
+                let shown = island.part.started(whole)?;
+                // No event is kept for an island here before it starts.
+                island.part.kept_events_done();
+                shown
+            }
+        };
+        let Some(shown) = shown else {
+            return Ok(Vec::new());
+        };
+        let cause = format!("the app `{}` for part of the page", island.url);
+        self.commits += 1;
+        self.say(Entry::commit(self.commits, &shown), now);
+        self.history
+            .push(self.commits, since(now), &cause, &shown, false);
+        self.tree
+            .apply(shown.clone())
+            .map_err(|error| error.to_string())?;
+        Ok(shown)
+    }
+
+    /// Ends the island whose calls are being answered, and gives what is
+    /// said of it: nothing if it had stopped already.
+    fn island_stop(&mut self, reason: &str) -> Option<String> {
+        let island = self.island()?;
+        let took_over = island.part.stop()?;
+        let url = &island.url;
+        Some(match took_over {
+            true => format!("The app `{url}` for part of the page stopped: {reason}"),
+            false => format!(
+                "The app `{url}` for part of the page stopped before it took over: {reason}"
+            ),
+        })
     }
 
     /// Puts lines the app said in the console.
@@ -824,5 +1040,66 @@ impl Page {
             })
             .collect();
         json!(moments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &str = "document 1\ncolumn {\n    \"Above\"\n    column app=counter.wasm height=100 {\n        \"On its way.\"\n    }\n    \"Below\"\n}\n";
+
+    fn changes(written: &str) -> Vec<u8> {
+        written.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn an_app_given_part_of_a_page_is_held_to_it() {
+        let mut page = Page::new(Some(Reader::new(Format::Text)));
+        let reader = page.reader.as_mut().unwrap();
+        let mut batches = reader.feed(DOCUMENT.as_bytes()).unwrap();
+        batches.extend(reader.end().unwrap());
+        page.commit(batches, 0.0).unwrap();
+        let mount = page.reader.as_ref().unwrap().islands()[0].node;
+        let before = page.tree.len();
+
+        page.speaking = Some(0);
+        page.island_begin(0).unwrap();
+        // What it builds while starting is not shown.
+        let built = r#"[{"tag":"create-node","val":{"id":1,"kind":"text"}},
+            {"tag":"set-text","val":{"id":1,"text":"Count: 0"}},
+            {"tag":"append-child","val":{"parent":0,"child":1}}]"#;
+        assert!(
+            page.island_commit(Some(&changes(built)), 1.0)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(page.tree.len(), before);
+
+        // When it has started, what the document put there goes and what
+        // it built comes, in one batch, under the node it was given.
+        let shown = page.island_commit(None, 2.0).unwrap();
+        assert!(matches!(shown[0], Mutation::Remove { .. }));
+        let made = ids_of(0).start;
+        assert_eq!(page.tree.parent(made), Some(mount));
+        assert_eq!(page.tree.len(), before);
+        assert_eq!(
+            page.islands[0].as_ref().unwrap().part.island_id(made),
+            Some(1)
+        );
+
+        // Its own root is the page's node, which is not its to change.
+        let reach = r#"[{"tag":"set-text","val":{"id":0,"text":"mine"}}]"#;
+        let why = page.island_commit(Some(&changes(reach)), 3.0).unwrap_err();
+        assert!(why.contains("part of the page"), "{why}");
+        let said = page.island_stop(&why).unwrap();
+        assert!(said.starts_with("The app `counter.wasm` for part of the page stopped: "));
+        // Stopped, it is not heard again, and what it built stays.
+        assert!(
+            page.island_commit(Some(&changes(built)), 4.0)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(page.tree.parent(made), Some(mount));
     }
 }

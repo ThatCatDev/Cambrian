@@ -16,6 +16,7 @@ The page in another browser is not a second implementation of Cambrian. `crates/
 | The tree and its checks | Every change an app or document makes | The same: a change is drawn only if the tree took it |
 | `app.rs`: how many changes may be queued, how many requests may wait, how output becomes lines, how long a call may take | Answering an app's calls under Wasmtime | Answering them under the web browser's engine |
 | `storage.rs` | An app's store | The same, kept in the web browser's database |
+| `island.rs`: what an app given part of a document's page may change, and how its node numbers become the page's | Islands, each app on a thread of its own | Islands, each app in a worker of its own |
 | `tools/`: console lines, a page's history, the record of requests | The developer tools' panes | The tools' panes |
 
 What is written for the web only is what has to be: the script that makes HTML elements (`cambrian.js`), the panel that draws the tools (`cambrian-tools.js`), and the worker an app runs in.
@@ -90,7 +91,7 @@ Send `Vary: Sec-Fetch-Dest, User-Agent` with both answers, so that nothing in be
 ## What is not the same
 
 - **The sandbox is the web browser's.** In Cambrian an app runs in a process of its own that the system holds in, and Wasmtime counts its work and caps its memory. Here it runs in a worker: it is given only what it is handed and cannot reach the page, but there is no process of its own and no cap on memory beyond the web browser's. A call that runs too long is stopped by ending the worker, not by counting.
-- **Apps inside a document do not run.** A document that gives part of its page to an app of its own (an island) is shown as the document wrote it, with a notice.
+- **An island is not told of what happened before it started.** A document that gives parts of its page to apps ([islands](documents.md#islands-apps-in-parts-of-a-page)) is shown at once and each app is given its box when it has started, as in Cambrian, held to that box by the same rules. Cambrian keeps a press on what the document put in the box and gives it to the app when it starts; here such a press is dropped.
 - **An app that takes a document over starts afresh.** Cambrian replays what the app was given when the document was made, so it builds the very page that was shown. Here the app simply starts, so what it builds may differ where it depends on the time or on chance.
 - **Layout is the web browser's.** Cambrian lays a page out with its own engine and a web browser with its flexbox. The two agree on the examples, but text is measured by each browser's own fonts, so lines can break in other places.
 - **The rest is the web browser's.** Find, zoom, selection and the tab key are whatever that browser does with HTML.

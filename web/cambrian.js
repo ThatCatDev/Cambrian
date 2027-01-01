@@ -190,8 +190,8 @@ class Page {
       // The page before stays until there is something to put in its place.
       this.wasm = wasm;
       this.now = now;
+      this.app?.end();
       this.app = null;
-      this.saidApps = false;
       this.posts = Promise.resolve();
       drawn = this.fresh();
     };
@@ -224,6 +224,12 @@ class Page {
       const app = await this.request(from, {}, 0);
       if (!app.ok) throw new Error(`the page's app could not be fetched: the server answered ${app.status}`);
       await this.start(app, from);
+    }
+    if (last.islands?.length && !last.app && !this.app) {
+      // Parts of the page are apps' own. The document is whole, so each
+      // is fetched and given its part when it has started.
+      const { parts } = await import(new URL('cambrian-app.js', here));
+      this.app = parts(this, last.islands);
     }
     return this.live;
   }
@@ -326,10 +332,6 @@ class Page {
     this.live = answer.live;
     this.fields = answer.fields;
     for (const batch of answer.batches) for (const change of batch) this.drawn.apply(change);
-    if (answer.islands.length && !this.saidApps) {
-      this.saidApps = true;
-      this.notice('Part of this page is an app of its own. Here the page is shown as its document wrote it, without that part running.');
-    }
     if (answer.batches.length) this.changed();
     return true;
   }
