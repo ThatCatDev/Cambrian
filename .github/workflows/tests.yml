@@ -1,4 +1,5 @@
-# Runs the checks that CONTRIBUTING.md asks for before a change is sent. The
+# Runs the checks that CONTRIBUTING.md asks for before a change is sent, other
+# than building the examples, which examples-image.yml does on master. The
 # browser runs on macOS only so far, so its tests run there. The Linux job
 # compiles the code without running it, to keep a later port within reach.
 name: Tests
