@@ -691,7 +691,7 @@ fn listed(exchange: &Exchange, full: bool) -> Value {
         "started": exchange.started.as_secs_f64(),
         "took": exchange.took.map(|took| took.as_secs_f64()),
         "received": exchange.received,
-        "crossed": exchange.transferred(),
+        "crossed": exchange.crossed,
     });
     if full {
         // A body is shown if it is text, as far as it was kept.

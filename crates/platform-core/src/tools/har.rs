@@ -137,6 +137,12 @@ fn entry(exchange: &Exchange, began: SystemTime) -> Value {
     if saved > 0 {
         content["compression"] = json!(saved);
     }
+    // -1 is how HAR writes a size that is not known.
+    let crossed = match (exchange.crossed, exchange.received) {
+        (Some(crossed), _) => json!(crossed),
+        (None, 0) => json!(0),
+        (None, _) => json!(-1),
+    };
     let response = json!({
         "status": answered.map_or(0, |answer| answer.status),
         "statusText": "",
@@ -146,7 +152,7 @@ fn entry(exchange: &Exchange, began: SystemTime) -> Value {
         "content": content,
         "redirectURL": header(answer_headers, "location").unwrap_or(""),
         "headersSize": -1,
-        "bodySize": exchange.transferred(),
+        "bodySize": crossed,
     });
 
     // Until the head of the answer, and from then until it was all here.
@@ -326,7 +332,8 @@ mod tests {
         );
         assert_eq!(posted["request"]["bodySize"], 2);
         assert_eq!(posted["response"]["content"]["encoding"], "base64");
-        assert_eq!(posted["response"]["bodySize"], 1);
+        // Nobody said how much of the network this one took.
+        assert_eq!(posted["response"]["bodySize"], -1);
         assert!(posted["response"]["content"].get("compression").is_none());
         assert_eq!(posted["response"]["redirectURL"], "/api/things/7");
     }

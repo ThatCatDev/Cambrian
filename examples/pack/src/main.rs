@@ -71,7 +71,11 @@ fn pack(file: &Path) -> std::io::Result<()> {
     };
     brotli::BrotliCompress(&mut &whole[..], &mut small, &params)?;
     if small.len() < whole.len() {
-        fs::write(&packed, small)
+        // Written beside it and moved over it, so that a write that fails
+        // leaves nothing a server would send.
+        let partial = packed.with_extension("partial");
+        fs::write(&partial, small)?;
+        fs::rename(&partial, &packed)
     } else if packed.exists() {
         fs::remove_file(&packed)
     } else {

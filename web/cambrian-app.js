@@ -245,8 +245,7 @@ class Running {
       }, 1, page.wasm, page.now, refusal);
       const body = new Uint8Array(await response.arrayBuffer());
       // How the body was sent does not describe the one the app is handed.
-      const packed = response.headers.has('content-encoding');
-      const headers = [...response.headers].filter(([name]) => !packed || !['content-encoding', 'content-length'].includes(name));
+      const headers = [...response.headers].filter(([name]) => !['content-encoding', 'content-length'].includes(name));
       result = { tag: 'ok', val: { status: response.status, headers, body } };
     } catch (error) {
       result = { tag: 'err', val: error.message ?? String(error) };

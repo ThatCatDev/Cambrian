@@ -137,7 +137,7 @@ Cambrian's other panes are about things a web page cannot do or that the web bro
 web/build.sh some/folder
 ```
 
-That writes `cambrian.wasm`, `cambrian.js`, `cambrian.css`, the tools (`cambrian-tools.js`, `cambrian-tools.css`) and what runs apps (`cambrian-app.js`, `cambrian-worker.js`, `cambrian-apps.wasm`). Serve the folder, with `application/wasm` for the `.wasm` files and compressed: the script writes each file with Brotli beside it (`cambrian.wasm.br`), a quarter of the size or less for WebAssembly, and `examples/live-go/compress.go` shows how a server chooses between the two, and answer other browsers' visits to your documents and apps with a page like the one in `examples/live-go/main.go` (`forOtherBrowsers`): a stylesheet link, an empty element, and
+That writes `cambrian.wasm`, `cambrian.js`, `cambrian.css`, the tools (`cambrian-tools.js`, `cambrian-tools.css`) and what runs apps (`cambrian-app.js`, `cambrian-worker.js`, `cambrian-apps.wasm`). Serve the folder, with `application/wasm` for the `.wasm` files and compressed: the script writes each file with Brotli beside it (`cambrian.wasm.br`), a fifth to a third of the size for WebAssembly, and `examples/live-go/compress.go` shows how a server chooses between the two, and answer other browsers' visits to your documents and apps with a page like the one in `examples/live-go/main.go` (`forOtherBrowsers`): a stylesheet link, an empty element, and
 
 ```html
 <script type="module">
@@ -151,6 +151,7 @@ Send `Vary: Sec-Fetch-Dest, User-Agent` with both answers, so that nothing in be
 ## What is not the same
 
 - **A slower network is imitated after the fact.** Cambrian holds back what it reads from the server. A web page cannot, so the web browser downloads at full speed and the page hands the answer on no faster than the speed chosen. What is seen and timed is the same; what the server sees is not.
+- **The size of a compressed answer is the one its server gives.** The web browser unpacks an answer before the page sees it, so the tools take its compressed size from `Content-Length`. If the server sends no length, the tools show the unpacked size, a HAR file has `-1` for `bodySize`, and a slower network holds the answer back by its unpacked size.
 - **The sandbox is the web browser's.** In Cambrian an app runs in a process of its own that the system holds in, and Wasmtime counts its work and caps its memory. Here it runs in a worker: it is given only what it is handed and cannot reach the page, but there is no process of its own and no cap on memory beyond the web browser's. A call that runs too long is stopped by ending the worker, not by counting.
 - **An app that takes a document over starts afresh.** Cambrian replays what the app was given when the document was made, so it builds the very page that was shown. Here the app simply starts, so what it builds may differ where it depends on the time or on chance.
 - **Layout is the web browser's.** Cambrian lays a page out with its own engine and a web browser with its flexbox. The two agree on the examples, but text is measured by each browser's own fonts, so lines can break in other places.

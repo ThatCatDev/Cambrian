@@ -225,7 +225,7 @@ class Tools {
         make('span', 'cambrian-tools-mark', String(outcome)),
         request.progress === 'receiving' ? make('span', 'cambrian-tools-mark cambrian-tools-arriving', 'still arriving') : '',
         make('span', 'cambrian-tools-faint', request.type ?? ''),
-        make('span', 'cambrian-tools-faint', size(request.crossed)),
+        make('span', 'cambrian-tools-faint', size(request.crossed ?? request.received)),
         make('span', 'cambrian-tools-faint', took),
         make('span', 'cambrian-tools-faint', `for ${request.who === 'navigation' ? 'the page' : `the ${request.who}`}`),
       );

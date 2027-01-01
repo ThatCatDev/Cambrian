@@ -202,6 +202,28 @@ pub mod tests {
         assert!(all(&whole, "", 2999).is_err());
     }
 
+    #[test]
+    fn a_compressed_body_with_nothing_in_it_still_took_some_of_the_network() {
+        use platform_render::network::{Asked, Initiator, NetworkLog, Recorded};
+
+        let log = NetworkLog::default();
+        let id = log.begin(Asked {
+            initiator: Initiator::App,
+            method: "GET",
+            url: "https://a.example/",
+            headers: Vec::new(),
+            body: &[],
+        });
+        let packed = gzip(b"");
+        let body = Unpacked::new(&packed[..], "gzip", 100);
+        let mut bytes = Vec::new();
+        Recorded::new(body, log.clone(), id)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(log.exchanges()[0].transferred(), packed.len() as u64);
+    }
+
     /// Gives one piece at a time and then fails, as a server that has sent
     /// part of a document and not the rest.
     struct Pieces(Vec<Vec<u8>>);

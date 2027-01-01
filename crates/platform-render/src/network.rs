@@ -239,19 +239,21 @@ impl<R> Recorded<R> {
 
 impl<R: Arriving> std::io::Read for Recorded<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        match self.body.read(buffer) {
+        let read = self.body.read(buffer);
+        // Counted however the read went: the end of a compressed body takes
+        // some of the network and unpacks to nothing. It is held back here,
+        // before it is shown as having come.
+        let crossed = self.body.crossed();
+        self.log.pace(self.speed, crossed, self.began);
+        let came = read.as_ref().map_or(0, |read| *read);
+        self.log.received(self.id, &buffer[..came], crossed);
+        match read {
             Ok(0) if !buffer.is_empty() => {
                 self.over = true;
                 self.log.finished(self.id);
                 Ok(0)
             }
-            Ok(read) => {
-                // Held here before it is shown as having come.
-                let crossed = self.body.crossed();
-                self.log.pace(self.speed, crossed, self.began);
-                self.log.received(self.id, &buffer[..read], crossed);
-                Ok(read)
-            }
+            Ok(read) => Ok(read),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Err(error),
             Err(error) => {
                 self.over = true;

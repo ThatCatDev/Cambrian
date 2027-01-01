@@ -29,6 +29,18 @@ SLOW_PIECE = 1024
 SLOW_PAUSE = 0.1
 
 
+def reads_brotli(accepted):
+    """Whether an Accept-Encoding header names Brotli, and not to refuse it."""
+    for one in accepted.split(","):
+        name, _, weight = one.partition(";")
+        if name.strip().lower() == "br":
+            try:
+                return float(weight.partition("=")[2] or 1) > 0
+            except ValueError:
+                return False
+    return False
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     # So that an answer can be sent in pieces and its end told from a break.
     protocol_version = "HTTP/1.1"
@@ -50,18 +62,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def send_head(self):
         """The file compressed, if it can be; otherwise the file."""
-        accepted = self.headers.get("Accept-Encoding", "").split(",")
-        if "br" in [one.split(";")[0].strip() for one in accepted]:
+        if reads_brotli(self.headers.get("Accept-Encoding", "")):
             path = self.translate_path(self.path)
             try:
                 about = os.stat(path + ".br")
+                whole = os.stat(path)
                 # One built again and not compressed again is sent as it is.
-                if about.st_mtime_ns >= os.stat(path).st_mtime_ns:
+                if about.st_mtime_ns >= whole.st_mtime_ns:
+                    modified = self.date_time_string(whole.st_mtime)
+                    if self.headers.get("If-Modified-Since") == modified:
+                        self.send_response(304)
+                        self.send_header("Vary", "Accept-Encoding")
+                        self.end_headers()
+                        return None
                     file = open(path + ".br", "rb")
                     self.send_response(200)
                     self.send_header("Content-Type", self.guess_type(path))
                     self.send_header("Content-Encoding", "br")
                     self.send_header("Content-Length", str(about.st_size))
+                    self.send_header("Last-Modified", modified)
                     self.send_header("Vary", "Accept-Encoding")
                     self.end_headers()
                     return file
