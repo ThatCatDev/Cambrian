@@ -18,10 +18,11 @@ use crate::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_response, encode_request, encode_update,
     read_message, write_long,
 };
-use crate::island::{Islands, keep_event};
+use crate::island::Islands;
 use crate::storage::Storage;
 use crate::tree::{Mutation, Tree, kind_of};
 use crate::{AppHandle, AppHost, AppUpdate, Event, NodeId, Request, Voice};
+use platform_core::island::keep_event;
 
 /// The body of the app process's `main`.
 pub fn run() -> ExitCode {
@@ -99,10 +100,7 @@ impl AppHost for Host {
 
     fn storage_set(&self, key: String, value: Vec<u8>) -> Result<(), String> {
         if self.full.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(format!(
-                "the store is full ({} MiB)",
-                crate::storage::QUOTA >> 20
-            ));
+            return Err(crate::storage::full());
         }
         // This process has no files. Its copy answers reads; the browser
         // keeps what is written.

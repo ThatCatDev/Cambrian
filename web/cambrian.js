@@ -183,6 +183,12 @@ class Page {
 
   async once() {
     const wasm = (await WebAssembly.instantiate(this.module, {})).exports;
+    // What the tools were set to make go wrong outlasts the page.
+    const held = set();
+    const say = (name, words) => wasm[name](...written(wasm, new TextEncoder().encode(words)));
+    for (const fault of held.faults) say('cambrian_fault_set', fault);
+    say('cambrian_speed_set', held.speed);
+    this.began = Date.now();
     const began = performance.now();
     const now = () => performance.now() - began;
     let drawn = null;
@@ -285,9 +291,31 @@ class Page {
     const asked = JSON.stringify({ method: options.method ?? 'GET', url: String(to), headers, refused });
     const sent = typeof options.body === 'string' ? new TextEncoder().encode(options.body) : (options.body ?? new Uint8Array(0));
     const text = (words) => written(wasm, new TextEncoder().encode(words));
+    // What the tools make of it first: the core says, by Cambrian's rules.
+    wasm.cambrian_net_plan(who, ...text(String(to)));
+    const plan = answered(wasm);
+    const tools = 'the developer tools';
+    if (plan.fail && !refused) {
+      refused = `made to fail by ${tools}`;
+      const again = JSON.stringify({ method: options.method ?? 'GET', url: String(to), headers, refused });
+      wasm.cambrian_net_begin(who, ...text(again), ...written(wasm, sent), now());
+      this.changed();
+      throw new Error(refused);
+    }
+    // Held up here, before it is sent or shown as sent.
+    if (plan.wait && !refused) await new Promise((done) => setTimeout(done, plan.wait));
     const id = wasm.cambrian_net_begin(who, ...text(asked), ...written(wasm, sent), now());
     this.changed();
     if (refused) throw new Error(refused);
+    if (plan.status) {
+      // Answered here with that status and nothing else, and not sent.
+      const by = [['x-answered-by', tools]];
+      wasm.cambrian_net_answered(id, plan.status, ...text(JSON.stringify(by)), now());
+      wasm.cambrian_net_finished(id, now());
+      this.changed();
+      // A status that may have no body is given none.
+      return new Response(null, { status: plan.status, headers: by });
+    }
     const failed = (error) => {
       wasm.cambrian_net_failed(id, ...text(error.message ?? String(error)), now());
       this.changed();
@@ -309,9 +337,15 @@ class Page {
       finished();
       return response;
     }
-    // The body passes through on its way to whoever asked.
+    // The body passes through on its way to whoever asked, no faster
+    // than the network the tools hold the page to.
+    const arriving = now();
+    let passed = 0;
     const passing = new TransformStream({
-      transform: (piece, onward) => {
+      transform: async (piece, onward) => {
+        passed += piece.length;
+        const wait = wasm.cambrian_net_wait(passed, now() - arriving);
+        if (wait > 0) await new Promise((done) => setTimeout(done, wait));
         wasm.cambrian_net_received(id, ...written(wasm, piece));
         onward.enqueue(piece);
       },
@@ -414,6 +448,53 @@ class Page {
     return answered(this.wasm);
   }
 
+  /// What the tools make go wrong and the network they hold the page to,
+  /// as the core has them.
+  faults() {
+    return this.ask(7);
+  }
+
+  /// Sets a fault as it is typed. Gives what is wrong with it, if anything.
+  setFault(typed) {
+    const refused = this.core('cambrian_fault_set', typed);
+    if (!refused) this.keepSet();
+    return refused;
+  }
+
+  /// Takes off the rule at `which`, counting from 1, or with 0 the store
+  /// being full.
+  removeFault(which) {
+    this.wasm.cambrian_fault_remove(which);
+    this.keepSet();
+  }
+
+  /// Holds the page's requests to a slower network, or with '' lets go.
+  setSpeed(name) {
+    this.wasm.cambrian_speed_set(...written(this.wasm, new TextEncoder().encode(name)));
+    this.keepSet();
+  }
+
+  /// Writes down what the tools are set to, for the next page in this
+  /// tab, and tells a running app whose store is to be full.
+  keepSet() {
+    const { rules, full, speed } = this.faults();
+    const faults = full ? [...rules, 'storage-full'] : rules;
+    try {
+      sessionStorage.setItem(SET, JSON.stringify({ faults, speed: speed ?? '' }));
+    } catch {
+      // Nowhere to write it: it lasts as long as this page.
+    }
+    this.app?.full?.(full);
+    this.changed();
+  }
+
+  /// The page's requests as a HAR file, which other tools read.
+  har() {
+    this.wasm.cambrian_har(this.began);
+    const { memory, cambrian_answer: at, cambrian_answer_length: length } = this.wasm;
+    return new TextDecoder().decode(new Uint8Array(memory.buffer, at(), length()));
+  }
+
   /// Calls `watcher` whenever the page or what is known of it changes.
   watch(watcher) {
     this.watchers.add(watcher);
@@ -447,6 +528,17 @@ class Page {
   async tools(pane) {
     this.panel ??= (await import(new URL('cambrian-tools.js', here))).open(this, this.container);
     this.panel.toggle(pane);
+  }
+}
+
+/// What the tools were last set to in this tab.
+const SET = 'cambrian-tools-set';
+function set() {
+  try {
+    const { faults, speed } = JSON.parse(sessionStorage.getItem(SET) ?? '{}');
+    return { faults: Array.isArray(faults) ? faults : [], speed: typeof speed === 'string' ? speed : '' };
+  } catch {
+    return { faults: [], speed: '' };
   }
 }
 

@@ -10,10 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::network::{Exchange, Initiator, Progress};
+use super::network::{Exchange, Initiator, Progress};
 
 /// A moment as HAR writes it: `2026-12-30T09:18:04.250Z`.
-pub(crate) fn moment(at: SystemTime) -> String {
+pub fn moment(at: SystemTime) -> String {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let (days, of_day) = (since.as_secs() / 86_400, since.as_secs() % 86_400);
     // The date from the days since 1970, by Howard Hinnant's reckoning.
@@ -207,7 +207,7 @@ pub fn har(exchanges: &[Exchange], began: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::{Asked, NetworkLog};
+    use crate::tools::network::{Asked, Record};
 
     #[test]
     fn a_moment_is_written_as_a_date_and_a_time() {
@@ -235,7 +235,8 @@ mod tests {
 
     #[test]
     fn requests_are_written_as_a_file_other_tools_read() {
-        let log = NetworkLog::default();
+        let mut log = Record::new();
+        let now = Duration::ZERO;
         let get = |url: &'static str| Asked {
             initiator: Initiator::App,
             method: "GET",
@@ -243,29 +244,35 @@ mod tests {
             headers: vec![("accept".into(), "application/json".into())],
             body: b"",
         };
-        let answered = log.begin(get("https://one.example/api/things?state=open&mine"));
+        let answered = log.begin(now, get("https://one.example/api/things?state=open&mine"));
         let head = vec![("Content-Type".to_owned(), "application/json".to_owned())];
-        log.answered(answered, 200, head);
+        log.answered(now, answered, 200, head);
         log.received(answered, br#"{"things":[]}"#);
-        log.finished(answered);
-        log.refused(get("https://other.example/"), "another origin".into());
-        let posted = log.begin(Asked {
-            initiator: Initiator::App,
-            method: "POST",
-            url: "https://one.example/api/things",
-            headers: vec![("content-type".into(), "application/octet-stream".into())],
-            body: &[0xff, 0x00],
-        });
+        log.finished(now, answered);
+        log.refused(now, get("https://other.example/"), "another origin".into());
+        let posted = log.begin(
+            now,
+            Asked {
+                initiator: Initiator::App,
+                method: "POST",
+                url: "https://one.example/api/things",
+                headers: vec![("content-type".into(), "application/octet-stream".into())],
+                body: &[0xff, 0x00],
+            },
+        );
         log.answered(
+            now,
             posted,
             201,
             vec![("location".into(), "/api/things/7".into())],
         );
         log.received(posted, &[0xc3]);
-        log.finished(posted);
+        log.finished(now, posted);
 
         let began = UNIX_EPOCH + Duration::from_secs(1_798_622_284);
-        let file: Value = serde_json::from_str(&har(&log.exchanges(), began)).unwrap();
+        let file: Value =
+            serde_json::from_str(&har(&log.exchanges().cloned().collect::<Vec<_>>(), began))
+                .unwrap();
         assert_eq!(file["log"]["version"], "1.2");
         let entries = file["log"]["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 3);

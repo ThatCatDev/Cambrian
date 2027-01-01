@@ -10,6 +10,14 @@
 
 const here = new URL('.', import.meta.url);
 
+/// Writes words where the core can read them: where, and how many.
+function written(wasm, words) {
+  const bytes = new TextEncoder().encode(words);
+  const at = wasm.cambrian_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
+  return [at, bytes.length];
+}
+
 // What apps were taken apart into is kept here, by what they are (the
 // hash of their bytes), with a note of each address one came from.
 const SHELF = 'cambrian-apps-1';
@@ -97,6 +105,9 @@ export function parts(page, named) {
       const [which, own] = told;
       return running[which - 1].tell(own, event);
     },
+    full(full) {
+      for (const one of running) one.full(full);
+    },
     end() {
       for (const one of running) one.end();
     },
@@ -135,8 +146,9 @@ class Running {
     // on its way if the app's address was new too.
     const tool = taken ? null : await compiled();
     const met = met_at(this.url.href).href;
+    const full = page.faults().full;
     this.worker.postMessage({
-      start: { core: page.module, tool, taken, shelf: SHELF, place, met, bytes, url: this.url.href, kept },
+      start: { full, core: page.module, tool, taken, shelf: SHELF, place, met, bytes, url: this.url.href, kept },
     });
   }
 
@@ -169,6 +181,8 @@ class Running {
         const answer = this.core('cambrian_island_started');
         if (answer.stopped) return this.stop(answer.stopped, true);
         page.draw(answer);
+        // What happened where the document stood in for it, it hears now.
+        for (const [node, event] of answer.kept ?? []) this.tell(node, event);
       }
     } else if (stopped) return this.stop(stopped);
     page.changed();
@@ -201,6 +215,11 @@ class Running {
     return true;
   }
 
+  /// Has the app's store take nothing more, as if it were full, or not.
+  full(full) {
+    if (!this.over) this.worker.postMessage({ full: [full] });
+  }
+
   /// Ends the app without a word, its page being over.
   end() {
     this.over = true;
@@ -215,9 +234,10 @@ class Running {
     if (refused) return this.stop(refused, true);
     let result;
     try {
-      const to = new URL(request.url, this.url);
-      const elsewhere = to.origin !== this.url.origin;
-      const refusal = elsewhere ? `apps can only make requests to where they were loaded from (${this.url.origin})` : undefined;
+      // Where it may go is the core's to say, by the rule Cambrian has.
+      const { url, refused } = page.core('cambrian_resolve', request.url, ...written(page.wasm, this.url.origin));
+      const to = url ?? request.url;
+      const refusal = refused;
       const response = await page.request(to, {
         method: request.method.toUpperCase(),
         headers: request.headers,

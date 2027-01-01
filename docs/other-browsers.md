@@ -17,7 +17,8 @@ The page in another browser is not a second implementation of Cambrian. `crates/
 | `app.rs`: how many changes may be queued, how many requests may wait, how output becomes lines, how long a call may take | Answering an app's calls under Wasmtime | Answering them under the web browser's engine |
 | `storage.rs` | An app's store | The same, kept in the web browser's database |
 | `island.rs`: what an app given part of a document's page may change, and how its node numbers become the page's | Islands, each app on a thread of its own | Islands, each app in a worker of its own |
-| `tools/`: console lines, a page's history, the record of requests | The developer tools' panes | The tools' panes |
+| `tools/`: console lines, a page's history, the record of requests and the file it is saved as, the faults and how they are typed, how fast a slower network lets an answer through, what assistive technology is told and what is wrong with it, find in page | The developer tools' panes, and the find bar | The tools' panes (find is the web browser's own) |
+| `address.rs`: what origin an address has, where a link leads, where an app may send a request | Before every request made for an app | The same: the script asks the core, and has no rule of its own |
 
 What is written for the web only is what has to be: the script that makes HTML elements (`cambrian.js`), the panel that draws the tools (`cambrian-tools.js`), and the worker an app runs in.
 
@@ -66,10 +67,14 @@ Press alt-T, or add `?tools` to the address (`?tools=console` opens at a pane). 
 | Console | Each commit summed up, what an app printed or logged, each event it was told of, each change a live page's server sent and each event posted to it, and why an app was stopped. |
 | Network | The page's own fetch, its app's download, what the app asked for and what a live page posted: status, type, size, time, headers, bodies, and the request as a `curl` command. The page's own request is shown until another is chosen. A live page's is marked *still arriving*, and its body grows as the server sends changes: scroll to its end and it is followed. |
 | History | Every commit. Choosing one shows the page as it stood after it, while the page itself goes on underneath. |
+| Faults | Rules that make requests fail, be answered with a status, or leave late (`api/ 503`, `* delay 2000`), typed as in Cambrian, and a store that takes nothing more. They apply to what the page's apps ask for and what a live page posts. |
+| Accessibility | What assistive technology is told of, in the page's order, with where the tab key stops and what is wrong that can be checked without judgement: no name, no role, text too close in colour to what is behind it, pointer only. |
+
+The Network pane also holds the page to a slower network (*Fast 4G*, *Slow 4G*, *3G*, the speeds Cambrian has) and saves the requests as a HAR file. The speed and the faults are kept for the tab, so a page can be loaded again under them; they are the tab's and end with it.
 
 The panel asks the core and draws the answers. The lines, the summaries and the history are made by the code Cambrian's own tools use.
 
-Cambrian's other panes are about things a web page cannot do or that the web browser's own tools do: stepping through an app and profiling it need Wasmtime (Chrome's own debugger can step through WebAssembly), and the Faults, Storage, Accessibility and Security panes are not here yet.
+Cambrian's other panes are about things a web page cannot do or that the web browser's own tools do: stepping through an app and profiling it need Wasmtime (Chrome's own debugger can step through WebAssembly), and the Storage and Security panes are not here yet. Of the faults, *Compile afresh* and *The same every time* are about how Cambrian starts an app and are only there.
 
 ## Using it on your own server
 
@@ -90,8 +95,8 @@ Send `Vary: Sec-Fetch-Dest, User-Agent` with both answers, so that nothing in be
 
 ## What is not the same
 
+- **A slower network is imitated after the fact.** Cambrian holds back what it reads from the server. A web page cannot, so the web browser downloads at full speed and the page hands the answer on no faster than the speed chosen. What is seen and timed is the same; what the server sees is not.
 - **The sandbox is the web browser's.** In Cambrian an app runs in a process of its own that the system holds in, and Wasmtime counts its work and caps its memory. Here it runs in a worker: it is given only what it is handed and cannot reach the page, but there is no process of its own and no cap on memory beyond the web browser's. A call that runs too long is stopped by ending the worker, not by counting.
-- **An island is not told of what happened before it started.** A document that gives parts of its page to apps ([islands](documents.md#islands-apps-in-parts-of-a-page)) is shown at once and each app is given its box when it has started, as in Cambrian, held to that box by the same rules. Cambrian keeps a press on what the document put in the box and gives it to the app when it starts; here such a press is dropped.
 - **An app that takes a document over starts afresh.** Cambrian replays what the app was given when the document was made, so it builds the very page that was shown. Here the app simply starts, so what it builds may differ where it depends on the time or on chance.
 - **Layout is the web browser's.** Cambrian lays a page out with its own engine and a web browser with its flexbox. The two agree on the examples, but text is measured by each browser's own fonts, so lines can break in other places.
 - **The rest is the web browser's.** Find, zoom, selection and the tab key are whatever that browser does with HTML.

@@ -7,6 +7,12 @@ pub const QUOTA: usize = 5 << 20;
 /// The longest key, in bytes.
 pub const MAX_KEY: usize = 256;
 
+/// What an app is told when the store takes nothing more, whether it is
+/// full or the developer tools have it behave as if it were.
+pub fn full() -> String {
+    format!("the store is full ({} MiB)", QUOTA >> 20)
+}
+
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Storage {
     values: BTreeMap<String, Vec<u8>>,
@@ -24,7 +30,7 @@ impl Storage {
         }
         let replaced = self.values.get(&key).map_or(0, |old| key.len() + old.len());
         if self.size() - replaced + key.len() + value.len() > QUOTA {
-            return Err(format!("the store is full ({} MiB)", QUOTA >> 20));
+            return Err(full());
         }
         self.values.insert(key, value);
         Ok(())

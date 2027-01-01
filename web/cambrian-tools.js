@@ -1,13 +1,14 @@
 // Cambrian's developer tools for other browsers: the Tree, the Console,
-// the Network and the History of a page shown by cambrian.js.
+// the Network, the History, the Faults and the Accessibility of a page
+// shown by cambrian.js.
 //
 // Nothing about the page is worked out here. The tree, each console line
 // and each moment of the history are kept by Cambrian's own core
 // (cambrian.wasm), by the same code the browser's tools use; this asks it
 // and draws the answers. It is fetched only when the tools are opened.
 
-const ASK = { tree: 0, node: 1, console: 2, history: 3, network: 5, request: 6 };
-const PANES = ['tree', 'console', 'network', 'history'];
+const ASK = { tree: 0, node: 1, console: 2, history: 3, network: 5, request: 6, access: 8 };
+const PANES = ['tree', 'console', 'network', 'history', 'faults', 'accessibility'];
 
 export function open(page, container) {
   return new Tools(page, container);
@@ -94,11 +95,16 @@ class Tools {
     this.pane = pane;
     for (const [name, tab] of this.tabs) tab.setAttribute('aria-selected', String(name === pane));
     this.draw();
-    // The outline belongs to the tree.
-    this.point(pane === 'tree' ? this.chosen : null);
+    this.typed = null;
+    this.refused = null;
+    // The outline belongs to the panes that choose a node.
+    this.point(pane === 'tree' || pane === 'accessibility' ? this.chosen : null);
   }
 
   draw() {
+    // What is being typed is kept through the page changing under it.
+    const field = this.body.querySelector('input');
+    if (field) this.typed = { text: field.value, held: document.activeElement === field };
     const kept = this.body.firstElementChild?.scrollTop ?? 0;
     const atEnd = this.atEnd();
     // What is read beside the list stays where it was read to, and an
@@ -204,6 +210,7 @@ class Tools {
     // Until one is chosen, the page's own request is the one shown.
     if (this.asked == null && requests.length) this.asked = requests[0].id;
     const list = make('div', 'cambrian-tools-list');
+    list.append(this.strip());
     if (!requests.length) list.append(make('p', 'cambrian-tools-empty', 'No requests have been made yet.'));
     for (const request of requests) {
       const row = make('button', 'cambrian-tools-row cambrian-tools-request');
@@ -229,6 +236,103 @@ class Tools {
       list.append(row);
     }
     this.body.append(list, this.exchange());
+  }
+
+  /// The controls above the requests: the network the page is held to,
+  /// and saving what was asked.
+  strip() {
+    const strip = make('div', 'cambrian-tools-strip');
+    const { speed, speeds } = this.page.faults();
+    const choice = (name, label) => {
+      const button = make('button', 'cambrian-tools-tab', label);
+      button.setAttribute('aria-pressed', String((speed ?? '') === name));
+      button.addEventListener('click', () => this.page.setSpeed(name));
+      return button;
+    };
+    strip.append(choice('', 'Full speed'), ...speeds.map(({ name, label }) => choice(name, label)));
+    if (speed) strip.append(make('span', 'cambrian-tools-faint', 'applies to what is fetched from now on'));
+    const save = make('button', 'cambrian-tools-tab', 'Save as HAR');
+    save.addEventListener('click', () => {
+      const link = make('a');
+      link.href = URL.createObjectURL(new Blob([this.page.har()], { type: 'application/json' }));
+      link.download = 'requests.har';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    });
+    strip.append(make('span', 'cambrian-tools-gap'), save);
+    return strip;
+  }
+
+  /// Things made to go wrong on purpose, for this tab until it is closed.
+  faults() {
+    const { rules, full } = this.page.faults();
+    const list = make('div', 'cambrian-tools-list cambrian-tools-wide');
+    if (rules.length || full) list.append(make('p', 'cambrian-tools-warning', 'Faults are on: this page is not behaving as it would by itself.'));
+    list.append(make('h3', null, 'Requests'));
+    list.append(make('p', 'cambrian-tools-empty', 'Part of an address (or * for every request), then: fail, a status such as 503, or delay 2000. They apply to what the page\'s apps ask for and what a live page posts.'));
+    const add = make('form', 'cambrian-tools-strip');
+    const field = make('input');
+    field.placeholder = 'api/ 503';
+    field.setAttribute('aria-label', 'A rule for requests');
+    field.value = this.typed?.text ?? '';
+    const said = make('span', 'cambrian-tools-problem', this.refused ?? '');
+    add.append(field, make('button', 'cambrian-tools-tab', 'Add'), said);
+    add.addEventListener('submit', (event) => {
+      event.preventDefault();
+      this.refused = this.page.setFault(field.value);
+      if (!this.refused) field.value = '';
+      this.typed = { text: field.value, held: true };
+      this.draw();
+    });
+    list.append(add);
+    if (this.typed?.held) queueMicrotask(() => field.focus());
+    rules.forEach((rule, index) => {
+      const row = make('div', 'cambrian-tools-row');
+      const remove = make('button', 'cambrian-tools-tab', 'Remove');
+      remove.addEventListener('click', () => this.page.removeFault(index + 1));
+      row.append(make('span', 'cambrian-tools-text', rule), remove);
+      list.append(row);
+    });
+    list.append(make('h3', null, 'Store'));
+    const store = make('button', 'cambrian-tools-tab', 'Full');
+    store.setAttribute('aria-pressed', String(full));
+    store.addEventListener('click', () => (full ? this.page.removeFault(0) : this.page.setFault('storage-full')));
+    const row = make('div', 'cambrian-tools-strip');
+    row.append(store, make('span', 'cambrian-tools-faint', 'whatever an app writes to the store is refused, as it is when the origin has kept all it may'));
+    list.append(row);
+    this.body.append(list);
+  }
+
+  /// The page as assistive technology is given it, and what is wrong.
+  accessibility() {
+    const { items, more } = this.page.ask(ASK.access) ?? { items: [] };
+    const list = make('div', 'cambrian-tools-list cambrian-tools-wide');
+    const wrong = items.filter((item) => item.problems.length).length;
+    const summary = `${items.length} things are told to assistive technology${more ? ' (the first of more)' : ''}. ${wrong ? `${wrong} of them ${wrong === 1 ? 'has' : 'have'} something wrong.` : 'Nothing is wrong with them that can be checked without judgement.'}`;
+    list.append(make('p', 'cambrian-tools-empty', items.length ? summary : 'Nothing on this page is told to assistive technology.'));
+    for (const item of items) {
+      const row = make('button', 'cambrian-tools-row');
+      row.style.paddingLeft = `${8 + item.depth * 14}px`;
+      if (item.id === this.chosen) row.setAttribute('aria-selected', 'true');
+      row.append(
+        make('span', 'cambrian-tools-kind', item.role),
+        make('span', 'cambrian-tools-text', item.name || '(no name)'),
+        item.stop ? make('span', 'cambrian-tools-mark', `tab ${item.stop}`) : '',
+      );
+      row.addEventListener('click', () => {
+        this.chosen = item.id;
+        this.draw();
+        this.point(item.id);
+      });
+      list.append(row);
+      for (const problem of item.problems) {
+        const said = make('div', 'cambrian-tools-row cambrian-tools-problem');
+        said.style.paddingLeft = `${22 + item.depth * 14}px`;
+        said.append(make('span', 'cambrian-tools-text', problem));
+        list.append(said);
+      }
+    }
+    this.body.append(list);
   }
 
   /// One request in full, beside the list.

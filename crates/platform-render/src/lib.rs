@@ -10,7 +10,7 @@ mod debugger_pane;
 mod devtools;
 pub mod faults;
 mod find;
-mod har;
+use platform_core::tools::har;
 mod history;
 mod history_pane;
 mod motion;

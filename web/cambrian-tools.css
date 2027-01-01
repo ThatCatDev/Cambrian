@@ -62,3 +62,16 @@ button.cambrian-tools-row:hover { background: var(--ground); }
 .cambrian-tools-request .cambrian-tools-text { flex: 1; }
 .cambrian-tools-side button.cambrian-tools-tab { margin-top: 8px; background: var(--ground); }
 .cambrian-tools-arriving { color: var(--accent); }
+
+/* A row of controls above a list, and the fields typed into. */
+.cambrian-tools-strip { display: flex; align-items: center; gap: 4px; padding: 4px 8px; flex-wrap: wrap; }
+.cambrian-tools-strip .cambrian-tools-tab { background: var(--ground); }
+.cambrian-tools-strip [aria-pressed="true"] { outline: 1px solid var(--accent); outline-offset: -1px; color: var(--accent); }
+.cambrian-tools-gap { flex: 1; }
+.cambrian-tools-list h3 { font: inherit; font-weight: 600; margin: 12px 8px 0; }
+.cambrian-tools input {
+  font: inherit; color: inherit; background: var(--ground); border: 1px solid transparent;
+  border-radius: 4px; padding: 4px 8px; min-width: 240px;
+}
+.cambrian-tools input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.cambrian-tools-warning { margin: 0; padding: 6px 8px; background: var(--ground); color: var(--warn); font-weight: 600; }

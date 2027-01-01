@@ -293,6 +293,52 @@ impl Graft {
     }
 }
 
+/// Keeps an event for an app that has not started, up to `most` of them.
+pub fn keep_event(kept: &mut Vec<(NodeId, Event)>, node: NodeId, event: Event, most: usize) {
+    // Only the latest size or position matters.
+    if matches!(event, Event::Resized(_) | Event::PointerMoved(_)) {
+        let same = std::mem::discriminant(&event);
+        kept.retain(|(kept, old)| *kept != node || std::mem::discriminant(old) != same);
+    }
+    if kept.len() < most {
+        kept.push((node, event));
+    }
+}
+
+/// The most events kept for one island that has not started.
+pub const MAX_KEPT_EVENTS: usize = 256;
+
+/// Which island an event on a node the document made is for, and the
+/// island's own number for the node it is about.
+///
+/// A node the document put in an island's part of the page, if it listens
+/// for `kind`, stands for a node the island will make: the one numbered as
+/// far from the island's root as this is from the node the island was
+/// given. That is how a press on what the document drew reaches the app
+/// that takes its place.
+pub fn stands_for(
+    tree: &Tree,
+    named: &[crate::document::Island],
+    node: NodeId,
+    kind: EventKind,
+) -> Option<(usize, NodeId)> {
+    if !tree.listens(node, kind) {
+        return None;
+    }
+    let mut found = None;
+    let mut outer = tree.parent(node);
+    for _ in 0..tree.len() {
+        let id = outer?;
+        found = named.iter().position(|island| island.node == id);
+        if found.is_some() {
+            break;
+        }
+        outer = tree.parent(id);
+    }
+    let index = found?;
+    Some((index, node.checked_sub(named[index].node)?))
+}
+
 /// What the islands of one page share: the page their document built, and
 /// how much they have added to it between them.
 #[derive(Default)]

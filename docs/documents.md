@@ -145,7 +145,7 @@ row gap=24 {
 
 Each island app believes it has a whole page: its root is the box it was given. The app process renumbers its nodes into the page's numbers before the shell sees them (the numbers in the picture are illustrative). So the shell still has one ordinary tree, and an app has no way to name a node it did not create.
 
-The renumbering, and the rule that holds an island to its box, are in the shared core (`crates/platform-core/src/island.rs`), so a page shown in [another browser](other-browsers.md) runs its islands by the same rules.
+The renumbering, and the rule that holds an island to its box, are in the shared core (`crates/platform-core/src/island.rs`), so a page shown in [another browser](other-browsers.md) runs its islands by the same rules, down to a press on what the document drew in a box being kept for the app that takes it.
 
 An island app that breaks a rule or crashes stops alone. The document and the other islands carry on. Up to sixteen islands per document, none inside another.
 

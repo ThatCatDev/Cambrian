@@ -2,8 +2,11 @@
 //! console's lines and a page's history. The browser draws them in panes
 //! of its own; the build for other browsers hands them to a script.
 
+pub mod access;
 pub mod console;
 pub mod faults;
+pub mod find;
+pub mod har;
 pub mod history;
 pub mod network;
 pub mod speed;

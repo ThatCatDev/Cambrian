@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use platform_core::island::{Part, Whole, ids_of, island_of};
+use platform_core::island::{
+    MAX_KEPT_EVENTS, Part, Whole, ids_of, island_of, keep_event, stands_for,
+};
 
 use crate::document::{Island, check_islands};
 use crate::tree::{NodeId, Tree, kind_of};
@@ -20,21 +22,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-
-/// Keeps an event for an app that has not started, up to `most` of them.
-pub(crate) fn keep_event(kept: &mut Vec<(NodeId, Event)>, node: NodeId, event: Event, most: usize) {
-    // Only the latest size or position matters.
-    if matches!(event, Event::Resized(_) | Event::PointerMoved(_)) {
-        let same = std::mem::discriminant(&event);
-        kept.retain(|(kept, old)| *kept != node || std::mem::discriminant(old) != same);
-    }
-    if kept.len() < most {
-        kept.push((node, event));
-    }
-}
-
-/// The most events kept for one island that has not started.
-const MAX_KEPT_EVENTS: usize = 256;
 
 /// The islands of one document: which have started, and what is being
 /// waited for on behalf of the rest.
@@ -243,23 +230,7 @@ impl Islands {
         // node the island was given.
         let page = self.page.as_ref().map(|page| lock(page));
         let tree = page.as_ref().map_or(tree, |page| &page.whole.tree);
-        if !tree.listens(node, kind_of(&event)) {
-            return;
-        }
-        let mut found = None;
-        let mut outer = tree.parent(node);
-        for _ in 0..tree.len() {
-            let Some(id) = outer else { break };
-            found = self.named.iter().position(|island| island.node == id);
-            if found.is_some() {
-                break;
-            }
-            outer = tree.parent(id);
-        }
-        let Some(index) = found else {
-            return;
-        };
-        let Some(own) = node.checked_sub(self.named[index].node) else {
+        let Some((index, own)) = stands_for(tree, &self.named, node, kind_of(&event)) else {
             return;
         };
         let slot = &mut self.slots[index];

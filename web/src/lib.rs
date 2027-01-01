@@ -15,14 +15,20 @@ use std::time::Duration;
 use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_CALL, MAX_RANDOM_BYTES};
 use platform_core::document::markup::style_text;
 use platform_core::document::{Format, Reader, check_islands};
-use platform_core::island::{Part, Whole, ids_of, island_of};
+use platform_core::island::{
+    MAX_KEPT_EVENTS, Part, Whole, ids_of, island_of, keep_event, stands_for,
+};
 use platform_core::storage::Storage;
+use platform_core::tools::access::outline;
 use platform_core::tools::as_batch;
 use platform_core::tools::console::{
     Entry, MAX_ENTRIES, differences, kind_name, role_name, shorten,
 };
+use platform_core::tools::faults::{Action, Faults};
+use platform_core::tools::har::har;
 use platform_core::tools::history::History;
 use platform_core::tools::network::{Asked, Exchange, Initiator, Progress, Record};
+use platform_core::tools::speed::{SPEEDS, Speed};
 use platform_core::{Event, EventKind, Mutation, NodeId, ROOT, Tree, Voice, kind_of};
 use serde_json::{Value, json};
 
@@ -44,6 +50,9 @@ struct Page {
     whole: Option<Whole>,
     /// Whose calls are being answered: the page's app, or an island.
     speaking: Option<usize>,
+    /// What happened in an island's part of the page before it started,
+    /// by its place among those named: the node, in its own numbers.
+    kept: Vec<Vec<(NodeId, Event)>>,
     tree: Tree,
     history: History,
     console: Vec<Entry>,
@@ -73,6 +82,12 @@ thread_local! {
     /// The requests made for the page. Apart from the page, since the
     /// first of them is the one that fetches it.
     static NETWORK: RefCell<Record> = RefCell::new(Record::new());
+    /// What the tools make go wrong, and the slower network they hold the
+    /// page's requests to. Apart from the page, as the requests are.
+    static FAULTS: RefCell<Faults> = RefCell::new(Faults::default());
+    static SPEED: RefCell<Option<Speed>> = const { RefCell::new(None) };
+    /// Whether the store takes nothing more, as if it were full.
+    static STORE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Room for the script to write `length` bytes into.
@@ -162,6 +177,8 @@ pub unsafe extern "C" fn cambrian_posted(pointer: *mut u8, length: usize, now: f
 /// - 4: the changes that build the page as it stood after commit `about`
 /// - 5: the requests made for the page, oldest first
 /// - 6: one request, `about`, with its headers and what was kept of its body
+/// - 7: what the tools make go wrong, and the speeds there are
+/// - 8: the page as assistive technology is given it, and what is wrong
 #[unsafe(no_mangle)]
 pub extern "C" fn cambrian_ask(what: u32, about: u32) {
     if what == 5 || what == 6 {
@@ -182,7 +199,27 @@ pub extern "C" fn cambrian_ask(what: u32, about: u32) {
         });
         return set_answer(serde_json::to_vec(&answer).unwrap_or_default());
     }
+    if what == 7 {
+        return set_answer(serde_json::to_vec(&faults_listed()).unwrap_or_default());
+    }
     let answer = with_page(|page| match what {
+        8 => {
+            let (items, more) = outline(&page.tree);
+            let items: Vec<Value> = items
+                .iter()
+                .map(|item| {
+                    json!({
+                        "id": item.id,
+                        "depth": item.depth,
+                        "role": item.role,
+                        "name": item.name,
+                        "stop": item.stop,
+                        "problems": item.problems.iter().map(|problem| problem.said()).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            json!({ "items": items, "more": more })
+        }
         0 => page.tree_listed(),
         1 => page.node_told(about),
         2 => page.console_listed(),
@@ -303,7 +340,11 @@ pub extern "C" fn cambrian_island_begin(now: f64) {
 /// step. The answer is as for [`cambrian_app_commit`].
 #[unsafe(no_mangle)]
 pub extern "C" fn cambrian_island_started(now: f64) {
-    let answer = with_page(|page| island_answer(page, None, now));
+    let answer = with_page(|page| {
+        let mut answer = island_answer(page, None, now);
+        answer["kept"] = json!(page.kept_for_island());
+        answer
+    });
     set_answer(serde_json::to_vec(&answer.unwrap_or(Value::Null)).unwrap_or_default());
 }
 
@@ -339,6 +380,15 @@ pub unsafe extern "C" fn cambrian_island_heard(
     let told = with_page(|page| {
         let written: Value = serde_json::from_slice(&bytes).ok()?;
         let event: Event = shaped::read(&written).ok()?;
+        if let Some((index, own)) = page.stood_for(node, &event) {
+            // A node the document put where an app will be: the app is
+            // told when it has taken its part of the page.
+            if page.kept.len() <= index {
+                page.kept.resize_with(index + 1, Vec::new);
+            }
+            keep_event(&mut page.kept[index], own, event, MAX_KEPT_EVENTS);
+            return None;
+        }
         let index = island_of(node)?;
         let island = page.islands.get(index)?.as_ref()?;
         let own = island.part.island_id(node)?;
@@ -694,7 +744,11 @@ pub unsafe extern "C" fn cambrian_store_set(
     let key = unsafe { taken(key, key_length) };
     let value = unsafe { taken(value, value_length) };
     let key = String::from_utf8_lossy(&key).into_owned();
-    match STORAGE.with(|storage| storage.borrow_mut().set(key, value)) {
+    let set = match STORE_FULL.get() {
+        true => Err(platform_core::storage::full()),
+        false => STORAGE.with(|storage| storage.borrow_mut().set(key, value)),
+    };
+    match set {
         Ok(()) => 1,
         Err(why) => {
             set_answer(why.into_bytes());
@@ -719,6 +773,191 @@ pub extern "C" fn cambrian_store_kept() {
     set_answer(STORAGE.with(|storage| storage.borrow().encode()));
 }
 
+/// An event as a worker is given it, which is how the app's own calls
+/// write one.
+fn as_written(event: &Event) -> Value {
+    match event {
+        Event::Click => json!({ "tag": "click" }),
+        Event::TextChanged(text) => json!({ "tag": "text-changed", "val": text }),
+        Event::Resized(size) => {
+            json!({ "tag": "resized", "val": { "width": size.width, "height": size.height } })
+        }
+        Event::PointerDown(at) => json!({ "tag": "pointer-down", "val": { "x": at.x, "y": at.y } }),
+        Event::PointerMoved(at) => {
+            json!({ "tag": "pointer-moved", "val": { "x": at.x, "y": at.y } })
+        }
+        Event::PointerUp(at) => json!({ "tag": "pointer-up", "val": { "x": at.x, "y": at.y } }),
+    }
+}
+
+// What the tools make go wrong, and the slower network they hold the page
+// to. The rules are the browser's own (`platform_core::tools::faults` and
+// `speed`); the script asks here what to do with each request and does it.
+
+fn faults_listed() -> Value {
+    let speed = SPEED.with(|speed| speed.borrow().map(|speed| speed.name));
+    FAULTS.with(|faults| {
+        let faults = faults.borrow();
+        json!({
+            "rules": faults.rules.iter().map(|rule| rule.typed()).collect::<Vec<_>>(),
+            "full": faults.storage_full,
+            "speed": speed,
+            "speeds": SPEEDS.iter().map(|speed| json!({ "name": speed.name, "label": speed.label })).collect::<Vec<_>>(),
+        })
+    })
+}
+
+/// Sets a fault as it is typed, written at `pointer`: a rule for requests,
+/// or `storage-full`. The answer is `null`, or what is wrong with it.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_fault_set(pointer: *mut u8, length: usize) {
+    let typed = unsafe { taken(pointer, length) };
+    let typed = String::from_utf8_lossy(&typed).into_owned();
+    let refused = match typed.trim() {
+        // These are about how Cambrian starts an app, which here is the
+        // web browser's affair.
+        "skip-code" | "repeatable" => Some("That one is only in Cambrian itself.".to_owned()),
+        typed => FAULTS.with(|faults| faults.borrow_mut().set(typed).err()),
+    };
+    STORE_FULL.set(FAULTS.with(|faults| faults.borrow().storage_full));
+    set_answer(serde_json::to_vec(&refused).unwrap_or_default());
+}
+
+/// Takes a fault off: the rule at `which`, counting from 1, or with 0 the
+/// store being full.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_fault_remove(which: u32) {
+    FAULTS.with(|faults| {
+        let mut faults = faults.borrow_mut();
+        match (which as usize).checked_sub(1) {
+            Some(index) if index < faults.rules.len() => {
+                faults.rules.remove(index);
+            }
+            Some(_) => {}
+            None => faults.storage_full = false,
+        }
+        STORE_FULL.set(faults.storage_full);
+    });
+}
+
+/// Holds the page's requests to the network named at `pointer`, or with
+/// nothing written lets them go. The answer is `null`, or what is wrong.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_speed_set(pointer: *mut u8, length: usize) {
+    let named = unsafe { taken(pointer, length) };
+    let named = String::from_utf8_lossy(&named).into_owned();
+    let refused = match named.trim() {
+        "" => {
+            SPEED.with(|speed| *speed.borrow_mut() = None);
+            None
+        }
+        named => match Speed::named(named) {
+            Ok(found) => {
+                SPEED.with(|speed| *speed.borrow_mut() = Some(found));
+                None
+            }
+            Err(why) => Some(why),
+        },
+    };
+    set_answer(serde_json::to_vec(&refused).unwrap_or_default());
+}
+
+/// What is to be done with a request before it is made, for the address
+/// written at `pointer`. `who` is as for [`cambrian_net_begin`]. The answer
+/// is `{ fail, status, wait }`: whether it is made to fail, a status to
+/// answer it with unsent, and how many milliseconds late it is sent.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_net_plan(who: u32, pointer: *mut u8, length: usize) {
+    let address = unsafe { taken(pointer, length) };
+    let address = String::from_utf8_lossy(&address).into_owned();
+    // The faults are for what an app asks for and what a page posts, as in
+    // the browser; the speed is for everything.
+    let fault = match who {
+        0 => None,
+        _ => FAULTS.with(|faults| faults.borrow().for_request(&address)),
+    };
+    let latency = SPEED.with(|speed| speed.borrow().map_or(0, |speed| speed.latency.as_millis()));
+    let delay = match fault {
+        Some(Action::Delay(time)) => u128::from(time),
+        _ => 0,
+    };
+    let answer = json!({
+        "fail": matches!(fault, Some(Action::Fail)),
+        "status": match fault {
+            Some(Action::Status(status)) => Some(status),
+            _ => None,
+        },
+        "wait": (delay + latency) as u64,
+    });
+    set_answer(serde_json::to_vec(&answer).unwrap_or_default());
+}
+
+/// How many more milliseconds to wait before handing on an answer of
+/// which `passed` bytes have been read, `elapsed` milliseconds after it
+/// began to arrive.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_net_wait(passed: f64, elapsed: f64) -> f64 {
+    let speed = SPEED.with(|speed| *speed.borrow());
+    speed.map_or(0.0, |speed| {
+        speed
+            .wait(passed.max(0.0) as u64, since(elapsed))
+            .as_secs_f64()
+            * 1000.0
+    })
+}
+
+/// Where an app loaded from the origin written at `origin` may send the
+/// request it asks for, written at `asked`. The answer is `{ url }`, or
+/// `{ refused }` with why it is not made.
+///
+/// # Safety
+/// Each pointer as for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_resolve(
+    origin: *mut u8,
+    origin_length: usize,
+    asked: *mut u8,
+    asked_length: usize,
+) {
+    let origin = unsafe { taken(origin, origin_length) };
+    let asked = unsafe { taken(asked, asked_length) };
+    let origin = String::from_utf8_lossy(&origin);
+    let asked = String::from_utf8_lossy(&asked);
+    let answer = match platform_core::address::resolve(&origin, &asked) {
+        Ok(address) => json!({ "url": address.to_string() }),
+        Err(why) => json!({ "refused": why }),
+    };
+    set_answer(serde_json::to_vec(&answer).unwrap_or_default());
+}
+
+/// The requests made for the page as a HAR file, which other tools read.
+/// `began` is when the page began, in milliseconds since 1970.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_har(began: f64) {
+    let began = std::time::UNIX_EPOCH + since(began);
+    let file = NETWORK.with(|network| {
+        let exchanges: Vec<Exchange> = network.borrow().exchanges().cloned().collect();
+        har(&exchanges, began)
+    });
+    set_answer(file.into_bytes());
+}
+
+/// Has the store take nothing more, as if it were full, or take it again.
+/// The store is kept where the app runs, which is told by this.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_store_full(full: u32) {
+    STORE_FULL.set(full != 0);
+}
+
 impl Page {
     fn new(reader: Option<Reader>) -> Self {
         Self {
@@ -728,6 +967,7 @@ impl Page {
             islands: Vec::new(),
             whole: None,
             speaking: None,
+            kept: Vec::new(),
             tree: Tree::new(),
             history: History::new(),
             console: Vec::new(),
@@ -743,6 +983,37 @@ impl Page {
             Some(Some(island)) => &mut island.calls,
             _ => self.app.get_or_insert_with(Calls::new),
         }
+    }
+
+    /// Which island an event on a node of the document's is for, if it is
+    /// for one that has not taken its part of the page.
+    fn stood_for(&self, node: NodeId, event: &Event) -> Option<(usize, NodeId)> {
+        let named = self.reader.as_ref()?.islands();
+        let tree = self.whole.as_ref().map_or(&self.tree, |whole| &whole.tree);
+        let (index, own) = stands_for(tree, named, node, kind_of(event))?;
+        let stopped = self.islands.get(index).and_then(Option::as_ref);
+        (!stopped.is_some_and(|island| island.part.stopped())).then_some((index, own))
+    }
+
+    /// The events kept for the island whose start-up has just finished,
+    /// those it listens for now: its node and the event as its worker is
+    /// given it.
+    fn kept_for_island(&mut self) -> Vec<(NodeId, Value)> {
+        let Some(index) = self.speaking else {
+            return Vec::new();
+        };
+        let kept = self.kept.get_mut(index).map(std::mem::take);
+        let Some(Some(island)) = self.islands.get_mut(index) else {
+            return Vec::new();
+        };
+        let given = kept
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(node, event)| island.part.accepts_kept(*node, event))
+            .map(|(node, event)| (node, as_written(&event)))
+            .collect();
+        island.part.kept_events_done();
+        given
     }
 
     fn island(&mut self) -> Option<&mut Island> {
@@ -803,12 +1074,7 @@ impl Page {
         };
         let shown = match written {
             Some(_) => island.part.commit(batch, whole)?,
-            None => {
-                let shown = island.part.started(whole)?;
-                // No event is kept for an island here before it starts.
-                island.part.kept_events_done();
-                shown
-            }
+            None => island.part.started(whole)?,
         };
         let Some(shown) = shown else {
             return Ok(Vec::new());
@@ -1101,5 +1367,50 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(page.tree.parent(made), Some(mount));
+    }
+
+    #[test]
+    fn what_happens_where_an_app_will_be_is_kept_for_it() {
+        let document = "document 1\ncolumn {\n    column app=counter.wasm height=100 {\n        \"Add one\" name=add listens=click\n    }\n    \"Elsewhere\"\n}\n";
+        let mut page = Page::new(Some(Reader::new(Format::Text)));
+        let reader = page.reader.as_mut().unwrap();
+        let mut batches = reader.feed(document.as_bytes()).unwrap();
+        batches.extend(reader.end().unwrap());
+        page.commit(batches, 0.0).unwrap();
+        let mount = page.reader.as_ref().unwrap().islands()[0].node;
+        let stand_in = page.tree.node(mount).unwrap().children[0];
+        let elsewhere = *page
+            .tree
+            .node(page.tree.parent(mount).unwrap())
+            .unwrap()
+            .children
+            .last()
+            .unwrap();
+
+        // A press on what the document drew in the app's box is for the
+        // app; one anywhere else on the page is not.
+        let (index, own) = page.stood_for(stand_in, &Event::Click).unwrap();
+        assert_eq!((index, own), (0, stand_in - mount));
+        assert_eq!(page.stood_for(elsewhere, &Event::Click), None);
+        page.kept.resize_with(1, Vec::new);
+        keep_event(&mut page.kept[0], own, Event::Click, MAX_KEPT_EVENTS);
+
+        // The app builds a node with that number that listens, and is
+        // given the press when it has taken its part of the page.
+        page.speaking = Some(0);
+        page.island_begin(0).unwrap();
+        let built = format!(
+            r#"[{{"tag":"create-node","val":{{"id":{own},"kind":"text"}}}},
+            {{"tag":"append-child","val":{{"parent":0,"child":{own}}}}},
+            {{"tag":"listen","val":{{"id":{own},"kind":"click"}}}}]"#
+        );
+        page.island_commit(Some(&changes(&built)), 1.0).unwrap();
+        assert!(!page.island_commit(None, 2.0).unwrap().is_empty());
+        assert_eq!(
+            page.kept_for_island(),
+            vec![(own, json!({ "tag": "click" }))]
+        );
+        // Once given, it is not given again.
+        assert!(page.kept_for_island().is_empty());
     }
 }

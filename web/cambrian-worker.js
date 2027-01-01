@@ -188,7 +188,10 @@ if (inWorker) {
     calls = calls.then(() => heard(data)).catch(stopped);
   });
 
-  async function heard({ start, event, response }) {
+  let store = null; // The core the app's store is kept in.
+  async function heard({ start, event, response, full }) {
+    // Not a call into the app, so nothing returns from it.
+    if (full) return void store?.cambrian_store_full(full[0] ? 1 : 0);
     if (start) app = await started(start);
     else if (!app) return;
     else if (event) app.onEvent(...event);
@@ -203,12 +206,13 @@ if (inWorker) {
     close();
   }
 
-  async function started({ core, tool, taken, shelf, place, met, bytes, url, kept }) {
+  async function started({ core, tool, taken, shelf, place, met, bytes, url, kept, full }) {
     const began = performance.now();
     const unwrappedApp = await kept_or_unwrapped({ tool, taken, shelf, place, met, bytes });
     // The store is Cambrian's own, in an instance of the core here, since
     // the app reads it and expects the answer at once.
-    const store = (await WebAssembly.instantiate(core, {})).exports;
+    store = (await WebAssembly.instantiate(core, {})).exports;
+    store.cambrian_store_full(full ? 1 : 0);
     const written = (bytes) => {
       const at = store.cambrian_alloc(bytes.length);
       new Uint8Array(store.memory.buffer, at, bytes.length).set(bytes);
