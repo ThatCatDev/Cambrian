@@ -39,6 +39,7 @@ pub mod bindings {
 
 pub mod document;
 pub mod replay;
+pub mod tools;
 pub mod tree;
 
 pub use bindings::browser::ui::http::{Method, Request, Response};
@@ -52,3 +53,26 @@ pub use tree::{
     MAX_DRAW_COMMANDS, MAX_NODES, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError,
     kind_of,
 };
+
+/// How an app said something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Voice {
+    /// A line written to standard output.
+    Out,
+    /// A line written to standard error. A panic's message comes this way.
+    Err,
+    /// A message logged at one of the four levels.
+    Debug,
+    Info,
+    Warn,
+    Error,
+    /// One frame of the stack the app was on when it stopped, innermost
+    /// first.
+    Frame,
+    /// A change a document that goes on arriving made to its page, as the
+    /// document put it.
+    Change,
+    /// An event posted to such a document's server, or what the server
+    /// answered.
+    Posted,
+}
