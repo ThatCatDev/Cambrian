@@ -38,9 +38,9 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_MANDATORY_UNTRUSTED_RID;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcessId, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -293,6 +293,24 @@ fn command_line(program: &Path, arguments: &[&str]) -> Vec<u16> {
     line
 }
 
+/// All that a confined process is told of its surroundings: where Windows
+/// is, which its libraries look for, and whether errors are to be traced.
+/// The rest of the browser's environment is the user's business.
+fn environment() -> Vec<u16> {
+    let mut block = Vec::new();
+    // In the order of the alphabet, as Windows asks.
+    for name in ["RUST_BACKTRACE", "SystemRoot"] {
+        if let Some(value) = std::env::var_os(name) {
+            block.extend(name.encode_utf16());
+            block.push(u16::from(b'='));
+            block.extend(wide(value));
+        }
+    }
+    // Ends with an empty string, and has at least two zeros.
+    block.extend([0, 0]);
+    block
+}
+
 pub fn start(program: &Path, arguments: &[&str], connection: Stream) -> io::Result<Child> {
     let identity = Identity::new()?;
     let job = job()?;
@@ -332,22 +350,43 @@ pub fn start(program: &Path, arguments: &[&str], connection: Stream) -> io::Resu
     let mut started = PROCESS_INFORMATION::default();
     // SAFETY: the strings end with a zero, and everything the structures
     // point to outlives the call.
-    check(unsafe {
-        CreateProcessW(
-            wide(program).as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            // With a console the process would need a second process, to
-            // draw it.
-            DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
-            null(),
-            null(),
-            &startup.StartupInfo,
-            &mut started,
-        )
-    })?;
+    let mut attempt = || {
+        check(unsafe {
+            CreateProcessW(
+                wide(program).as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                // With a console the process would need a second process, to
+                // draw it.
+                DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                environment().as_ptr().cast(),
+                null(),
+                &startup.StartupInfo,
+                &mut started,
+            )
+        })
+    };
+    // TEMPORARY: which of the two works?
+    if let Err(error) = attempt() {
+        eprintln!("SANDBOX: no profile: {error}");
+        let name = wide(CONTAINER);
+        let mut sid = null_mut();
+        let made = unsafe {
+            windows_sys::Win32::Security::Isolation::CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        eprintln!("SANDBOX: profile {made:x}");
+        attempt().inspect_err(|error| eprintln!("SANDBOX: with profile: {error}"))?;
+    }
+
     // SAFETY: the call above made both handles for this function to own.
     let process = unsafe {
         drop(OwnedHandle::from_raw_handle(started.hThread));

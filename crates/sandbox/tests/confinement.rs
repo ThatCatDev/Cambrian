@@ -46,8 +46,10 @@ fn probe(confinement: &str) -> BTreeMap<String, bool> {
 
     let (mut ours, theirs) = Stream::pair().unwrap();
     let program = probe_program();
+    let home = std::env::home_dir().expect("a home directory");
     let arguments = [
         confinement,
+        home.to_str().unwrap(),
         scratch.to_str().unwrap(),
         in_tmp.to_str().unwrap(),
         &port,

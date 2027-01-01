@@ -3,7 +3,7 @@
 //! `name: allowed|denied` per line. Used by the crate's tests; `probe none`
 //! makes the same attempts unconfined.
 //!
-//!     probe confined|none <directory with a file> <file to make> <port>
+//!     probe confined|none <home> <directory with a file> <file to make> <port>
 
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
@@ -12,11 +12,11 @@ use std::process::Command;
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let [confinement, scratch, in_tmp, port] = arguments[..] else {
+    let [confinement, home, scratch, in_tmp, port] = arguments[..] else {
         // Started by a probe, to see whether it can start a program.
         return;
     };
-    let home = std::env::home_dir().expect("a home directory");
+    let home = std::path::PathBuf::from(home);
     let this_program = std::env::current_exe().expect("this program's path");
     // SAFETY: nothing else in the process uses standard input.
     let connection = unsafe { local_socket::stream_from_stdin() };

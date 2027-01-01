@@ -9,16 +9,29 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
-  parts:
+  sandbox:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - run: cargo test --locked -p sandbox -- --nocapture --test-threads 1
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CEF_PATH: ${{ github.workspace }}/../cef
+    steps:
+      - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
-      - run: cargo test --locked -p local-socket
-        timeout-minutes: 5
-      - run: cargo test --locked --no-fail-fast -p sandbox -p platform-host
-        if: always()
-        timeout-minutes: 15
+          workspaces: engines/chromium
+          shared-key: debug-engine
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CEF_PATH }}
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: choco install ninja --no-progress -y
+      - run: engines/chromium/bundle.sh
+        shell: bash
+      - run: cargo test --locked --no-fail-fast views_share
+        working-directory: engines/chromium

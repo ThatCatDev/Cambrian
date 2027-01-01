@@ -1684,6 +1684,26 @@ pub extern "C" fn RunWinMain(
     run(sandbox.cast())
 }
 
+/// Tells Chromium where its files are. It would look in the outermost app
+/// bundle of its path, which is the browser's own once the browser is
+/// packaged, and the engine's bundle lies within that.
+#[cfg(target_os = "macos")]
+fn in_own_bundle(settings: Settings) -> Option<Settings> {
+    // <bundle>/Contents/MacOS/<program>
+    let program = std::env::current_exe().ok()?;
+    let bundle = program.ancestors().nth(3)?;
+    let frameworks = bundle.join("Contents/Frameworks");
+    let path = |path: &std::path::Path| path.to_str().map(CefString::from);
+    Some(Settings {
+        main_bundle_path: path(bundle)?,
+        framework_dir_path: path(&frameworks.join("Chromium Embedded Framework.framework"))?,
+        browser_subprocess_path: path(
+            &frameworks.join("browser-chromium Helper.app/Contents/MacOS/browser-chromium Helper"),
+        )?,
+        ..settings
+    })
+}
+
 /// The body of the program. `sandbox` is what Chromium's launcher hands
 /// over on Windows, and null elsewhere. Returns the code to exit with.
 pub fn run(sandbox: *mut u8) -> i32 {
@@ -1736,6 +1756,11 @@ pub fn run(sandbox: *mut u8) -> i32 {
         user_agent_product: USER_AGENT_PRODUCT.into(),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    let settings = match in_own_bundle(settings) {
+        Some(settings) => settings,
+        None => return fail("the engine is not in its app bundle"),
+    };
     if initialize(
         Some(args.as_main_args()),
         Some(&settings),
@@ -1784,6 +1809,20 @@ fn outlive(mut lifeline: Stream) {
     std::process::exit(0);
 }
 
+/// Deletes a directory as far as the system lets it: a file that cannot be
+/// deleted does not keep the others.
+fn remove_what_can_be(directory: &std::path::Path) {
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => remove_what_can_be(&entry.path()),
+            _ => {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(directory);
+}
+
 /// Deletes a profile that was only for this run.
 fn clear_up() {
     if std::env::args().any(|argument| argument == "--ephemeral")
@@ -1792,12 +1831,11 @@ fn clear_up() {
         // Chromium's other processes may still be ending, and Windows deletes
         // no file that one of them has open.
         for _ in 0..50 {
-            match std::fs::remove_dir_all(&profile) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                _ => break,
+            remove_what_can_be(std::path::Path::new(&profile));
+            if !std::path::Path::new(&profile).exists() {
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 }
