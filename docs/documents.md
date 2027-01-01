@@ -80,7 +80,7 @@ The points that make this work:
 - **The app always wins.** If what it builds differs from the document, its version replaces the document's. There is no "mismatch" failure.
 - **`start=first-use`** fetches and compiles the app but does not start it until the first queued event. A visit that only reads runs no code.
 
-This is the platform's answer to server rendering and hydration on the web. It is simpler because a document already *is* the list of changes an app would make.
+This is the platform's answer to server rendering and hydration on the web. It is simpler because a document already *is* the list of changes an app would make. [Hydration, and why Cambrian needs less of it](hydration.md) sets the two side by side, with what still has to be paid.
 
 ## Making the document from the app
 
