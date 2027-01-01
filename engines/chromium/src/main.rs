@@ -330,9 +330,14 @@ wrap_app! {
             let Some(command_line) = command_line else {
                 return;
             };
-            // The system keychain would ask the user for access on behalf
-            // of a program they have never heard of.
-            command_line.append_switch(Some(&"use-mock-keychain".into()));
+            // Cookies and what else Chromium keeps secret are locked with
+            // a key in the system's keychain, as in any browser. A profile
+            // that ends with this run has nothing worth a key, and a test
+            // must not ask whoever is at the machine for one: those use
+            // Chromium's stand-in, which anyone who reads the profile has.
+            if mock_keychain() {
+                command_line.append_switch(Some(&"use-mock-keychain".into()));
+            }
             // The shell passes on the scrolling the user did, already as
             // smooth as their hand; easing it again makes it lag.
             command_line.append_switch(Some(&"disable-smooth-scrolling".into()));
@@ -1652,6 +1657,14 @@ fn serve(mut connection: UnixStream, view: ViewId) {
 }
 
 /// The value of `--<name>=<value>` on the command line.
+/// Whether what Chromium keeps secret is locked with its stand-in key and
+/// not one from the system's keychain: for a profile that lasts only as
+/// long as this run, or when `BROWSER_MOCK_KEYCHAIN` is set.
+fn mock_keychain() -> bool {
+    std::env::args().any(|argument| argument == "--ephemeral")
+        || std::env::var_os("BROWSER_MOCK_KEYCHAIN").is_some()
+}
+
 fn argument(name: &str) -> Option<String> {
     let prefix = format!("--{name}=");
     std::env::args().find_map(|argument| argument.strip_prefix(&prefix).map(str::to_owned))
