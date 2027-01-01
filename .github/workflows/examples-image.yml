@@ -1,5 +1,5 @@
 # Builds the examples and publishes them as a container image:
-# ghcr.io/thatcatdev/cambrian-examples. The examples are built on macOS,
+# harbor.floret.dev/floret/cambrian-examples. The examples are built on macOS,
 # where the browser's own tools build, and the image on Linux.
 name: Examples image
 
@@ -15,7 +15,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   # Where the image is served: pages rendered from their apps are rendered
@@ -52,14 +51,14 @@ jobs:
           path: examples/dist
       - uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: harbor.floret.dev
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: examples/Dockerfile
           push: true
           tags: |
-            ghcr.io/thatcatdev/cambrian-examples:latest
-            ghcr.io/thatcatdev/cambrian-examples:${{ github.sha }}
+            harbor.floret.dev/floret/cambrian-examples:latest
+            harbor.floret.dev/floret/cambrian-examples:${{ github.sha }}
