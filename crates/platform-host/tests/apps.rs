@@ -1124,7 +1124,10 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
             .expect("the app should say something");
         let passed = matches!(
             update,
-            AppUpdate::Said(..) | AppUpdate::Heard(_) | AppUpdate::Session(_)
+            AppUpdate::Said(..)
+                | AppUpdate::Heard(_)
+                | AppUpdate::Session(_)
+                | AppUpdate::Better(_)
         );
         if !passed {
             return update;
