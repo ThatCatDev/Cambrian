@@ -37,8 +37,10 @@ pub mod bindings {
     });
 }
 
+pub mod app;
 pub mod document;
 pub mod replay;
+pub mod storage;
 pub mod tools;
 pub mod tree;
 

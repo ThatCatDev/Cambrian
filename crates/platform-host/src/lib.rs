@@ -19,11 +19,10 @@ pub mod process;
 mod profile;
 pub mod replay;
 mod runtime;
-pub mod storage;
 mod symbols;
 
 pub use debug::MEMORY_SHOWN;
-pub use platform_core::{document, tree};
+pub use platform_core::{document, storage, tree};
 pub use profile::{Profile, ProfileFrame};
 pub use runtime::{
     Answer, AppHandle, AppHost, AppUpdate, Breakpoint, CallCost, DebugCommand, FUEL_PER_CALL,

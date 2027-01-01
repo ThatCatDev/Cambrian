@@ -5,6 +5,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use platform_core::app::Calls;
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{AsContextMut, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -28,16 +29,8 @@ pub const TIME_PER_CALL: Duration = Duration::from_secs(5);
 /// How long one call into the app may take, counted in ticks. Fuel bounds the
 /// app's own work; this also bounds time spent in the calls it makes out.
 pub(crate) const TICK: Duration = Duration::from_millis(100);
-pub(crate) const TICKS_PER_CALL: u64 = 50;
-/// The most requests an app may have waiting for answers.
-const MAX_REQUESTS_IN_FLIGHT: usize = 32;
-/// The most changes an app may queue before committing them.
-const MAX_PENDING_MUTATIONS: usize = 1_000_000;
-/// The longest line of an app's output that is kept whole.
-const MAX_LINE: usize = 4096;
-/// How many lines of output an app may have passed on in a second. What it
-/// says beyond that is counted and dropped.
-const MAX_LINES_PER_SECOND: u32 = 400;
+pub(crate) const TICKS_PER_CALL: u64 =
+    (platform_core::app::MAX_CALL.as_millis() / TICK.as_millis()) as u64;
 /// The most frames of a crashed app's stack that are passed on.
 const MAX_FRAMES: usize = 64;
 /// An app larger than this is loaded all the same, with a warning in the
@@ -596,7 +589,7 @@ fn start_with(
                 }
                 Input::Response(id, response) => {
                     let state = app.store.data_mut();
-                    state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
+                    state.calls.answered();
                     app.call(Call::Response(id, &response))
                 }
                 Input::Nudge => {
@@ -689,7 +682,7 @@ pub fn render(
         let response = fetch(request.clone());
         answers.push((request, response.clone()));
         let state = app.store.data_mut();
-        state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
+        state.calls.answered();
         app.call(Call::Response(id, &response))?;
     }
     let told = std::mem::replace(&mut app.store.data_mut().answers, Inputs::live());
@@ -726,11 +719,10 @@ fn finish<F: Future>(future: F) -> F::Output {
 }
 
 pub(crate) struct State {
-    /// Changes made since the last commit.
-    pending: Vec<Mutation>,
+    /// What the app has queued, asked for and said: the part of answering
+    /// its calls that does not depend on what runs it.
+    calls: Calls,
     pub(crate) host: Host,
-    /// Requests the app has made and not yet had answered.
-    requests_in_flight: usize,
     limits: Limits,
     /// When the call the app is in began.
     call_began: Instant,
@@ -742,7 +734,6 @@ pub(crate) struct State {
     answers: Inputs,
     /// Requests answered from a recording, waiting to be given to the app.
     replayed: VecDeque<(u32, Result<Response, String>)>,
-    output: Output,
     /// Everything the app has been told and how much that weighs, while
     /// it is being written down.
     session: Option<(Session, usize)>,
@@ -762,70 +753,29 @@ struct Replaying {
     asked: Vec<(u32, Request)>,
 }
 
-/// What the app has printed and not yet finished a line of, and how much it
-/// has been saying.
-#[derive(Default)]
-struct Output {
-    /// The unfinished line of standard output, and of standard error.
-    partial: [Vec<u8>; 2],
-    /// When the second being counted began, and the lines passed on in it.
-    second: Option<Instant>,
-    lines: u32,
-    dropped: u64,
-}
-
 impl State {
     /// Passes on something the app said, unless it is saying too much.
     fn say(&mut self, voice: Voice, text: &str) {
-        let output = &mut self.output;
-        let now = Instant::now();
-        if output
-            .second
-            .is_none_or(|second| now.duration_since(second) >= Duration::from_secs(1))
-        {
-            output.second = Some(now);
-            output.lines = 0;
-            let dropped = std::mem::take(&mut output.dropped);
-            if dropped > 0 {
-                let note = format!("{dropped} more lines were said too fast to keep.");
-                self.host.update(AppUpdate::Said(Voice::Warn, note));
-            }
-        }
-        if self.output.lines >= MAX_LINES_PER_SECOND {
-            self.output.dropped += 1;
-            return;
-        }
-        self.output.lines += 1;
-        let text = match text.char_indices().find(|(at, _)| *at >= MAX_LINE) {
-            Some((end, _)) => format!("{}…", &text[..end]),
-            None => text.to_owned(),
-        };
-        self.host.update(AppUpdate::Said(voice, text));
+        let lines = self.calls.say(self.started.elapsed(), voice, text);
+        self.pass_on(lines);
     }
 
     /// Takes what the app wrote to an output stream, and passes on each
     /// line it finishes.
     fn wrote(&mut self, stream: usize, bytes: &[u8]) {
-        let voice = [Voice::Out, Voice::Err][stream];
-        for &byte in bytes {
-            let full = self.output.partial[stream].len() >= MAX_LINE;
-            if byte == b'\n' || full {
-                let line = std::mem::take(&mut self.output.partial[stream]);
-                self.say(voice, &String::from_utf8_lossy(&line));
-            }
-            if byte != b'\n' {
-                self.output.partial[stream].push(byte);
-            }
-        }
+        let lines = self.calls.wrote(self.started.elapsed(), stream, bytes);
+        self.pass_on(lines);
     }
 
     /// Passes on what the app printed without ending the line.
     fn finish_lines(&mut self) {
-        for (stream, voice) in [Voice::Out, Voice::Err].into_iter().enumerate() {
-            let line = std::mem::take(&mut self.output.partial[stream]);
-            if !line.is_empty() {
-                self.say(voice, &String::from_utf8_lossy(&line));
-            }
+        let lines = self.calls.finish_lines(self.started.elapsed());
+        self.pass_on(lines);
+    }
+
+    fn pass_on(&mut self, lines: Vec<platform_core::app::Line>) {
+        for (voice, text) in lines {
+            self.host.update(AppUpdate::Said(voice, text));
         }
     }
 }
@@ -895,9 +845,8 @@ impl RunningApp {
             .trap_on_grow_failure(true)
             .build();
         let state = State {
-            pending: Vec::new(),
+            calls: Calls::new(),
             host,
-            requests_in_flight: 0,
             limits: Limits {
                 inner: limits,
                 memory: 0,
@@ -907,7 +856,6 @@ impl RunningApp {
             started: Instant::now(),
             answers,
             replayed: VecDeque::new(),
-            output: Output::default(),
             session: None,
             given: Step::new(Heard::Start),
             replaying: None,
@@ -1143,7 +1091,7 @@ impl RunningApp {
                         continue;
                     };
                     asked.remove(at);
-                    state.requests_in_flight = state.requests_in_flight.saturating_sub(1);
+                    state.calls.answered();
                     self.call(Call::Response(id, &response))?;
                 }
             }
@@ -1175,8 +1123,7 @@ impl RunningApp {
 /// Provides WASI's random-number interface. Language runtimes ask for a
 /// random seed as they start, and random numbers give an app access to nothing.
 fn add_random(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
-    /// The most random bytes handed over in one call.
-    const MAX_BYTES: u64 = 1 << 16;
+    const MAX_BYTES: u64 = platform_core::app::MAX_RANDOM_BYTES;
     // Defined under whichever 0.2 release of the interface the app was built
     // against; they all have these two functions.
     // The seed hash maps are keyed with, so that apps cannot be fed keys
@@ -1232,7 +1179,7 @@ fn random_bytes(
 /// runtimes read it as they start and apps need it to animate; it says nothing
 /// about the date or the machine. The time of day stays refused.
 fn add_elapsed_time(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
-    const MILLISECOND: u64 = 1_000_000;
+    const MILLISECOND: u64 = platform_core::app::CLOCK_STEP.as_nanos() as u64;
     let Some(name) = import_named(component, "wasi:clocks/monotonic-clock@0.2.") else {
         return Ok(());
     };
@@ -1328,7 +1275,9 @@ fn add_output(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
     linker.func_new(
         "[method]output-stream.check-write",
         move |store, _, arguments, results| {
-            results[0] = Val::Result(Ok(Some(Box::new(Val::U64(MAX_LINE as u64)))));
+            results[0] = Val::Result(Ok(Some(Box::new(Val::U64(
+                platform_core::app::MAX_LINE as u64,
+            )))));
             release(store, arguments)
         },
     )
@@ -1489,11 +1438,7 @@ fn language_path(file: &str) -> String {
 
 impl State {
     fn push(&mut self, mutation: Mutation) -> wasmtime::Result<()> {
-        if self.pending.len() >= MAX_PENDING_MUTATIONS {
-            wasmtime::bail!("too many changes without a commit");
-        }
-        self.pending.push(mutation);
-        Ok(())
+        self.calls.push(mutation).map_err(wasmtime::Error::msg)
     }
 }
 
@@ -1563,7 +1508,7 @@ impl tree::Host for State {
     }
 
     fn commit(&mut self) -> wasmtime::Result<()> {
-        let batch = std::mem::take(&mut self.pending);
+        let batch = self.calls.commit();
         self.host.update(AppUpdate::Commit(batch));
         Ok(())
     }
@@ -1571,16 +1516,14 @@ impl tree::Host for State {
 
 impl http::Host for State {
     fn fetch(&mut self, id: u32, request: Request) -> wasmtime::Result<()> {
-        if self.requests_in_flight >= MAX_REQUESTS_IN_FLIGHT {
-            wasmtime::bail!("it made too many requests at once");
-        }
+        self.calls.asked().map_err(wasmtime::Error::msg)?;
         // While a recording is replayed, a request it has the answer to
         // is not made again.
         if let Some(response) = self.answers.answer(&request) {
             self.replayed.push_back((id, response));
+            self.calls.answered();
             return Ok(());
         }
-        self.requests_in_flight += 1;
         // While a session is replayed nothing is asked of the network: the
         // answer is in the session, or the request is made afterwards.
         match &mut self.replaying {
@@ -1659,67 +1602,5 @@ mod tests {
             ),
             "libc/libc-bottom-half/sources/abort.c"
         );
-    }
-
-    #[test]
-    fn output_becomes_lines_and_too_much_of_it_is_dropped() {
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let host = {
-            let said = said.clone();
-            move |update| {
-                if let AppUpdate::Said(voice, text) = update {
-                    said.lock().unwrap().push((voice, text));
-                }
-            }
-        };
-        let mut state = State {
-            pending: Vec::new(),
-            host: Box::new(host),
-            requests_in_flight: 0,
-            limits: Limits {
-                inner: StoreLimitsBuilder::new().build(),
-                memory: 0,
-            },
-            call_began: Instant::now(),
-            profiler: None,
-            started: Instant::now(),
-            answers: Inputs::live(),
-            replayed: VecDeque::new(),
-            output: Output::default(),
-            session: None,
-            given: Step::new(Heard::Start),
-            replaying: None,
-            debug_ticks: 0,
-        };
-        // A line is passed on when it ends, however it was written.
-        state.wrote(0, b"one\ntw");
-        state.wrote(1, b"oops");
-        state.wrote(0, b"o\n");
-        assert_eq!(
-            *said.lock().unwrap(),
-            [
-                (Voice::Out, "one".to_owned()),
-                (Voice::Out, "two".to_owned())
-            ]
-        );
-        // What is left when the app returns is a line too.
-        state.finish_lines();
-        assert_eq!(
-            said.lock().unwrap().last().unwrap(),
-            &(Voice::Err, "oops".to_owned())
-        );
-        // A line with no end is cut into pieces, not kept for ever.
-        said.lock().unwrap().clear();
-        state.wrote(0, &vec![b'x'; MAX_LINE * 2 + 10]);
-        assert_eq!(said.lock().unwrap().len(), 2);
-        assert_eq!(state.output.partial[0].len(), 10);
-        // Only so many lines in a second are passed on.
-        said.lock().unwrap().clear();
-        state.output = Output::default();
-        for _ in 0..MAX_LINES_PER_SECOND * 2 {
-            state.say(Voice::Out, "again");
-        }
-        assert_eq!(said.lock().unwrap().len(), MAX_LINES_PER_SECOND as usize);
-        assert_eq!(state.output.dropped, MAX_LINES_PER_SECOND as u64);
     }
 }
