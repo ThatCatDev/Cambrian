@@ -6,7 +6,7 @@ This page takes you from nothing to three working pages, one of each main kind: 
 
 ## Before you start
 
-Build the browser and the examples once. The [README](../README.md#building-macos) has what you need installed.
+Build the browser and the examples once. [Building and running](building.md) has what you need installed.
 
 ```sh
 engines/chromium/bundle.sh      # the web engine; the first run downloads Chromium
@@ -181,7 +181,7 @@ The Go library that does the connections and sessions for you is described in [`
 
 ## Looking inside a page
 
-`cmd-alt-i` opens the developer tools on any of these pages. The Tree pane shows the nodes and their styles, the Console shows what went wrong, and for a live page the Console's *Stream* button lists every change the server sent beside every event the page posted. The [README](../README.md#developer-tools) lists everything the tools do.
+`cmd-alt-i` opens the developer tools on any of these pages. The Tree pane shows the nodes and their styles, the Console shows what went wrong, and for a live page the Console's *Stream* button lists every change the server sent beside every event the page posted. The [README](developer-tools.md) lists everything the tools do.
 
 ## Where to go next
 

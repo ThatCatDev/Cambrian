@@ -4,7 +4,7 @@ How to work on Cambrian itself. To write pages *for* it, see [Your first three p
 
 ## Set up
 
-The [README](README.md#building-macos) has the full list. In short: rustup (the toolchain is pinned), full Xcode, and `cmake` and `ninja` for the web engine. macOS only so far.
+[Building and running](docs/building.md) has the full list. In short: rustup (the toolchain is pinned), full Xcode, and `cmake` and `ninja` for the web engine. macOS only so far.
 
 ```sh
 engines/chromium/bundle.sh      # the web engine; the first run downloads Chromium
@@ -55,7 +55,7 @@ Tests on a simulated window cannot see everything. Look at what you changed in a
 
 **The gallery comes first.** A change to how the browser's own interface looks or is laid out is made in the `design` crate and shown in a gallery story, looked at there, and only then used by the browser. The browser draws nothing by hand that the gallery does not show. [`DESIGN.md`](DESIGN.md) describes the system: every colour comes from a `Theme` and every size from the scale.
 
-**Documentation is part of the change.** Something new is described in the same piece of work: the comment in `wit/ui.wit`, the page in `docs/` that covers it, the [reference](docs/reference.md), and the README's list of limits if it has one. A drawn picture in `docs/images/` is welcome where it explains better than words.
+**Documentation is part of the change.** Something new is described in the same piece of work: the comment in `wit/ui.wit`, the page in `docs/` that covers it, the [reference](docs/reference.md), and [Current limits](docs/limits.md) if it has one. A drawn picture in `docs/images/` is welcome where it explains better than words.
 
 **Nothing from a page is trusted.** Whatever an app process or the web engine sends the shell is decoded strictly and checked before it is used. A new message or a new kind of tree change needs its check, and a test with a hostile sender. [Security](docs/security.md) says where each check is made.
 

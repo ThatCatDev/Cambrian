@@ -105,10 +105,16 @@ Chromium has no window of its own here, so what a browser normally gets from one
 | Full screen | `Fullscreen` says the page went in or came out; the shell makes the window full screen and takes its bar away. Escape sends `ExitFullscreen`. |
 | A page that fails to load | `LoadFailed` with Chromium's name for why. The shell shows its own page saying so in words, with a button to try again. |
 
-Printing and a page's own alerts are not carried yet. See *Current limits* in the top-level README.
+Printing and a page's own alerts are not carried yet. See [Current limits](limits.md).
 
 ## What Chromium does not do here
 
 - It does not decide what an app or document is shown by. It reports and steps back.
 - It does not make the requests of apps. Those go through the shell.
 - It does not hold the tab's history. It reports its own position and the shell fits it into the tab's.
+
+## The profile, and how fast it paints
+
+The web engine is a separate workspace and process. One `browser-chromium` process serves every tab, because Chromium keeps one profile (cookies, cache, what sites have stored) and allows one process to a profile: a site signed in to in one tab is signed in to in the next, and stays so between runs. The shell starts it with a listening Unix socket as its standard input and opens one connection for each tab's view; input goes out and page state comes back over it. The first connection carries nothing: it is how the engine knows the shell is still there. The profile is kept in `~/Library/Application Support/browser/chromium` (`BROWSER_PROFILE_DIR` names another). A second browser running at the same time cannot share it and gets one of its own that lasts only as long as it runs.
+
+Chromium paints each view off screen. On macOS the engine copies every frame into a surface it hands to the shell as a Mach port right, and the shell puts it on screen; the shell only accepts surfaces from the engine process it started. Without a surface service (other platforms, and the tests' pixel mode) each frame's pixels go over the connection. At a 2200x1420 page, debug build, a full-page animation runs at 60 frames per second either way, which is the rate Chromium is asked to paint at (`cargo test --test probe -- --ignored --nocapture` in `engines/chromium`).

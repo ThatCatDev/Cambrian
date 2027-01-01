@@ -22,7 +22,7 @@ covers the task before changing anything:
 | `docs/app-platform.md` | Apps, the contract, limits, the Rust SDK, surfaces |
 | `wit/ui.wit` | The contract itself: every node kind, style, event and call |
 | `crates/platform-host/src/document/markup.rs` (top) | The markup's full grammar |
-| `README.md` | Commands, developer tools, known limits |
+| `docs/building.md`, `docs/developer-tools.md`, `docs/limits.md` | Commands, developer tools, known limits |
 
 ## Pick the kind of page
 
@@ -210,7 +210,7 @@ every change a live page was sent and every event it posted), **Network**,
 - Verify in a real window, not only with tests. A page that changes over
   time can be checked by posting events with `curl` as a second window.
 - New behaviour gets its documentation in the same piece of work: the
-  `.wit` comment, `docs/`, the README's limits. A drawn picture
+  `.wit` comment, `docs/`, `docs/limits.md`. A drawn picture
   (`docs/images/*.svg`) is welcome where it explains better than a diagram.
 - This skill is for pages. The browser's own interface is another matter:
   it is built from the `design` crate, gallery first (`DESIGN.md`).

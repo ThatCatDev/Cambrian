@@ -107,6 +107,27 @@ An app would normally build a slightly different page each run (a different rand
 
 The origin's store is not recorded. The app reads the real one, and if that changes what it builds, the page is replaced by takeover as above.
 
+## Starting from a snapshot (tried, not built in)
+
+An app that takes a page over runs its start-up to build a page the document already showed. The alternative is to run start-up once ahead of time, save the app's memory, and start from that without calling `init`. This was tried with Wizer, which is now part of Wasmtime: the `wasmtime-wizer` crate, 52.0.1, with its `wasmtime` and `component-model` features, used as a library from a throwaway program that is not in this repository.
+
+What works:
+
+- It takes the components `examples/build.sh` produces as they are, both `counter-rs` and `sketch-rs` (Rust, wit-bindgen) and `counter-go` (TinyGo 0.45). The result is a valid component with the same imports and exports, 3 to 8 percent larger.
+- The rule that start-up may not call imports belongs to the command line tool. As a library, `Wizer::run_component` instantiates the component through a function the caller gives it, so the caller provides the imports and sees every call. `init` is named with its argument: `init("http://…/counter.wasm")`. The calls recorded for `counter-rs` were one `storage.get`, one random seed, and the 53 tree calls ending in `commit`, which is exactly what a stream-of-changes document holds. TinyGo's runtime also reads a random number, the clock and the environment while the component is instantiated, before `init`; those are taken once too.
+- Started from the snapshot with no call to `init`, a click on "+" gave the same four calls as the original app after its `init` (`storage.set`, `set-text`, `set-semantics`, `commit`), in Rust and in Go. Starting the snapshot makes no calls to the browser at all.
+- Nodes are plain numbers and `wit/ui.wit` has no resources, so there is nothing of the interface's to carry over except the tree, which the document supplies.
+
+What does not, and why it is not built in:
+
+- **What start-up was told is frozen.** The count read from the store while taking the snapshot (41) was still the count after starting from it with an empty store. The same goes for the URL, the random seed and the clock. A snapshot is only right while those inputs are what they were, so it needs the record of start-up inputs to be checked before it is used, with a normal start otherwise. A snapshot taken by the developer and served to everyone would also give every user the same hash seed.
+- **Requests made during start-up are lost.** The app remembers asking; the new browser-side state does not, and no answer comes. They would have to be made again, or start-up that makes one refused.
+- **`init` is still exported and must not be called.** The browser calls it on every start today. Called again on a snapshot, the Rust SDK starts over, but the Go counter kept its old state (its count, and node numbers that carried on from 11). Skipping it needs a start path in `runtime.rs` that takes its tree from the document, and a mark on the snapshot saying which URL and inputs it was taken with. Wizer would remove the export, but in 52.0.1 it does not when `init` is named with an argument, which is the only way to name ours.
+- **It saves no time for apps this size.** Instantiating and starting took 91 µs for the Rust counter and 70 µs from its snapshot; 70 and 67 for Go. Compiling the component dominates and is the same either way. The gain is that start-up does not run twice.
+- Not checked: an app that holds a WASI handle from start-up (it printed, say). Handles live outside the memory that is saved, so the number it kept would mean nothing afterwards. Wizer also refuses components that change tables, drop data segments, instantiate a module twice or nest components that contain modules; none of ours do.
+
+So: the tool is ready and the open work is the browser's, and it sits on top of recording start-up inputs. `browser-doc snapshot` could then write the snapshot and the document from one run, which would also make the two agree by construction.
+
 ## Islands: apps in parts of a page
 
 A document can keep most of the page for itself and hand single boxes to apps.

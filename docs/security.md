@@ -72,7 +72,7 @@ Because the interface is write-only and the browser does the work:
 
 ## Known gaps
 
-These are stated in the README's limits and repeated here because they matter for trust:
+These are stated in [Current limits](limits.md) and repeated here because they matter for trust:
 
 - `browser-chromium` itself is not sandboxed.
 - App process sandboxing exists on macOS only.

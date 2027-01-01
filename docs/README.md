@@ -2,7 +2,7 @@
 
 These pages explain Cambrian, called "the browser" from here on, from the outside in: what it is made of, how the web engine (Chromium) and the new app platform are kept apart, and how the app platform works underneath.
 
-The top-level `README.md` is the reference: how to build, every option, every known limit. These pages are the explanation.
+The top-level `README.md` is the short introduction. These pages are the rest: the explanation, the reference, and how to build and use it.
 
 | Page | What it covers |
 | --- | --- |
@@ -15,6 +15,9 @@ The top-level `README.md` is the reference: how to build, every option, every kn
 | [Starting an app fast](starting-fast.md) | The two compilers, kept code, how it compares with a JIT, and what an author can do. |
 | [Documents](documents.md) | Pages with no code, pages an app takes over, pages with apps in parts of them. |
 | [Security](security.md) | What is sandboxed, what is trusted, and where each check happens. |
+| [Developer tools](developer-tools.md) | Every pane, the options that go with them, the debugging port and LLDB. |
+| [Building and running](building.md) | What to install, the examples, shortcuts, the design system's gallery, the tests. |
+| [Current limits](limits.md) | What is not there yet. |
 | [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, and what it keeps on disk. |
 
 ## The idea in one picture

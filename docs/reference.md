@@ -179,7 +179,7 @@ The browser decides what a page is by the media type its server sends, not by th
 | A request's body | 16 MiB, 30 seconds, 32 at once per origin |
 | A live page's server staying silent | One minute, then the page is asked for again |
 
-The README's [Current limits](../README.md#current-limits) lists what is not there yet.
+[Current limits](limits.md) lists what is not there yet.
 
 ## Tools
 

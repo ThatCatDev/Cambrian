@@ -101,12 +101,26 @@ What stops a very large app is the machine's memory, not a rule.
 
 ## What is not done
 
-- **Nothing is compiled while an app downloads.** The format allows it: an app's functions come last in the file and each can be compiled alone, which is how web browsers compile during a download. Wasmtime does not offer it. Its compilers take the whole app at once, so the compile starts when the last byte has arrived. Doing it here would mean keeping a changed copy of Wasmtime's compile step.
+- **Nothing is compiled while an app downloads.** The compile starts when the last byte has arrived. See [below](#compiling-during-the-download-not-built).
 - **Nothing runs before the whole app has arrived.** This is not only Cambrian's limit: a WebAssembly program needs all of itself before it can be started, because any part may call any other. A web browser can compile during the download, but it too waits for the end before running anything.
 - **A running app is not moved from Winch's code to Cranelift's.**
-- **Starting from a snapshot** of an app that has already run its start-up was tried and is not built in. The README's [Documents](../README.md#documents) section says what was found.
+- **Starting from a snapshot** of an app that has already run its start-up was tried and is not built in. [Documents](documents.md#starting-from-a-snapshot-tried-not-built-in) says what was found.
 
 So the way to make something very large start fast is not to send it as one piece. Send a document first so there is a page at once, and split the program into apps that arrive as they are needed.
+
+## Compiling during the download (not built)
+
+A web browser compiles a WebAssembly program while it is still arriving, so that much of the compiling is done by the time the download is. Cambrian does not. This is what was found when it was looked into, on 2026-12-31 with Wasmtime 52.
+
+**The format allows it.** In a WebAssembly file the types, imports and function signatures come first and the function bodies last. Each body can be checked and compiled alone once what comes before it is known, so a compiler can work on the bodies as they arrive.
+
+**Wasmtime does not offer it.** Its compile step takes the whole app as one block of bytes (`build_component_artifacts` in its `compile.rs`), reads all of it, and only then hands the function bodies to the compilers. Its own documentation for `Module::new` and `Component::new` says streaming compilation is not supported. Underneath, the compilers do take one function at a time.
+
+**What building it would take.** A changed copy of Wasmtime's compile step, which would read the app as it arrives and hand each function body over as soon as it is whole. That step is not part of Wasmtime's public interface, so the copy would have to be redone at each Wasmtime upgrade. An app is also a component, which wraps one or more modules, and the wrapper's own parts would need the same treatment.
+
+**What it would gain.** On a first visit to an app, compiling would overlap the download and not follow it. It changes nothing on later visits, which skip compiling, and nothing for a small app, which compiles in a fraction of a second. The app would still not run before all of it had arrived. So it helps one case: a large app, seen for the first time, on a slow network.
+
+It was left for now. Splitting a large program into apps that arrive as they are needed gets the same first visit most of the way there with nothing new to maintain.
 
 ## Seeing it for a real app
 

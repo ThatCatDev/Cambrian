@@ -75,3 +75,7 @@ For looking at one state of the window without having to click to it, mostly so 
 | `--sheet=history`, `=bookmarks`, `=settings` | That screen. |
 | `--page-menu` | A page's menu open, and a file listed as saved. |
 | `--devtools`, `--devtools=network`, `--dock=right` | The developer tools, on a pane, at a side. |
+
+## Zoom and find
+
+Zoom covers both engines and is kept for each site, in any tab and between runs: Chromium is told the page zoom, and apps and documents are drawn larger by the browser without being told. An app's surface keeps its own units and is simply told it has less room, as in a narrower window. Find searches the text of an app or document, ignoring case, marks every match and scrolls to the current one; it is done by the browser over the tree, so it works in every app without the app's help. In a web page Chromium does the searching and reports the count.
