@@ -16,6 +16,7 @@ use platform_core::tools::network::Record;
 pub use platform_core::tools::network::{
     Answer, Asked, Exchange, ExchangeId, Headers, Initiator, MAX_EXCHANGES, MAX_PREVIEW, Progress,
 };
+pub use platform_core::tools::speed::{SPEEDS, Speed};
 
 struct State {
     record: Record,
@@ -26,6 +27,18 @@ struct State {
     began_at: std::time::SystemTime,
     /// Told whenever something changes, so that it is shown.
     watcher: Option<UnboundedSender<()>>,
+    /// The slower network the tab's requests are held to, if any.
+    speed: Option<Speed>,
+}
+
+/// The speed a new tab's requests are held to: what `--throttle` gave.
+static STARTING_SPEED: Mutex<Option<Speed>> = Mutex::new(None);
+
+/// Has every tab opened from now on start held to `speed`.
+pub fn start_at(speed: Option<Speed>) {
+    *STARTING_SPEED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = speed;
 }
 
 /// One tab's record. Cloning gives another handle to the same record.
@@ -40,6 +53,9 @@ impl Default for NetworkLog {
             began: Instant::now(),
             began_at: std::time::SystemTime::now(),
             watcher: None,
+            speed: *STARTING_SPEED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
         })))
     }
 }
@@ -65,6 +81,33 @@ impl NetworkLog {
             && watcher.unbounded_send(()).is_err()
         {
             state.watcher = None;
+        }
+    }
+
+    /// The slower network the tab's requests are held to, if any.
+    pub fn speed(&self) -> Option<Speed> {
+        self.state().speed
+    }
+
+    /// Holds the tab's requests to a slower network, or lets them go.
+    /// Answers already arriving keep the speed they began at.
+    pub fn set_speed(&self, speed: Option<Speed>) {
+        self.change(|state| state.speed = speed);
+    }
+
+    /// Waits as long as a request takes to leave on the slower network.
+    /// Whoever makes a request calls this first, off the main thread.
+    pub fn leave(&self) {
+        if let Some(speed) = self.speed() {
+            std::thread::sleep(speed.latency);
+        }
+    }
+
+    /// Waits until an answer of which `passed` bytes have been read, and
+    /// which began to arrive at `since`, may be handed on.
+    pub fn pace(&self, speed: Option<Speed>, passed: u64, since: Instant) {
+        if let Some(speed) = speed {
+            std::thread::sleep(speed.wait(passed, since.elapsed()));
         }
     }
 
@@ -166,15 +209,23 @@ pub struct Recorded<R> {
     log: NetworkLog,
     id: ExchangeId,
     over: bool,
+    /// The slower network it is held to, when it began and how much of
+    /// it has been read.
+    speed: Option<Speed>,
+    began: Instant,
+    passed: u64,
 }
 
 impl<R> Recorded<R> {
     pub fn new(body: R, log: NetworkLog, id: ExchangeId) -> Self {
         Self {
             body,
+            speed: log.speed(),
             log,
             id,
             over: false,
+            began: Instant::now(),
+            passed: 0,
         }
     }
 }
@@ -188,6 +239,9 @@ impl<R: std::io::Read> std::io::Read for Recorded<R> {
                 Ok(0)
             }
             Ok(read) => {
+                // Held here before it is shown as having come.
+                self.passed += read as u64;
+                self.log.pace(self.speed, self.passed, self.began);
                 self.log.received(self.id, &buffer[..read]);
                 Ok(read)
             }

@@ -55,6 +55,7 @@ fn ask(
         headers: Vec::new(),
         body: &[],
     });
+    log.leave();
     let request = match method {
         "HEAD" => agent.head(url),
         _ => agent.get(url),

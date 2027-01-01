@@ -37,6 +37,7 @@ pub mod bindings {
     });
 }
 
+pub mod address;
 pub mod app;
 pub mod document;
 pub mod island;

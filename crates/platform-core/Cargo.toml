@@ -9,6 +9,8 @@ license.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
+# Only to read addresses with: the same reader the browser makes requests with.
+http = "1"
 
 # The types of wit/ui.wit are generated where this is built: by Wasmtime's
 # generator for the browser, whose engine needs its own, and by wit-bindgen

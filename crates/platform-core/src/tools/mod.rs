@@ -3,8 +3,10 @@
 //! of its own; the build for other browsers hands them to a script.
 
 pub mod console;
+pub mod faults;
 pub mod history;
 pub mod network;
+pub mod speed;
 
 use crate::{EventKind, InteractionState, Mutation, NodeId, ROOT, Tree};
 

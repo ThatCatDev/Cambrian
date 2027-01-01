@@ -22,7 +22,7 @@ mod runtime;
 mod symbols;
 
 pub use debug::MEMORY_SHOWN;
-pub use platform_core::{document, storage, tree};
+pub use platform_core::{address, document, storage, tools, tree};
 pub use profile::{Profile, ProfileFrame};
 pub use runtime::{
     Answer, AppHandle, AppHost, AppUpdate, Breakpoint, CallCost, DebugCommand, FUEL_PER_CALL,

@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::devtools::DevTools;
-use crate::network::{Exchange, ExchangeId, Initiator, Progress};
+use crate::network::{Exchange, ExchangeId, Initiator, Progress, SPEEDS};
 use crate::tool_parts::{compact, divider, faint, field, heading, mono, toolbar};
 
 /// The most requests listed at once.
@@ -409,6 +409,17 @@ impl DevTools {
         }))
         .w(px(220.0))
         .flex_none();
+        // One press goes to the next slower network, and from the slowest
+        // back to the network as it is.
+        let held = self.network.speed();
+        let label = held.map_or("Full speed", |speed| speed.label);
+        let speed = self.button("speed", label, held.is_some(), cx, |this, _| {
+            let next = match this.network.speed() {
+                None => SPEEDS.first(),
+                Some(held) => SPEEDS.iter().skip_while(|speed| **speed != held).nth(1),
+            };
+            this.network.set_speed(next.copied());
+        });
         toolbar(theme)
             .child(self.button("clear", "Clear", false, cx, |this, _| {
                 this.requests.saved = None;
@@ -425,6 +436,7 @@ impl DevTools {
                     this.save_har(cx);
                 }),
             )
+            .child(speed)
             .child(divider(theme))
             .child(kind("kind-all", "All", Kind::All, cx))
             .child(kind("kind-navigation", "Navigation", Kind::Navigation, cx))

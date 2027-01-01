@@ -3388,6 +3388,17 @@ fn open_window(first: bool, cx: &mut App) {
                     .filter_map(|flag| flag.strip_prefix("--fault="))
                     .map(str::to_owned)
                     .collect();
+                // `--throttle=slow-4g` holds what every tab's pages fetch to
+                // a slower network from the start.
+                for given in flags
+                    .iter()
+                    .filter_map(|flag| flag.strip_prefix("--throttle="))
+                {
+                    match platform_render::network::Speed::named(given) {
+                        Ok(speed) => platform_render::network::start_at(Some(speed)),
+                        Err(why) => eprintln!("--throttle={given}: {why}"),
+                    }
+                }
                 let start_app = start_apps_in_processes(breaks, profile, faults);
                 let mut browser =
                     Browser::new(spawn_engine, fetch, start_app, start_url, window, cx);
