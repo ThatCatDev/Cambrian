@@ -12,13 +12,16 @@ use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use local_socket::Stream;
 use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
 use windows_sys::Win32::Security::{
     FreeSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID,
     SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
@@ -38,19 +41,20 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_MANDATORY_UNTRUSTED_RID;
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId,
+    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    OpenProcess, OpenProcessToken, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::Error;
 
-/// The name app processes have as an identity.
-const CONTAINER: &str = "Cambrian.App";
+/// `ERROR_ALREADY_EXISTS`, as the calls for app containers return it.
+const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
 /// The child may start no process (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`).
 const NO_CHILDREN: u32 = 1;
 
@@ -111,21 +115,34 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
-/// The identity of app processes, freed when it is dropped.
-struct Identity(PSID);
+/// An identity for one app process, which no other process has. Windows
+/// starts a process only under an identity that is registered, and with the
+/// registration goes a directory the process may write to. Both are deleted
+/// when this is dropped, which [`start`] does before the process runs.
+struct Identity {
+    name: Vec<u16>,
+    sid: PSID,
+}
 
 impl Identity {
     fn new() -> io::Result<Self> {
-        let name = wide(CONTAINER);
-        let mut identity = null_mut();
-        // Only the identity is made. An app container that is registered
-        // with Windows also gets a directory it may write to.
-        // SAFETY: the string ends with a zero and outlives the call, and
-        // `identity` is a valid place to write.
-        let status =
-            unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut identity) };
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let number = MADE.fetch_add(1, Ordering::Relaxed);
+        let name = wide(format!("Cambrian.App.{}.{number}", std::process::id()));
+        let mut sid = null_mut();
+        // SAFETY: the strings end with a zero and outlive the calls, and
+        // `sid` is a valid place to write.
+        let status = unsafe {
+            let (name, no_rights) = (name.as_ptr(), null());
+            match CreateAppContainerProfile(name, name, name, no_rights, 0, &mut sid) {
+                // Left by a browser that had this one's number and was ended
+                // between making it and deleting it.
+                ALREADY_EXISTS => DeriveAppContainerSidFromAppContainerName(name, &mut sid),
+                status => status,
+            }
+        };
         match status {
-            0 => Ok(Self(identity)),
+            0 => Ok(Self { name, sid }),
             status => Err(io::Error::from_raw_os_error(status)),
         }
     }
@@ -133,8 +150,12 @@ impl Identity {
 
 impl Drop for Identity {
     fn drop(&mut self) {
-        // SAFETY: the identity was allocated by the call that made it.
-        unsafe { FreeSid(self.0) };
+        // SAFETY: the name ends with a zero, and the identity was allocated
+        // by the call that made it.
+        unsafe {
+            DeleteAppContainerProfile(self.name.as_ptr());
+            FreeSid(self.sid);
+        }
     }
 }
 
@@ -295,11 +316,13 @@ fn command_line(program: &Path, arguments: &[&str]) -> Vec<u16> {
 
 /// All that a confined process is told of its surroundings: where Windows
 /// is, which its libraries look for, and whether errors are to be traced.
-/// The rest of the browser's environment is the user's business.
+/// The rest of the browser's environment is the user's business. Windows
+/// puts the directory it deletes with the [`Identity`] in place of
+/// `LOCALAPPDATA`, and starts no process that lacks it.
 fn environment() -> Vec<u16> {
     let mut block = Vec::new();
     // In the order of the alphabet, as Windows asks.
-    for name in ["RUST_BACKTRACE", "SystemRoot"] {
+    for name in ["LOCALAPPDATA", "RUST_BACKTRACE", "SystemRoot"] {
         if let Some(value) = std::env::var_os(name) {
             block.extend(name.encode_utf16());
             block.push(u16::from(b'='));
@@ -319,7 +342,7 @@ pub fn start(program: &Path, arguments: &[&str], connection: Stream) -> io::Resu
     let (output, errors) = (log(STD_OUTPUT_HANDLE)?, log(STD_ERROR_HANDLE)?);
 
     let nothing_granted = SECURITY_CAPABILITIES {
-        AppContainerSid: identity.0,
+        AppContainerSid: identity.sid,
         ..Default::default()
     };
     // Everything else the browser has open stays with the browser.
@@ -350,48 +373,39 @@ pub fn start(program: &Path, arguments: &[&str], connection: Stream) -> io::Resu
     let mut started = PROCESS_INFORMATION::default();
     // SAFETY: the strings end with a zero, and everything the structures
     // point to outlives the call.
-    let mut attempt = || {
-        check(unsafe {
-            CreateProcessW(
-                wide(program).as_ptr(),
-                line.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                // With a console the process would need a second process, to
-                // draw it.
-                DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                environment().as_ptr().cast(),
-                null(),
-                &startup.StartupInfo,
-                &mut started,
-            )
-        })
-    };
-    // TEMPORARY: which of the two works?
-    if let Err(error) = attempt() {
-        eprintln!("SANDBOX: no profile: {error}");
-        let name = wide(CONTAINER);
-        let mut sid = null_mut();
-        let made = unsafe {
-            windows_sys::Win32::Security::Isolation::CreateAppContainerProfile(
-                name.as_ptr(),
-                name.as_ptr(),
-                name.as_ptr(),
-                null(),
-                0,
-                &mut sid,
-            )
-        };
-        eprintln!("SANDBOX: profile {made:x}");
-        attempt().inspect_err(|error| eprintln!("SANDBOX: with profile: {error}"))?;
-    }
-
+    check(unsafe {
+        CreateProcessW(
+            wide(program).as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            // With a console the process would need a second process, to
+            // draw it.
+            CREATE_SUSPENDED
+                | CREATE_UNICODE_ENVIRONMENT
+                | DETACHED_PROCESS
+                | EXTENDED_STARTUPINFO_PRESENT,
+            environment().as_ptr().cast(),
+            null(),
+            &startup.StartupInfo,
+            &mut started,
+        )
+    })?;
     // SAFETY: the call above made both handles for this function to own.
-    let process = unsafe {
-        drop(OwnedHandle::from_raw_handle(started.hThread));
-        OwnedHandle::from_raw_handle(started.hProcess)
+    let (thread, process) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(started.hThread),
+            OwnedHandle::from_raw_handle(started.hProcess),
+        )
     };
+    // The process has not run yet, and never sees the directory it was given.
+    drop(identity);
+    // SAFETY: the handle is open.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        // The job ends the process as this returns.
+        return Err(io::Error::last_os_error());
+    }
     Ok(Child {
         process,
         id: started.dwProcessId,

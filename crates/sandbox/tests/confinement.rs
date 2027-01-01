@@ -55,6 +55,7 @@ fn probe(confinement: &str) -> BTreeMap<String, bool> {
         &port,
     ];
     let mut reported = String::new();
+    let begun = std::time::Instant::now();
     let status = if confinement == "none" {
         let mut process = Command::new(program)
             .args(arguments)
@@ -66,6 +67,7 @@ fn probe(confinement: &str) -> BTreeMap<String, bool> {
     } else {
         let mut process =
             sandbox::start(program, &arguments, theirs).expect("the probe should run confined");
+        println!("started in {:?}", begun.elapsed());
         ours.read_to_string(&mut reported).unwrap();
         process.wait()
     };
@@ -119,5 +121,19 @@ fn the_sandbox_leaves_only_computing_and_the_open_connection() {
     }
     for name in NEEDED {
         assert!(results[name], "{name} should still work: {results:?}");
+    }
+}
+
+/// Starting a process on Windows registers an identity and deletes it.
+#[cfg(windows)]
+#[test]
+fn nothing_is_left_of_a_process_s_identity() {
+    probe("confined");
+    let packages =
+        std::path::Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
+    let ours = format!("cambrian.app.{}.", std::process::id());
+    for entry in std::fs::read_dir(packages).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        assert!(!name.starts_with(&ours), "{name} was left behind");
     }
 }
