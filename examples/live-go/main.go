@@ -56,7 +56,7 @@ func server(files string) http.Handler {
 	issues := tracker.Seeded()
 	issues.Slow = slowStore
 	live.NewHub("/live/tracker.page", tracker.New(issues)).Register(mux)
-	mux.Handle("/", typed(http.FileServer(http.Dir(files))))
+	mux.Handle("/", typed(compressed(files, http.FileServer(http.Dir(files)))))
 	return forOtherBrowsers(mux)
 }
 

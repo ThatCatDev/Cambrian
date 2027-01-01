@@ -203,9 +203,9 @@ if (inWorker) {
     close();
   }
 
-  async function started({ core, tool, bytes, url, kept }) {
+  async function started({ core, tool, taken, shelf, place, met, bytes, url, kept }) {
     const began = performance.now();
-    const unwrappedApp = await kept_or_unwrapped(tool, bytes);
+    const unwrappedApp = await kept_or_unwrapped({ tool, taken, shelf, place, met, bytes });
     // The store is Cambrian's own, in an instance of the core here, since
     // the app reads it and expects the answer at once.
     const store = (await WebAssembly.instantiate(core, {})).exports;
@@ -248,25 +248,21 @@ if (inWorker) {
     return exports;
   }
 
-  /// What the app was taken apart into, from what was kept of it last
-  /// time if there is any: the step is the slow one, and the same app
-  /// comes out the same.
-  async function kept_or_unwrapped(tool, bytes) {
-    let place = null;
-    let shelf = null;
-    try {
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      const name = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-      place = new URL(`kept/${name}`, import.meta.url);
-      shelf = await caches.open('cambrian-apps-1');
-      const found = await shelf.match(place);
-      if (found) return { answer: new Uint8Array(await found.arrayBuffer()), fresh: false };
-    } catch {
-      // Nowhere to keep it here (a page that is not served securely).
+  /// What the app was taken apart into: what the page found kept of it
+  /// from last time, or what the tool the page compiled makes of it now.
+  /// That step is the slow one, and the same app comes out the same, so
+  /// it is kept, with a note that an app from this address has been met.
+  async function kept_or_unwrapped({ tool, taken, shelf, place, met, bytes }) {
+    const kept = place ? await caches.open(shelf).catch(() => null) : null;
+    const note = () => kept?.put(met, new Response('')).catch(() => {});
+    if (taken) {
+      await note();
+      return { answer: taken, fresh: false };
     }
-    const { instance } = await WebAssembly.instantiateStreaming(fetch(tool), {});
-    const answer = unwrapped(instance.exports, bytes);
-    await shelf?.put(place, new Response(answer)).catch(() => {});
+    const { exports } = await WebAssembly.instantiate(tool, {});
+    const answer = unwrapped(exports, bytes);
+    await kept?.put(place, new Response(answer)).catch(() => {});
+    await note();
     return { answer, fresh: true };
   }
 }

@@ -201,7 +201,7 @@ class Page {
     const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
     if (type === 'application/wasm') {
       begin();
-      await this.start(new Uint8Array(await response.arrayBuffer()), this.url);
+      await this.start(response, this.url);
       return false;
     }
     wasm.cambrian_begin(type === 'application/vnd.browser.document-stream' ? 1 : 0);
@@ -223,7 +223,7 @@ class Page {
       const from = new URL(last.app, this.url);
       const app = await this.request(from, {}, 0);
       if (!app.ok) throw new Error(`the page's app could not be fetched: the server answered ${app.status}`);
-      await this.start(new Uint8Array(await app.arrayBuffer()), from);
+      await this.start(app, from);
     }
     return this.live;
   }
@@ -242,10 +242,15 @@ class Page {
     return drawn;
   }
 
-  /// Runs an app as this page's.
-  async start(bytes, from) {
-    const { run } = await import(new URL('cambrian-app.js', here));
-    this.app = await run(this, bytes, from);
+  /// Runs the app that `answer` is bringing as this page's. While the app
+  /// arrives, what runs it is fetched beside it and not after it: the
+  /// page's side of running one, and, for an app not met before, the tool
+  /// that takes it apart.
+  async start(answer, from) {
+    const side = import(new URL('cambrian-app.js', here));
+    side.then(({ ahead }) => ahead(from)).catch(() => {});
+    const [bytes, { run }] = await Promise.all([answer.arrayBuffer(), side]);
+    this.app = await run(this, new Uint8Array(bytes), from);
   }
 
   /// Draws what an app committed, as the core answered it.

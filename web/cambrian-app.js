@@ -10,6 +10,47 @@
 
 const here = new URL('.', import.meta.url);
 
+// What apps were taken apart into is kept here, by what they are (the
+// hash of their bytes), with a note of each address one came from.
+const SHELF = 'cambrian-apps-1';
+const kept_at = (name) => new URL(`kept/${name}`, here);
+const met_at = (url) => new URL(`met/${encodeURIComponent(url)}`, here);
+
+/// The tool that takes an app apart (cambrian-apps.wasm), compiled as it
+/// arrives, once for the page however many apps it runs.
+let tool = null;
+function compiled() {
+  tool ??= WebAssembly.compileStreaming(fetch(new URL('cambrian-apps.wasm', here)));
+  tool.catch(() => (tool = null));
+  return tool;
+}
+
+/// Called as soon as an app is known to be on its way from `url`. If no
+/// app from there has been kept, the tool is sure to be wanted, so it is
+/// fetched now, beside the app, not after it.
+export async function ahead(url) {
+  try {
+    if (await (await caches.open(SHELF)).match(met_at(url))) return;
+  } catch {
+    // Nowhere to keep anything here, so nothing was kept.
+  }
+  compiled().catch(() => {});
+}
+
+/// What was kept of the app in `bytes`, if it has been taken apart here
+/// before, and where it is or would be kept.
+async function kept_of(bytes) {
+  try {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const place = kept_at([...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('')).href;
+    const found = await (await caches.open(SHELF)).match(place);
+    return { place, taken: found ? new Uint8Array(await found.arrayBuffer()) : null };
+  } catch {
+    // A page that is not served securely has nowhere to keep it.
+    return { place: null, taken: null };
+  }
+}
+
 /// Runs the app in `bytes`, which came from `url`, as `page`'s app.
 export async function run(page, bytes, url) {
   const running = new Running(page, url);
@@ -31,9 +72,13 @@ class Running {
     const { page } = this;
     page.core('cambrian_app_begin');
     this.maxCall = page.wasm.cambrian_limit(0);
-    const kept = await stored().catch(() => null);
+    const [kept, { place, taken }] = await Promise.all([stored().catch(() => null), kept_of(bytes)]);
+    // Only an app not taken apart before needs the tool, which by now is
+    // on its way if the app's address was new too.
+    const tool = taken ? null : await compiled();
+    const met = met_at(this.url.href).href;
     this.worker.postMessage({
-      start: { core: page.module, tool: new URL('cambrian-apps.wasm', here).href, bytes, url: this.url.href, kept },
+      start: { core: page.module, tool, taken, shelf: SHELF, place, met, bytes, url: this.url.href, kept },
     });
   }
 
