@@ -198,7 +198,7 @@ type Edges struct {
 //		cubic-to(tuple<point, point, point>),
 //		close,
 //	}
-type PathSegment cm.Variant[uint8, TuplePointPointPointShape, [3]Point]
+type PathSegment cm.Variant[uint8, [3]Point, [3]Point]
 
 // PathSegmentMoveTo returns a [PathSegment] of case "move-to".
 //
@@ -613,6 +613,77 @@ func (e *Cursor) UnmarshalText(text []byte) error {
 
 var _CursorUnmarshalCase = cm.CaseUnmarshaler[Cursor](_CursorStrings[:])
 
+// Keyframe represents the record "browser:ui/types@0.1.0#keyframe".
+//
+// How a node looks at one moment of an animation. What a frame does
+// not say is as the node's own style has it.
+//
+//	record keyframe {
+//		at: f32,
+//		background: option<color>,
+//		border-color: option<color>,
+//		text-color: option<color>,
+//		opacity: option<f32>,
+//		corner-radius: option<f32>,
+//		border-width: option<f32>,
+//		offset-x: option<f32>,
+//		offset-y: option<f32>,
+//		width: option<f32>,
+//		height: option<f32>,
+//		rotate: option<f32>,
+//	}
+type Keyframe struct {
+	_ cm.HostLayout `json:"-"`
+	// How far through one run of the animation this is, 0 to 1.
+	At           float32            `json:"at"`
+	Background   cm.Option[Color]   `json:"background"`
+	BorderColor  cm.Option[Color]   `json:"border-color"`
+	TextColor    cm.Option[Color]   `json:"text-color"`
+	Opacity      cm.Option[float32] `json:"opacity"`
+	CornerRadius cm.Option[float32] `json:"corner-radius"`
+	BorderWidth  cm.Option[float32] `json:"border-width"`
+
+	// Pixels to the right of, and below, where the node is laid out.
+	OffsetX cm.Option[float32] `json:"offset-x"`
+	OffsetY cm.Option[float32] `json:"offset-y"`
+
+	// In pixels. Unlike the rest, these move what is around the node.
+	Width  cm.Option[float32] `json:"width"`
+	Height cm.Option[float32] `json:"height"`
+
+	// Degrees clockwise, as the `rotate` style has it.
+	Rotate cm.Option[float32] `json:"rotate"`
+}
+
+// Animation represents the record "browser:ui/types@0.1.0#animation".
+//
+// A look that changes over time by itself: the node passes through
+// its frames in order, going evenly from each to the next.
+//
+//	record animation {
+//		duration: u32,
+//		repeat: u32,
+//		alternate: bool,
+//		frames: list<keyframe>,
+//	}
+type Animation struct {
+	_ cm.HostLayout `json:"-"`
+	// How long one run takes, in milliseconds. At least 50, at most
+	// a minute.
+	Duration uint32 `json:"duration"`
+
+	// How many runs, or 0 for as long as the node is there.
+	Repeat uint32 `json:"repeat"`
+
+	// Whether every second run goes backwards, so that the end of
+	// one is the start of the next.
+	Alternate bool `json:"alternate"`
+
+	// At most 32. Before the first and after the last the node is
+	// as its own style has it.
+	Frames cm.List[Keyframe] `json:"frames"`
+}
+
 // StyleProp represents the variant "browser:ui/types@0.1.0#style-prop".
 //
 //	variant style-prop {
@@ -641,8 +712,15 @@ var _CursorUnmarshalCase = cm.CaseUnmarshaler[Cursor](_CursorStrings[:])
 //		text-size(f32),
 //		text-weight(u16),
 //		text-align(text-align),
+//		transition(u32),
+//		appear(u32),
+//		offset-x(f32),
+//		offset-y(f32),
+//		clip(bool),
+//		rotate(f32),
+//		animation(animation),
 //	}
-type StyleProp cm.Variant[uint8, EdgesShape, Edges]
+type StyleProp cm.Variant[uint8, AnimationShape, Animation]
 
 // StylePropDirection returns a [StyleProp] of case "direction".
 func StylePropDirection(data Direction) StyleProp {
@@ -898,7 +976,110 @@ func (self *StyleProp) TextAlign() *TextAlign {
 	return cm.Case[TextAlign](self, 24)
 }
 
-var _StylePropStrings = [25]string{
+// StylePropTransition returns a [StyleProp] of case "transition".
+//
+// How long, in milliseconds, the node takes to go from one look to
+// another when its colours, opacity, corner radius, border width,
+// offset, turn, or a width or height given in pixels change: because its style was
+// set again, or because the pointer
+// came or went and it has a style for that. Nothing else about a
+// node is eased. At most ten seconds; nothing moves for a user who
+// has asked their system for less motion.
+func StylePropTransition(data uint32) StyleProp {
+	return cm.New[StyleProp](25, data)
+}
+
+// Transition returns a non-nil *[uint32] if [StyleProp] represents the variant case "transition".
+func (self *StyleProp) Transition() *uint32 {
+	return cm.Case[uint32](self, 25)
+}
+
+// StylePropAppear returns a [StyleProp] of case "appear".
+//
+// How long, in milliseconds, the node takes to fade in when it
+// first shows. The same limits apply.
+func StylePropAppear(data uint32) StyleProp {
+	return cm.New[StyleProp](26, data)
+}
+
+// Appear returns a non-nil *[uint32] if [StyleProp] represents the variant case "appear".
+func (self *StyleProp) Appear() *uint32 {
+	return cm.Case[uint32](self, 26)
+}
+
+// StylePropOffsetX returns a [StyleProp] of case "offset-x".
+//
+// Draws the node this many pixels to the right of where it is
+// laid out (to the left, if negative). Nothing else moves to make
+// room or to fill the gap.
+func StylePropOffsetX(data float32) StyleProp {
+	return cm.New[StyleProp](27, data)
+}
+
+// OffsetX returns a non-nil *[float32] if [StyleProp] represents the variant case "offset-x".
+func (self *StyleProp) OffsetX() *float32 {
+	return cm.Case[float32](self, 27)
+}
+
+// StylePropOffsetY returns a [StyleProp] of case "offset-y".
+//
+// The same, downwards.
+func StylePropOffsetY(data float32) StyleProp {
+	return cm.New[StyleProp](28, data)
+}
+
+// OffsetY returns a non-nil *[float32] if [StyleProp] represents the variant case "offset-y".
+func (self *StyleProp) OffsetY() *float32 {
+	return cm.Case[float32](self, 28)
+}
+
+// StylePropClip returns a [StyleProp] of case "clip".
+//
+// Whether what is in the node is cut off at its edges where it
+// would otherwise show beyond them. The cut follows the node's
+// round corners where what is behind the node is one plain
+// colour, and is square elsewhere.
+func StylePropClip(data bool) StyleProp {
+	return cm.New[StyleProp](29, data)
+}
+
+// Clip returns a non-nil *[bool] if [StyleProp] represents the variant case "clip".
+func (self *StyleProp) Clip() *bool {
+	return cm.Case[bool](self, 29)
+}
+
+// StylePropRotate returns a [StyleProp] of case "rotate".
+//
+// Turns what the node draws this many degrees clockwise about its
+// middle. Only shapes turn: what a surface draws other than its
+// text, and the ground and border of a box with nothing in it. A
+// node with anything in it is drawn upright. Nothing else moves,
+// and a surface still draws nothing outside itself.
+func StylePropRotate(data float32) StyleProp {
+	return cm.New[StyleProp](30, data)
+}
+
+// Rotate returns a non-nil *[float32] if [StyleProp] represents the variant case "rotate".
+func (self *StyleProp) Rotate() *float32 {
+	return cm.Case[float32](self, 30)
+}
+
+// StylePropAnimation returns a [StyleProp] of case "animation".
+//
+// Has the node's look change over time by itself. It starts when
+// the node first shows, and afresh when another animation is set.
+// A user who has asked their system for less motion sees the node
+// as its own style has it.
+func StylePropAnimation(data Animation) StyleProp {
+	return cm.New[StyleProp](31, data)
+}
+
+// Animation returns a non-nil *[Animation] if [StyleProp] represents the variant case "animation".
+func (self *StyleProp) Animation() *Animation {
+	return cm.Case[Animation](self, 31)
+}
+
+var _StylePropStrings = [32]string{
 	"direction",
 	"wrap",
 	"justify",
@@ -924,6 +1105,13 @@ var _StylePropStrings = [25]string{
 	"text-size",
 	"text-weight",
 	"text-align",
+	"transition",
+	"appear",
+	"offset-x",
+	"offset-y",
+	"clip",
+	"rotate",
+	"animation",
 }
 
 // String implements [fmt.Stringer], returning the variant case name of v.

@@ -5,6 +5,14 @@
 # WASI's imports alongside the browser's UI interface, even though the browser
 # provides none of them and stops an app that calls one. This puts both sets
 # of interface files in one place for the build.
+# gen/ is the Go the interface is called through, generated from
+# wit/ui.wit. It is kept in the repository and is NOT made again here, so
+# when ui.wit changes, make it again or the app lays its values out the old
+# way and is stopped:
+#
+#   mkdir -p build/only && cp ../../wit/ui.wit build/only/ && rm -rf gen
+#   go run go.bytecodealliance.org/cmd/wit-bindgen-go@v0.6.2 generate \
+#       --world app --out gen -p counter-go/gen build/only
 set -eu
 cd "$(dirname "$0")"
 out=$1

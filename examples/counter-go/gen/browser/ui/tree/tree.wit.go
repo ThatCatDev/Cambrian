@@ -115,6 +115,23 @@ func SetSemantics(id Node, semantics Semantics) {
 	return
 }
 
+// SetLink represents the imported function "set-link".
+//
+// Makes the node a link, or an ordinary node again. A click on a link
+// takes the tab to the URL without calling the app, so a link works
+// like any other the browser knows about. The URL may be relative to
+// the one the app was loaded from; only `http` and `https` are followed.
+//
+//	set-link: func(id: node, url: option<string>)
+//
+//go:nosplit
+func SetLink(id Node, url cm.Option[string]) {
+	id0 := (uint32)(id)
+	url0, url1, url2 := lower_OptionString(url)
+	wasmimport_SetLink((uint32)(id0), (uint32)(url0), (*uint8)(url1), (uint32)(url2))
+	return
+}
+
 // SetDrawing represents the imported function "set-drawing".
 //
 // Replaces everything drawn in a surface. At most 50,000 commands and
