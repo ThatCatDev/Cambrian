@@ -838,6 +838,19 @@ fn keeps_nothing_the_browser_had_open() {
     // SAFETY: duplicates a descriptor this test owns; the copy is leaked.
     assert!(unsafe { dup(file.as_raw_fd()) } > 2);
 
+    // The program a process runs and the files it has open.
+    #[cfg(target_os = "linux")]
+    let open_files = |process: u32| {
+        let process = std::path::PathBuf::from(format!("/proc/{process}"));
+        let open = std::fs::read_dir(process.join("fd")).expect("the process's files are listed");
+        open.map(|file| file.unwrap().path())
+            .chain([process.join("exe")])
+            // One may have been closed since it was listed.
+            .filter_map(|link| std::fs::read_link(link).ok())
+            .map(|path| format!("{}\n", path.display()))
+            .collect::<String>()
+    };
+    #[cfg(not(target_os = "linux"))]
     let open_files = |process: u32| {
         let listed = Command::new("/usr/sbin/lsof")
             .args(["-p", &process.to_string(), "-Fn"])
@@ -855,7 +868,7 @@ fn keeps_nothing_the_browser_had_open() {
     let open = open_files(process.child.id());
     assert!(
         open.contains("browser-app"),
-        "lsof should list the process:\n{open}"
+        "the process should be listed:\n{open}"
     );
     assert!(
         !open.contains(name),
