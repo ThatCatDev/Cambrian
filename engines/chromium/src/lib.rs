@@ -1707,6 +1707,13 @@ fn in_own_bundle(settings: Settings) -> Option<Settings> {
 /// The body of the program. `sandbox` is what Chromium's launcher hands
 /// over on Windows, and null elsewhere. Returns the code to exit with.
 pub fn run(sandbox: *mut u8) -> i32 {
+    // Chromium's log lies in the profile and is open until this process ends,
+    // and Windows would not delete it before then. It goes nowhere instead.
+    #[cfg(windows)]
+    if is_ephemeral() {
+        // SAFETY: always safe on Windows.
+        unsafe { std::env::set_var("CHROME_LOG_FILE", "NUL") };
+    }
     if cfg!(windows) && sandbox.is_null() {
         return fail("started without Chromium's launcher, which sets up its sandbox");
     }
@@ -1754,12 +1761,6 @@ pub fn run(sandbox: *mut u8) -> i32 {
         // platform can tell this browser from one that needs them shown
         // as web pages.
         user_agent_product: USER_AGENT_PRODUCT.into(),
-        // The log lies in the profile. Chromium has it open until this
-        // process ends, and Windows would not delete it before then.
-        log_severity: match cfg!(windows) && is_ephemeral() {
-            true => LogSeverity::DISABLE,
-            false => LogSeverity::default(),
-        },
         ..Default::default()
     };
     #[cfg(target_os = "macos")]

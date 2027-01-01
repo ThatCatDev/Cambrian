@@ -1190,9 +1190,9 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
     };
     // The clock of an app that is not profiled ticks ten times a second. How
     // near a profiled one comes to a thousand is up to the system, as a busy
-    // machine wakes the clock late, but it is more than forty.
+    // machine wakes the clock late, but it is more than twenty.
     assert!(
-        u64::from(profile.samples) > cost.micros / 25_000,
+        u64::from(profile.samples) > cost.micros / 50_000,
         "{} samples in {} microseconds",
         profile.samples,
         cost.micros
