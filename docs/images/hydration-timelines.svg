@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 430" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>From the first byte to a page that answers: React's server rendering and hydration, and a Cambrian document with its app</title>
+  <rect width="760" height="430" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">From the first byte to a page that answers</text>
+  <text x="24" y="50" fill="#6b7076">Time runs left to right. The bars are not to scale and say nothing of which is faster.</text>
+
+  <!-- React -->
+  <text x="24" y="86" font-weight="700" fill="#1f2328">React: the server's HTML, then hydration</text>
+  <text x="24" y="115" fill="#4a5058" font-size="12">On screen</text>
+  <rect x="160" y="98" width="500" height="26" rx="5" fill="#eef1f6" stroke="#c9c9c2"/>
+  <text x="410" y="115" text-anchor="middle" fill="#1f2328" font-size="12">the server's HTML: it can be read, its handlers are not attached</text>
+  <rect x="662" y="98" width="74" height="26" rx="5" fill="#17692e"/>
+  <text x="699" y="115" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">answers</text>
+
+  <text x="24" y="149" fill="#4a5058" font-size="12">Work</text>
+  <rect x="160" y="132" width="100" height="26" rx="5" fill="#c9cfd6"/>
+  <text x="210" y="149" text-anchor="middle" fill="#1f2328" font-size="12">HTML arrives</text>
+  <rect x="262" y="132" width="138" height="26" rx="5" fill="#c9cfd6"/>
+  <text x="331" y="149" text-anchor="middle" fill="#1f2328" font-size="12">script downloads</text>
+  <rect x="402" y="132" width="146" height="26" rx="5" fill="#3b5fb0"/>
+  <text x="475" y="149" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">render again</text>
+  <rect x="550" y="132" width="110" height="26" rx="5" fill="#3b5fb0"/>
+  <text x="605" y="149" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">attach handlers</text>
+  <g font-size="11" fill="#4a5058" text-anchor="middle">
+    <text x="210" y="174">shown as it comes,</text>
+    <text x="210" y="187">its data beside it</text>
+    <text x="331" y="174">the components'</text>
+    <text x="331" y="187">code</text>
+    <text x="475" y="174">the components run to</text>
+    <text x="475" y="187">rebuild React's own tree</text>
+    <text x="605" y="174">to the elements</text>
+    <text x="605" y="187">already there</text>
+  </g>
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M300,218V204M295,209l5,-5l5,5"/>
+  </g>
+  <text x="312" y="216" fill="#1f2328" font-size="12">A press here finds no handler. Links and forms still work: they are HTML's own.</text>
+
+  <!-- Cambrian -->
+  <text x="24" y="262" font-weight="700" fill="#1f2328">Cambrian: a document, then its app</text>
+  <text x="24" y="291" fill="#4a5058" font-size="12">On screen</text>
+  <rect x="160" y="274" width="500" height="26" rx="5" fill="#eef1f6" stroke="#c9c9c2"/>
+  <text x="410" y="291" text-anchor="middle" fill="#1f2328" font-size="12">the document's page: it can be read, and presses are kept</text>
+  <rect x="662" y="274" width="74" height="26" rx="5" fill="#17692e"/>
+  <text x="699" y="291" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">answers</text>
+
+  <text x="24" y="325" fill="#4a5058" font-size="12">Work</text>
+  <rect x="160" y="308" width="100" height="26" rx="5" fill="#c9cfd6"/>
+  <text x="210" y="325" text-anchor="middle" fill="#1f2328" font-size="12">document arrives</text>
+  <rect x="262" y="308" width="118" height="26" rx="5" fill="#c9cfd6"/>
+  <text x="321" y="325" text-anchor="middle" fill="#1f2328" font-size="12">app downloads</text>
+  <rect x="382" y="308" width="88" height="26" rx="5" fill="#e0a54a"/>
+  <text x="426" y="325" text-anchor="middle" fill="#1f2328" font-size="12">made ready</text>
+  <rect x="472" y="308" width="118" height="26" rx="5" fill="#3b5fb0"/>
+  <text x="531" y="325" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">start-up</text>
+  <rect x="592" y="308" width="68" height="26" rx="5" fill="#3b5fb0"/>
+  <text x="626" y="325" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">compare</text>
+  <g font-size="11" fill="#4a5058" text-anchor="middle">
+    <text x="210" y="350">shown as it comes</text>
+    <text x="321" y="350">the page's own origin</text>
+    <text x="321" y="363">only</text>
+    <text x="426" y="350">compiled, or kept</text>
+    <text x="426" y="363">code read in</text>
+    <text x="531" y="350">the app builds a tree</text>
+    <text x="531" y="363">that is not shown</text>
+    <text x="626" y="350">equal: nothing</text>
+    <text x="626" y="363">is sent</text>
+  </g>
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M300,394V380M295,385l5,-5l5,5"/>
+  </g>
+  <text x="312" y="392" fill="#1f2328" font-size="12">A press here is kept by the browser, and given to the app once it has taken over.</text>
+</svg>

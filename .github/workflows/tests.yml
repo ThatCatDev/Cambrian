@@ -1,16 +1,17 @@
 # Runs the checks that CONTRIBUTING.md asks for before a change is sent, other
 # than building the examples, which examples-image.yml does on master.
 #
-# macOS has a workflow of its own, macos.yml: GitHub is often short of macOS
-# machines, and nothing here waits for one.
+# A pull request is tested on Linux alone. The Windows jobs here run once a
+# change is on master, or when this is started by hand on a branch, and so
+# does macOS, which has a workflow of its own (macos.yml): machines for both
+# are slower to come by and to build on.
 name: Tests
 
 on:
-  push:
-    branches: [master]
+  # On master, release.yml runs it.
   pull_request:
   workflow_dispatch:
-  # release.yml runs the tests before it publishes.
+  # release.yml runs the tests on master, and before it publishes.
   workflow_call:
 
 permissions:
@@ -82,6 +83,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo test --workspace --locked --no-fail-fast
+      # The tests that build the Go counter are ignored by default, because
+      # they need these tools. They run even when a test above has failed.
+      - uses: actions/setup-go@v5
+        if: ${{ !cancelled() }}
+        with:
+          go-version: "1.26"
+          cache: false
+      - name: Install TinyGo
+        if: ${{ !cancelled() }}
+        run: |
+          curl -fsSLo tinygo.deb "https://github.com/tinygo-org/tinygo/releases/download/v${TINYGO}/tinygo_${TINYGO}_amd64.deb"
+          sudo dpkg -i tinygo.deb
+        working-directory: ${{ runner.temp }}
+        env:
+          TINYGO: "0.45.0"
+      - uses: taiki-e/install-action@v2
+        if: ${{ !cancelled() }}
+        with:
+          tool: wasm-tools
+      - name: Go counter tests
+        if: ${{ !cancelled() }}
+        run: cargo test -p platform-host --locked --no-fail-fast -- --ignored
 
   engine:
     name: Web engine tests
@@ -110,6 +133,7 @@ jobs:
 
   windows-clippy:
     name: Clippy on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -121,6 +145,7 @@ jobs:
 
   windows-workspace:
     name: Workspace tests on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -132,6 +157,7 @@ jobs:
 
   windows-engine:
     name: Web engine tests on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:

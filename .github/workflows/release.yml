@@ -1,55 +1,89 @@
-# Builds and publishes a release. release-minor.yml and release-major.yml start
-# it. GitHub is often short of macOS machines, so the release does not wait for
+# What happens when a change reaches master: the tests run, the browser is
+# packed for each system, and, when the commits call for one, a release is
+# published with those packages.
+#
+# semantic-release reads the commits since the last tag and decides from
+# their first lines whether there is a release and which number it gets
+# (.releaserc.json; CONTRIBUTING.md has the rules for the first lines). The
+# first job only asks it. The packages are then built under that version, and
+# the release is made once they and the tests have passed.
+#
+# GitHub is often short of macOS machines, so the release does not wait for
 # macOS: the last job adds its package to the published release.
+#
+# Nothing is written back to the repository but the tag. See docs/releasing.md.
 name: Release
 
 on:
-  workflow_call:
-    inputs:
-      bump:
-        description: Which part of the newest version to raise, `minor` or `major`
-        required: true
-        type: string
-      confirm:
-        description: The tag of the new major, typed by the person who releases it
-        type: string
-        default: ""
+  push:
+    branches: [master]
+  workflow_dispatch:
 
-permissions:
-  contents: read
+# Nothing by default. Each job asks for what it needs.
+permissions: {}
+
+env:
+  # Pinned, so that a new semantic-release is taken on purpose.
+  SEMANTIC_RELEASE: >-
+    npx --yes
+    -p semantic-release@26.0.3
+    -p @semantic-release/exec@8.0.1
+    -p conventional-changelog-conventionalcommits@10.4.3
+    semantic-release
 
 jobs:
   prepare:
     name: Work out the version
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # semantic-release checks that it could push a tag, though here it
+      # pushes none.
+      contents: write
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      # Empty when there is nothing to release.
+      version: ${{ steps.ask.outputs.version }}
     steps:
+      # The whole history and every tag: the version comes from the last tag
+      # and the commits after it.
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - id: version
-        env:
-          BUMP: ${{ inputs.bump }}
-          CONFIRM: ${{ inputs.confirm }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SOURCE_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
+          fetch-depth: 0
+      # With no tag to count from, semantic-release would call the first
+      # release 1.0.0. Cambrian is not there yet, so until a first tag has
+      # been pushed by hand (docs/releasing.md says how), nothing is released.
+      - name: Look for the tag to count from
+        id: start
         run: |
-          set -euo pipefail
-          VERSION=$(.github/scripts/next-version.sh)
-          export VERSION
-          .github/scripts/release-tag.sh check
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::notice::Releases are made from master alone. This run only tests and packs."
+          elif [ -z "$(git tag --list 'v[0-9]*' --merged HEAD)" ]; then
+            echo "::notice::No release tag on master yet, so nothing is released. docs/releasing.md says how to push the first one."
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.start.outputs.found == 'true'
+        with:
+          node-version: 26
+      # .github/scripts/release-version.sh writes the version out.
+      - name: Ask semantic-release
+        id: ask
+        if: steps.start.outputs.found == 'true'
+        run: $SEMANTIC_RELEASE --dry-run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   tests:
     needs: prepare
+    permissions:
+      contents: read
     uses: ./.github/workflows/tests.yml
 
   packages:
     needs: prepare
+    permissions:
+      contents: read
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
@@ -57,6 +91,8 @@ jobs:
   # `publish` does not wait for this job.
   macos:
     needs: prepare
+    permissions:
+      contents: read
     uses: ./.github/workflows/macos.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
@@ -64,28 +100,30 @@ jobs:
   publish:
     name: Publish
     needs: [prepare, tests, packages]
+    if: needs.prepare.outputs.version != ''
     runs-on: ubuntu-latest
-    # Of two runs at once, the run that comes here second stops. The group holds
-    # this job alone, since a run can stay open for hours after its release while
-    # the macOS job waits for a machine.
+    timeout-minutes: 15
+    # One release at a time, and one that has started is left to finish: it
+    # may already have pushed its tag. The group holds this job alone, since
+    # a run can stay open for hours while the macOS job waits for a machine.
     concurrency:
       group: release
       cancel-in-progress: false
     permissions:
+      # To push the tag and create the GitHub Release. The comments and labels
+      # semantic-release can leave on pull requests and issues are turned off
+      # in .releaserc.json, so it is given no way to write to those.
       contents: write
+    outputs:
+      released: ${{ steps.look.outputs.released }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      SOURCE_SHA: ${{ github.sha }}
-      # `release-tag.sh create` works the version out again.
-      BUMP: ${{ inputs.bump }}
-      CONFIRM: ${{ inputs.confirm }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: cambrian-{linux,windows}
@@ -96,22 +134,35 @@ jobs:
         run: |
           ls cambrian-linux-x86_64.deb cambrian-linux-x86_64.tar.gz cambrian-windows-x86_64.zip
           sha256sum cambrian-* > SHA256SUMS
-      # A failed upload leaves a draft, never an incomplete public release.
-      - name: Create the tag and upload a draft release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      # Pushes the tag, then uploads the packages to a draft and publishes
+      # it, so that a failed upload never leaves an incomplete public
+      # release. The packages say $VERSION when asked, so a release under
+      # another number is refused (release-version.sh).
+      - name: Release
+        run: $SEMANTIC_RELEASE
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECT: ${{ env.VERSION }}
+      # When master has moved on since this run began, semantic-release
+      # releases nothing here: the run of the newer commit releases both.
+      - name: Look for the release
+        id: look
         run: |
-          .github/scripts/release-tag.sh create
-          gh release create "$VERSION" dist/* --verify-tag \
-            --title "$VERSION" --generate-notes --draft
-      - name: Publish the complete release
-        run: |
-          latest=$(.github/scripts/next-version.sh latest "$VERSION")
-          gh release edit "$VERSION" --draft=false --latest="$latest"
+          if [ "$(gh release view "$VERSION" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$VERSION was not released by this run. A newer commit is on master, and its run makes the release."
+          fi
 
   # When the macOS build fails or never gets a machine, the release stays
   # without its package.
   attach-macos:
     name: Add the macOS package
     needs: [prepare, publish, macos]
+    if: needs.publish.outputs.released == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

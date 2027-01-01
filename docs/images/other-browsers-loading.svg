@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>What another browser fetches to show a Cambrian page, and in what order</title>
+  <rect width="760" height="470" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">What loads, and when</text>
+  <text x="24" y="50" fill="#6b7076">Time runs left to right. The bars are not to scale. Sizes are as built, and as sent compressed.</text>
+
+  <!-- legend -->
+  <g font-size="11" fill="#4a5058">
+    <rect x="24" y="66" width="14" height="10" rx="2" fill="#c9cfd6"/><text x="44" y="75">every page</text>
+    <rect x="124" y="66" width="14" height="10" rx="2" fill="#3b5fb0"/><text x="144" y="75">the page itself</text>
+    <rect x="244" y="66" width="14" height="10" rx="2" fill="#17692e"/><text x="264" y="75">only a page with an app</text>
+    <rect x="414" y="66" width="14" height="10" rx="2" fill="#e0a54a"/><text x="434" y="75">only an app not met before</text>
+  </g>
+
+  <g fill="#1f2328" font-weight="700">
+    <text x="24" y="110">The address</text>
+    <text x="24" y="150">cambrian.css, cambrian.js</text>
+    <text x="24" y="190">cambrian.wasm</text>
+    <text x="24" y="230">The address again</text>
+    <text x="24" y="282">cambrian-app.js</text>
+    <text x="24" y="322">cambrian-apps.wasm</text>
+    <text x="24" y="362">cambrian-worker.js</text>
+    <text x="24" y="414">cambrian-tools.js, .css</text>
+  </g>
+  <g fill="#4a5058" font-size="11">
+    <text x="24" y="125">a small web page</text>
+    <text x="24" y="165">30 kB (9 kB)</text>
+    <text x="24" y="205">528 kB (159 kB)</text>
+    <text x="24" y="245">the document or app itself</text>
+    <text x="24" y="297">11 kB (3 kB)</text>
+    <text x="24" y="337">4.0 MB (0.8 MB)</text>
+    <text x="24" y="377">12 kB (4 kB)</text>
+    <text x="24" y="429">24 kB (6 kB)</text>
+  </g>
+
+  <!-- bars -->
+  <rect x="220" y="98" width="60" height="26" rx="5" fill="#c9cfd6"/>
+  <rect x="284" y="138" width="70" height="26" rx="5" fill="#c9cfd6"/>
+  <rect x="358" y="178" width="96" height="26" rx="5" fill="#c9cfd6"/>
+  <text x="464" y="195" fill="#4a5058" font-size="11">compiled as it arrives</text>
+  <rect x="458" y="218" width="130" height="26" rx="5" fill="#3b5fb0"/>
+  <text x="523" y="235" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">arriving</text>
+  <text x="598" y="229" fill="#4a5058" font-size="11">a document is drawn</text>
+  <text x="598" y="243" fill="#4a5058" font-size="11">piece by piece</text>
+
+  <path d="M220,258H736" stroke="#e1e4e8" stroke-width="1.5"/>
+  <rect x="474" y="270" width="56" height="26" rx="5" fill="#17692e"/>
+  <rect x="474" y="310" width="150" height="26" rx="5" fill="#e0a54a"/>
+  <text x="634" y="321" fill="#4a5058" font-size="11">beside the app,</text>
+  <text x="634" y="335" fill="#4a5058" font-size="11">not after it</text>
+  <rect x="592" y="350" width="40" height="26" rx="5" fill="#17692e"/>
+  <text x="642" y="367" fill="#4a5058" font-size="11">the app runs</text>
+  <g fill="none" stroke="#17692e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M466,244V283H470"/>
+    <path d="M466,283V323H470"/>
+  </g>
+  <text x="458" y="283" text-anchor="end" fill="#17692e" font-size="11">as soon as an app is on its way</text>
+
+  <path d="M220,390H736" stroke="#e1e4e8" stroke-width="1.5"/>
+  <rect x="640" y="402" width="50" height="26" rx="5" fill="#ffffff" stroke="#9aa1a9" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="630" y="419" text-anchor="end" fill="#4a5058" font-size="11">only when the tools are opened (alt-T, or ?tools)</text>
+
+  <text x="24" y="454" fill="#4a5058" font-size="12">A document with no app needs only the top four, and is on screen before the last of it has come.</text>
+</svg>

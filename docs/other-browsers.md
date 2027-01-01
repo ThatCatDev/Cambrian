@@ -6,6 +6,19 @@ The example server does this, so `https://examples.cambrian.floretos.com/index.p
 
 ![One core, two browsers](images/other-browsers.svg)
 
+## How it works, step by step
+
+1. The web browser goes to the address. The server sees that it is not Cambrian and sends a small web page, the same for every address ([What is sent to whom](#what-is-sent-to-whom)).
+2. That page loads `cambrian.css` and `cambrian.js`. The script fetches `cambrian.wasm`, Cambrian's core, and compiles it as it arrives.
+3. The script asks for the address it was opened at. This time the server sends the document or app itself.
+4. A document is handed to the core piece by piece as it comes. The core reads it, applies each batch of changes to its tree, and answers with the changes the tree took. The script makes HTML elements of them ([Documents and live pages](#documents-and-live-pages)).
+5. An app is taken apart into what a web browser can load and run in a worker. What it commits is posted to the page, checked by the core's tree, and drawn the same way ([Apps](#apps)).
+6. A press or typing goes the other way. The script asks the core whether anything listens for it, and then tells the app's worker or posts to a live page's server.
+
+![What another browser fetches to show a Cambrian page, and in what order](images/other-browsers-loading.svg)
+
+The sizes are of a build made with `web/build.sh`, and of each file compressed as the example server sends it. A document with no app costs about 170 kB over the network before its own bytes.
+
 ## Nothing is written twice
 
 The page in another browser is not a second implementation of Cambrian. `crates/platform-core` is the crate the browser itself stands on, and `web/` compiles that same crate to WebAssembly (`cambrian.wasm`). What is in it:
@@ -35,13 +48,43 @@ The address is the same for everyone. The server looks at who is asking:
 | Another browser going to the address | `Sec-Fetch-Dest: document` and no `Cambrian` in its `User-Agent` | A small web page |
 | That web page's script | Not a browser going to a page | The document or app itself |
 
+![What the server sends to Cambrian and to another browser, and the headers it tells them apart by](images/other-browsers-who-asks.svg)
+
 The web page is the same for every address. Its script asks for the address it was opened at, gets the real thing, and shows it.
+
+The example server gives the web page only for an address ending in `.page`, `.pagec` or `.wasm`. Everything else (the scripts, a live page's `events` address) is answered as it is for Cambrian.
+
+## The script and the core
+
+![The pieces of a Cambrian page in another browser: the page, a worker for each app, the server and the web browser's storage](images/other-browsers-pieces.svg)
+
+`cambrian.wasm` is given nothing to call: no network, no elements, no clock. It cannot do anything but answer, so every request, every element and every message to a worker is the script's to make, and every decision is the core's. The script tells it the time with each call.
+
+The two speak in a plain way, with no generated bindings:
+
+- **In.** The script asks for room with `cambrian_alloc(length)`, writes the bytes there (a piece of a document, an app's changes as JSON, an address), and passes where and how many. The core takes them as its own and frees them.
+- **Out.** Every call leaves an answer. `cambrian_answer()` says where it is and `cambrian_answer_length()` how long. It is JSON, but for what the store hands over, which is bytes as they are.
+
+A page is one instance of the module. A page asked for again (a live page whose server went) gets a fresh one.
+
+| What the calls are for | The calls | Who calls them |
+| --- | --- | --- |
+| A document arriving | `cambrian_begin`, `cambrian_feed`, `cambrian_end` | `cambrian.js` |
+| A live page's events | `cambrian_told`, `cambrian_posted` | `cambrian.js` |
+| An app's calls | `cambrian_app_begin`, `cambrian_app_commit`, `cambrian_app_heard`, and one each for what it printed, logged, asked for and returned from; `cambrian_limit` | `cambrian-app.js` |
+| Apps in parts of a page | `cambrian_app_for`, `cambrian_island_begin`, `cambrian_island_started`, `cambrian_island_heard` | `cambrian-app.js` |
+| The record of requests | `cambrian_net_begin`, `cambrian_net_answered`, `cambrian_net_received`, `cambrian_net_finished`, `cambrian_net_failed`, `cambrian_har` | `cambrian.js` |
+| Faults, speed and where a request may go | `cambrian_fault_set`, `cambrian_fault_remove`, `cambrian_speed_set`, `cambrian_net_plan`, `cambrian_net_wait`, `cambrian_resolve` | `cambrian.js`, `cambrian-app.js` |
+| What the tools ask | `cambrian_ask`, with a number for the tree, a node, the console, the history, the requests, the faults or accessibility | `cambrian-tools.js`, through `cambrian.js` |
+| An app's store | `cambrian_store_begin`, `cambrian_store_get`, `cambrian_store_set`, `cambrian_store_remove`, `cambrian_store_kept`, `cambrian_store_full` | `cambrian-worker.js`, on an instance of its own |
 
 ## Documents and live pages
 
 1. `cambrian.wasm` reads the document as it arrives and applies each batch of changes to its tree, which checks them as Cambrian's does.
 2. It hands the script the changes the tree took, the ones Cambrian's own renderer is given, as JSON.
 3. `cambrian.js` makes HTML of them. A node is an element, a node's style is a CSS rule of its own, styles for hovered, pressed and focused are `:hover`, `:active` and `:focus` rules, an animation is a `@keyframes` rule, and a surface is a canvas its commands are drawn on.
+
+Nothing waits for the document to end. Each piece the server sends is fed to the core as it comes, and whatever batches that piece completes are drawn at once.
 
 A live page stays connected and is changed as its server sends changes. A press or typing on a node the server listens to is posted to the document's `events` address in the same words Cambrian posts, so the server cannot tell the two apart. If the connection goes, the page is asked for again.
 
@@ -50,10 +93,22 @@ A live page stays connected and is changed as its server sends changes. A press 
 An app's address runs the app, and a document that hands its page to an app is shown first and then taken over by it, as in Cambrian. The file is the one Cambrian loads. Nobody converts it at build time and no second file is served.
 
 1. **Taken apart on arrival.** An app is a WebAssembly component. A web browser's engine loads the modules a component is made of, but not a component. `cambrian-apps.wasm` is the standard tool for that step (`js-component-bindgen`, which `jco` is built on), itself compiled to WebAssembly so it runs in the page. It is 4 MB (about 0.8 MB compressed) and is fetched only by a page that meets an app it has not taken apart before. It is fetched beside the app and compiled as it arrives, not after the app has come: the page starts on it as soon as it knows an app is on its way from an address it has not had one from.
+   ![An app is taken apart once in another browser and kept under its hash](images/other-browsers-kept.svg)
+
 2. **Kept by hash.** What comes of that step is kept in the web browser's cache under the app's SHA-256, so it is done once per app. The counter example took 285 ms the first time and 31 ms after. This is the same idea as Cambrian keeping compiled code ([Starting fast](starting-fast.md)).
 3. **Run in a worker.** `cambrian-worker.js` runs the app in a worker of its own, and gives it what Cambrian gives it and nothing more: the page's interface, its store, requests, the console, random numbers, how long it has been running (to the millisecond, as in Cambrian), and somewhere to print. Anything else an app asks for (files, sockets, the time of day, exiting) stops it, with the message Cambrian stops it with.
 4. **Answered by the core.** What the app commits, prints and asks for is posted to the page, where `cambrian.wasm` answers by the browser's rules. The tree checks every change, so an app that breaks a rule is stopped with the same words. Requests go only to where the app came from, as in Cambrian.
 5. **Stopped if it does not return.** A call into the app that takes longer than Cambrian allows (five seconds) ends the worker, and the page says "The app stopped responding."
+
+![The path of one click on an app's button in another browser, from the element to the app and back as changed elements](images/other-browsers-click.svg)
+
+The app queues its changes in the worker and they cross to the page together, when it commits. A call is the app being started, told of an event or given the answer to a request, and the worker makes one at a time, in the order they came.
+
+A request an app makes takes the same road. The worker posts it to the page. The core counts it against how many may wait and says where it may go. The page makes it with the web browser's `fetch`, tells the core of it for the Network pane, and posts the answer to the worker, which calls the app with it.
+
+The store is the one thing answered in the worker. An app reads its store and expects the answer at once, and a worker cannot wait for the page. So the worker has an instance of `cambrian.wasm` of its own that holds the store. It begins with what was kept last time, and after every change it posts the store to the page, which writes it to the web browser's database (IndexedDB).
+
+A document with apps in parts of it ([islands](documents.md#islands-apps-in-parts-of-a-page)) is shown whole first. Each app is then fetched and run in a worker of its own, and the core holds each to its part and changes its node numbers to the page's. What the document put in a part stays until that app has started, and is replaced in one step. A press there before then is kept, and the app is told of it once it has taken its part, if it listens there.
 
 An app hands over values in the web's shape (`"text-input"`, `{ tag, val }`, `fontSize`), and Cambrian's types are the Rust ones (`TextInput`, `font_size`). `web/src/shaped.rs` reads one as the other by asking each type what its cases and fields are called, so no type is described a second time.
 

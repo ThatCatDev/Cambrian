@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>What the server sends to Cambrian and to another browser, and the headers it tells them apart by</title>
+  <rect width="760" height="440" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">One address, two answers</text>
+  <text x="24" y="50" fill="#6b7076">The server reads two headers. Only a browser that is not Cambrian, going to the page, gets the web page.</text>
+
+  <g font-weight="700" fill="#1f2328">
+    <text x="24" y="84">Who asks</text>
+    <text x="377" y="84" text-anchor="middle">What tells the server</text>
+    <text x="500" y="84">What it sends</text>
+  </g>
+
+  <!-- askers -->
+  <g fill="#ffffff" stroke="#c9c9c2" stroke-width="1.5">
+    <rect x="24" y="96" width="230" height="56" rx="10"/>
+    <rect x="24" y="168" width="230" height="56" rx="10"/>
+  </g>
+  <rect x="24" y="240" width="230" height="56" rx="10" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <rect x="24" y="340" width="230" height="56" rx="10" fill="#eef1f6" stroke="#3b5fb0" stroke-width="1.5"/>
+  <g fill="#1f2328" font-weight="700">
+    <text x="38" y="119">Cambrian</text>
+    <text x="38" y="191">Cambrian's web engine</text>
+    <text x="38" y="263">Another browser</text>
+    <text x="38" y="363">That web page's script</text>
+  </g>
+  <g fill="#4a5058" font-size="12">
+    <text x="38" y="137">an address typed, a document's link</text>
+    <text x="38" y="209">following a link in a web page</text>
+    <text x="38" y="281">going to the address</text>
+    <text x="38" y="381">fetching the same address</text>
+  </g>
+
+  <!-- what is sent -->
+  <g fill="#eaf4ec" stroke="#17692e" stroke-width="1.5">
+    <rect x="500" y="96" width="236" height="56" rx="10"/>
+    <rect x="500" y="168" width="236" height="56" rx="10"/>
+    <rect x="500" y="340" width="236" height="56" rx="10"/>
+  </g>
+  <rect x="500" y="240" width="236" height="56" rx="10" fill="#1f2328"/>
+  <g fill="#1f2328" font-weight="700">
+    <text x="514" y="119">The document or app itself</text>
+    <text x="514" y="191">The document or app itself</text>
+    <text x="514" y="363">The document or app itself</text>
+  </g>
+  <text x="514" y="263" fill="#ffffff" font-weight="700">A small web page</text>
+  <g fill="#4a5058" font-size="12">
+    <text x="514" y="137">Cambrian shows it</text>
+    <text x="514" y="209">Cambrian takes the tab over</text>
+    <text x="514" y="381">the script shows it as HTML</text>
+  </g>
+  <text x="514" y="281" fill="#c9cfd6" font-size="12">the same for every address</text>
+
+  <!-- arrows -->
+  <g fill="none" stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M262,124H492M486,119l6,5l-6,5"/>
+    <path d="M262,196H492M486,191l6,5l-6,5"/>
+    <path d="M262,268H492M486,263l6,5l-6,5"/>
+    <path d="M262,368H492M486,363l6,5l-6,5"/>
+  </g>
+  <g fill="none" stroke="#3b5fb0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M618,296V318H139V334M134,328l5,6l5,-6"/>
+  </g>
+  <text x="377" y="312" text-anchor="middle" fill="#3b5fb0" font-size="11">its script asks for the address it was opened at</text>
+
+  <g font-size="11" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1f2328">
+    <text x="377" y="116">no Sec-Fetch-Dest: document</text>
+    <text x="377" y="188">Sec-Fetch-Dest: document</text>
+    <text x="377" y="212">User-Agent: … Cambrian/0.1</text>
+    <text x="377" y="260">Sec-Fetch-Dest: document</text>
+    <text x="377" y="360">no Sec-Fetch-Dest: document</text>
+  </g>
+  <g font-size="11" text-anchor="middle" fill="#4a5058">
+    <text x="377" y="140">not a browser going to a page</text>
+    <text x="377" y="284">no Cambrian in its User-Agent</text>
+    <text x="377" y="384">a fetch, not a visit</text>
+  </g>
+
+  <text x="24" y="422" fill="#4a5058" font-size="12">Every answer says Vary: Sec-Fetch-Dest, User-Agent, so nothing in between hands one browser the other's.</text>
+</svg>

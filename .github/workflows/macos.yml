@@ -1,63 +1,46 @@
-# Runs the tests on macOS and packs the browser for it, on the same events as
-# tests.yml. It is a workflow of its own so that nothing waits for it: GitHub is
-# often short of macOS machines, and its jobs can be queued for a long time.
-# release.yml calls it too, and does not wait for it either.
+# What needs a Mac: the tests as macOS builds them, and its package. It does
+# not run for a pull request. Everything is tested on Linux there, in
+# tests.yml, and GitHub is often short of macOS machines: a job here can be
+# queued for a long time. So what only macOS compiles is first built and
+# tested here once a change is on master, where release.yml starts it; start
+# this workflow by hand on a branch that changes such code, to know before.
+#
+# It is a workflow of its own so that nothing waits for it. release.yml calls
+# it too, and does not wait for it either.
 name: macOS
 
 on:
-  push:
-    branches: [master]
-  pull_request:
+  # On master, release.yml runs it.
   workflow_dispatch:
   workflow_call:
     inputs:
       version:
-        description: Version that the browser reports, such as v0.3
+        description: Version that the browser reports, such as v0.3.0
         type: string
         default: ""
 
 permissions:
   contents: read
 
-# A newer push to a pull request replaces the run of the older one.
 concurrency:
   # A release calls this workflow, and then the group is the release's own.
   group: macos-${{ inputs.version || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    name: Clippy
+  workspace:
+    name: Clippy and tests
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  workspace:
-    name: Workspace tests
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --no-fail-fast
-      # The tests that build the Go counter are ignored by default, because
-      # they need these tools. They run even when a test above has failed.
-      - uses: actions/setup-go@v5
         if: ${{ !cancelled() }}
-        with:
-          go-version: "1.26"
-          cache: false
-      - run: brew install tinygo-org/tools/tinygo wasm-tools
-        if: ${{ !cancelled() }}
-      - name: Go counter tests
-        if: ${{ !cancelled() }}
-        run: cargo test -p platform-host --locked --no-fail-fast -- --ignored
 
   engine:
     name: Web engine tests
@@ -80,8 +63,6 @@ jobs:
 
   package:
     name: Package
-    # A pull request is not packed: it builds everything again for release.
-    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 120
     steps:

@@ -116,7 +116,7 @@ cargo test -p platform-host -- --ignored   # the Go counter; needs TinyGo and wa
 
 On Linux the engine's tests need a display; `xvfb-run` gives them one that nobody sees. Like Chromium, they do not run as root.
 
-GitHub runs all of these for every pull request: `.github/workflows/tests.yml` on Linux and Windows, `.github/workflows/macos.yml` on macOS. The Go counter's are run on macOS alone.
+GitHub runs all of these on Linux for every pull request (`.github/workflows/tests.yml`). On Windows and macOS they run once a change is on `master` (the same workflow, and `.github/workflows/macos.yml`).
 
 The shell and renderer tests use a simulated GPUI window. The app host tests build and run real components, including one that tries to read files, open a socket, use all memory and loop forever.
 
