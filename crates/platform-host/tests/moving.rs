@@ -1,12 +1,13 @@
-//! Apps moved to better code while they run (an experiment:
-//! docs/experiments/moving-to-better-code). In a process of its own,
-//! because what turns it on holds for every app in the process.
+//! Apps moved to better code while they run. In a process of its own,
+//! because these apps are small, and what has small ones start on the quick
+//! compiler's code holds for every app in the process.
 
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use platform_host::code::{self, Compiled};
 use platform_host::{AppHandle, AppHost, AppUpdate, Event, NodeId, ROOT, Request, Response, Tree};
 
 fn build(directory: &str, artifact: &str) -> Vec<u8> {
@@ -50,21 +51,31 @@ struct Running {
     asked: Vec<u32>,
     said: Vec<String>,
     moved: bool,
+    /// Why it was not.
+    stays: Option<String>,
+    compiled: Option<Compiled>,
+    profiled: bool,
     stopped: Option<String>,
 }
 
 impl Running {
     fn start(bytes: Vec<u8>) -> Self {
-        platform_host::code::start_quickly_from(0);
-        platform_host::code::move_running_apps(true);
+        Self::start_at(bytes, "http://localhost/app.wasm")
+    }
+
+    fn start_at(bytes: Vec<u8>, url: &str) -> Self {
+        code::start_quickly_from(0);
         let (sender, seen) = channel();
         Self {
-            app: platform_host::start(bytes, "http://localhost/app.wasm".into(), Listen(sender)),
+            app: platform_host::start(bytes, url.into(), Listen(sender)),
             seen,
             tree: Tree::new(),
             asked: Vec::new(),
             said: Vec::new(),
             moved: false,
+            stays: None,
+            compiled: None,
+            profiled: false,
             stopped: None,
         }
     }
@@ -77,9 +88,16 @@ impl Running {
                 Ok(Seen::Update(AppUpdate::Commit(batch))) => {
                     self.tree.apply(batch).expect("a valid batch")
                 }
-                Ok(Seen::Update(AppUpdate::Notice(notice))) => {
-                    self.moved |= notice.contains("moved to faster code")
+                Ok(Seen::Update(AppUpdate::Better(Ok(moved)))) => {
+                    assert!(!self.moved, "an app is moved once");
+                    assert!(moved.bytes > 0);
+                    self.moved = true;
                 }
+                Ok(Seen::Update(AppUpdate::Better(Err(reason)))) => self.stays = Some(reason),
+                Ok(Seen::Update(AppUpdate::Started(startup))) => {
+                    self.compiled = Some(startup.compiled)
+                }
+                Ok(Seen::Update(AppUpdate::Profile(_))) => self.profiled = true,
                 Ok(Seen::Update(AppUpdate::Said(_, line))) => self.said.push(line),
                 Ok(Seen::Update(AppUpdate::Stopped(reason))) => self.stopped = Some(reason),
                 Ok(_) => {}
@@ -187,8 +205,75 @@ fn a_go_app_is_moved() {
     assert!(counter.until(|app| app.shows("1")));
 }
 
+/// What an app holds outside its memory, other than its output, is not
+/// carried over: such an app goes on where it is.
 #[test]
-fn what_is_not_an_app_is_refused() {
-    assert!(platform_host::movable::movable(b"not an app").is_err());
-    assert!(platform_host::movable::movable(b"\0asm\x01\0\0\0").is_err());
+fn an_app_that_holds_its_input_open_stays_and_goes_on() {
+    let hostile = build("crates/platform-host/tests/guests/hostile", "hostile.wasm");
+    let mut app = Running::start_at(hostile, "http://localhost/hostile.wasm?hold-input");
+    assert!(app.until(|app| app.stays.is_some()));
+    assert!(!app.moved && app.shows("started"));
+    app.app.send_event(1, Event::Click);
+    assert!(app.until(|app| app.stopped.is_some()));
+}
+
+/// The code kept for the next visit is that of the app with its state
+/// opened up, and is found by the app as it came.
+#[test]
+fn the_next_start_is_on_the_code_the_app_was_moved_to() {
+    let (sender, kept) = channel();
+    let sender = std::sync::Mutex::new(sender);
+    code::on_compiled(move |key, code| drop(sender.lock().unwrap().send((key, code))));
+    let sketch = build("examples/sketch-rs", "sketch_rs.wasm");
+    let mut first = Running::start(sketch.clone());
+    assert!(first.until(|app| app.moved));
+    let code = loop {
+        // Other tests' apps are compiled meanwhile.
+        let (key, code) = kept.recv_timeout(Duration::from_secs(60)).unwrap();
+        if key == code::key(&sketch) {
+            break code;
+        }
+    };
+    code::offer(code::key(&sketch), code);
+    let mut second = Running::start(sketch);
+    assert!(second.until(|app| app.compiled.is_some() && app.tree.len() > 1));
+    assert_eq!(second.compiled, Some(Compiled::Kept));
+    assert_eq!(second.tree.len(), first.tree.len());
+}
+
+#[test]
+fn a_profiled_app_is_moved_once_the_profile_is_done() {
+    let mut counter = Running::start(build("examples/counter-rs", "counter_rs.wasm"));
+    counter.app.profile(true);
+    assert!(counter.until(|app| app.tree.len() > 1));
+    counter.press("Add one");
+    assert!(counter.until(|app| app.shows("1")));
+    // Long enough for the better code to have come.
+    std::thread::sleep(Duration::from_secs(1));
+    counter.press("Add one");
+    assert!(counter.until(|app| app.shows("2")));
+    assert!(!counter.moved);
+    counter.app.profile(false);
+    assert!(counter.until(|app| app.profiled && app.moved));
+    counter.press("Add one");
+    assert!(counter.until(|app| app.shows("3")));
+}
+
+/// Its thread, and the memory with it, does not wait for the compiler.
+#[test]
+fn an_app_closed_before_its_better_code_comes_is_let_go_at_once() {
+    let bytes = build("examples/console-rs", "console_rs.wasm");
+    let mut app = Running::start(bytes);
+    assert!(app.until(|app| app.tree.len() > 1));
+    let Running { app, seen, .. } = app;
+    drop(app);
+    // Its host goes when the app's thread does.
+    let ended = loop {
+        match seen.recv_timeout(Duration::from_secs(20)) {
+            Ok(Seen::Update(AppUpdate::Better(_))) => break false,
+            Ok(_) => {}
+            Err(error) => break error == std::sync::mpsc::RecvTimeoutError::Disconnected,
+        }
+    };
+    assert!(ended);
 }

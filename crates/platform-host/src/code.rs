@@ -6,8 +6,9 @@
 //!
 //! There are two compilers. A large app with no kept code is compiled by
 //! the quick one, so that it starts soon, and by the thorough one meanwhile,
-//! on another thread; only the thorough one's code is kept. The quick one's
-//! code runs two to four times slower, so a small app, which the thorough
+//! on another thread; only the thorough one's code is kept, and the running
+//! app is moved to it when it is ready. The quick one's code runs two to
+//! four times slower, so a small app, which the thorough
 //! one is done with soon enough, is not put through it.
 //!
 //! The app process cannot keep anything: it has no files. It gives what it
@@ -50,20 +51,13 @@ pub fn start_quickly_from(size: usize) {
     QUICK_FROM_NOW.store(size, Ordering::Relaxed);
 }
 
-static MOVE: AtomicBool = AtomicBool::new(false);
+static MOVE: AtomicBool = AtomicBool::new(true);
 
-/// An experiment (docs/experiments/moving-to-better-code): whether an app
-/// started on quickly compiled code is moved to the better code when that
-/// is ready, and not only started on it the next time. Off unless this or
-/// `CAMBRIAN_MOVE=1` turns it on.
+/// Whether an app started on quickly compiled code is moved to the better
+/// code when that is ready. It is, unless this is told otherwise, which is
+/// for measuring what it is worth.
 pub fn move_running_apps(on: bool) {
     MOVE.store(on, Ordering::Relaxed);
-}
-
-fn moves() -> bool {
-    static ASKED: OnceLock<bool> = OnceLock::new();
-    MOVE.load(Ordering::Relaxed)
-        || *ASKED.get_or_init(|| std::env::var_os("CAMBRIAN_MOVE").is_some_and(|on| on == "1"))
 }
 
 pub fn key(app: &[u8]) -> Key {
@@ -100,8 +94,9 @@ pub(crate) struct Compilers {
     pub best: Engine,
 }
 
-/// Takes the better code for a running app, and how many globals it has.
-pub(crate) type Better = Box<dyn FnOnce(Component, u32) + Send>;
+/// Takes the better code for a running app and how many globals the app
+/// has, or why the app cannot be moved to it.
+pub(crate) type Better = Box<dyn FnOnce(Result<(Component, u32), String>) + Send>;
 
 /// How an app's code came to be ready to run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -112,7 +107,7 @@ pub enum Compiled {
     #[default]
     Thoroughly,
     /// By the quick compiler, whose code runs two to four times slower;
-    /// the thorough one's is made meanwhile for the next visit.
+    /// the app is moved to the thorough one's when that is ready.
     Quickly,
     /// To be debugged, which runs slower still and is never kept.
     ForDebugging,
@@ -123,12 +118,11 @@ pub enum Compiled {
 /// With compiled code offered for it, that is used. Otherwise a small app
 /// is compiled thoroughly, and a large one the quick way so that it can
 /// start, with the better code made on another thread. Either way the
-/// better code is passed on to be kept: a large app runs on the quick code
-/// this once, and on the better code every time after.
+/// better code is passed on to be kept, for every start after this one.
 ///
-/// `better` is what is done with a large app's better code, if running
-/// apps are moved to it. The app's two compiles are then of the app with
-/// its state opened up ([`crate::movable`]).
+/// `better` is given a large app's better code for the app that is running.
+/// Both compiles are then of the app with its state opened up
+/// ([`crate::movable`]), so the code that is kept is too.
 pub(crate) fn component(
     compilers: &'static Compilers,
     app: &[u8],
@@ -157,11 +151,16 @@ pub(crate) fn component(
     if app.len() < QUICK_FROM_NOW.load(Ordering::Relaxed) {
         return thoroughly();
     }
-    let opened = better
-        .filter(|_| moves())
-        .and_then(|better| Some((crate::movable::movable(app).ok()?, better)));
-    let (app, better) = match opened {
-        Some(((app, globals), better)) => (Cow::Owned(app), Some((globals, better))),
+    // On one and the same engine there is nothing to gain.
+    let better = better.filter(|_| {
+        MOVE.load(Ordering::Relaxed) && !Engine::same(&compilers.fast, &compilers.best)
+    });
+    let (app, better) = match better.map(|better| (crate::movable::movable(app), better)) {
+        Some((Ok((opened, globals)), better)) => (Cow::Owned(opened), Some((globals, better))),
+        Some((Err(reason), better)) => {
+            better(Err(reason));
+            (Cow::Borrowed(app), None)
+        }
         None => (Cow::Borrowed(app), None),
     };
     let Ok(quick) = Component::from_binary(&compilers.fast, &app) else {
@@ -175,7 +174,7 @@ pub(crate) fn component(
             match Component::from_binary(&compilers.best, &app) {
                 Ok(component) => {
                     if let Some((globals, better)) = better {
-                        better(component.clone(), globals);
+                        better(Ok((component.clone(), globals)));
                     }
                     keep(key, &component);
                 }

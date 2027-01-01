@@ -2,7 +2,7 @@
 """Runs crates/platform-host/examples/moving.rs in turn and prints medians.
 
     measure.py modes     the four ways, with 256 KiB of notes
-    measure.py state     moving and replaying, by how much the app holds
+    measure.py state     moving, by how much the app holds
     measure.py history   replaying, by how much the app has been told
 
 One at a time and the ways in turn, so that what else the machine does falls
@@ -45,9 +45,8 @@ if what == "modes":
     table({mode: (mode, 256, 3000, {}) for mode in ("stay", "replay", "move", "wait")},
           ["first", "@300", "@1000", "@3000", "changed", "away", "slow_ms", "fast_ms"])
 elif what == "state":
-    table({f"{mode}, {kib >> 10} MiB{', unprepared' * bool(env)}": (mode, kib, 1500, env)
-           for kib in (1 << 10, 8 << 10, 64 << 10)
-           for mode, env in (("move", {}), ("move", {"CAMBRIAN_MOVE_UNPREPARED": "1"}))},
+    table({f"move, {kib >> 10} MiB": ("move", kib, 1500, {})
+           for kib in (1 << 10, 8 << 10, 64 << 10)},
           ["away", "changed", "total"])
 elif what == "history":
     table({f"replay after {n} presses": ("replay", 256, n + 50, {"AFTER": str(n)})

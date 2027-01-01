@@ -1,10 +1,10 @@
 # Moving a running app to better code
 
-A large app (256 KiB or more) seen for the first time starts on the code of Winch, Wasmtime's quick compiler. Cranelift, the thorough one, compiles the app meanwhile, but its code is used only from the next start ([Starting an app fast](../../starting-fast.md)). This experiment moves the app to Cranelift's code while the app runs, and compares that with starting the app again and replaying its session.
+A large app (256 KiB or more) seen for the first time starts on the code of Winch, Wasmtime's quick compiler. Cranelift, the thorough one, compiles the app meanwhile. Before this experiment its code was used only from the next start. The experiment moves the app to Cranelift's code while the app runs, and compares that with starting the app again and replaying its session.
 
-The result: moving works. It holds the app up for 0.5 ms with a small state and 17 ms with 64 MiB, where a replay held it up for 0.8 to 2.2 seconds.
+The result: moving works. It holds the app up for about 0.6 ms with a small state and 19 ms with 64 MiB, where a replay held it up for 0.8 to 2.2 seconds.
 
-It is off unless `CAMBRIAN_MOVE=1` is set or `platform_host::code::move_running_apps(true)` is called.
+**It has since been built in**, and [Starting an app fast](../../starting-fast.md#moving-a-running-app-to-better-code) describes it as it is now. This page is the record of the experiment: what was tried and measured before that. `platform_host::code::move_running_apps(false)` turns it off, for measuring.
 
 ## How to run it
 
@@ -36,7 +36,7 @@ If a step fails, the app stays on Winch's code.
 
 | | first page | 1000 presses | 3000 presses | held up | a press before | a press after |
 | --- | --- | --- | --- | --- | --- | --- |
-| Stay on Winch's code (as now) | 399 (398–409) | 2172 (2118–2291) | 5320 (5236–5379) | – | 1.48 | – |
+| Stay on Winch's code (as it was) | 399 (398–409) | 2172 (2118–2291) | 5320 (5236–5379) | – | 1.48 | – |
 | Replay on Cranelift's | 393 (393–398) | 2104 (2046–2226) | 4757 (4673–4771) | 844 (818–906) | 1.44 | 0.73 |
 | **Move to Cranelift's** | 426 (426–434) | 2149 (2145–2264) | 3931 (3901–3985) | **0.51 (0.51–0.57)** | 1.45 | 0.74 |
 | Wait for Cranelift | 1682 (1670–1694) | 2433 (2406–2446) | 3977 (3937–4031) | – | – | 0.72 |
@@ -54,7 +54,7 @@ A replay takes longer the more the app has been told (`measure.py history`):
 
 A session is also given up at 4 MiB, after which there is nothing to replay.
 
-A move takes longer the more memory the app has (`measure.py state`). Most of the first version's pause went on memory the machine had not yet given the new copy, so the copy's memory is now touched beforehand, on Cranelift's thread:
+A move takes longer the more memory the app has (`measure.py state`). Most of the first version's pause went on memory the machine had not yet given the new copy, so the copy's memory is now touched beforehand, on Cranelift's thread (the last column is from before that, and can no longer be measured):
 
 | notes held | held up, ms | without touching it first |
 | --- | --- | --- |
@@ -83,16 +83,26 @@ With moving, a small app could start on Winch's code too, since it would not sta
 
 An app that prints was at first never moved. It keeps its standard output open and knows it by a number that Wasmtime holds, outside the app's memory. The move now opens the same streams in the same order in the new copy, which gives them the same numbers.
 
-`tests/apps.rs` gives the same result with the experiment on and off: 25 pass and one fails. The one, `an_app_says_what_starting_and_each_call_cost_and_where_its_time_went`, fails at the same line without this change. It expects a call that never ends to last 4 seconds, and here it is stopped after 1.5.
+`tests/apps.rs` gave the same result with the experiment on and off: 25 passed and one failed. The one, `an_app_says_what_starting_and_each_call_cost_and_where_its_time_went`, fails at the same line without this change. It expects a call that never ends to last 4 seconds, and here it is stopped after 1.5.
+
+## Step 5: as it was built in
+
+The version that was built in was measured again on the same machine. The first measurements had left something out: the app also waited while the old copy's memory was given back, which took another 1.2 ms with a small state and 6 ms with 64 MiB. That is now done on a thread of its own, and the figures here count everything the app waits for.
+
+| notes held | held up, ms |
+| --- | --- |
+| 256 KiB (five runs of 3000 presses) | 0.63 (0.56–1.02) |
+| 1 MiB | 0.84 (0.83–0.92) |
+| 8 MiB | 2.89 (2.80–3.03) |
+| 64 MiB | 18.5 (17.5–18.9) |
+
+The 3000 presses were done after 3913 ms (3849–3965).
 
 ## Not built: changing Wasmtime
 
-Pointing the running app's functions at the new code inside Wasmtime would leave the memory where it is. What it could save is the pause above, once for each large app: half a millisecond to 17 ms. It would need a changed copy of Wasmtime, redone at each upgrade, in which both compilers' code can run in one engine. The pause is too short to be worth that.
+Pointing the running app's functions at the new code inside Wasmtime would leave the memory where it is. What it could save is the pause above, once for each large app: half a millisecond to 19 ms. It would need a changed copy of Wasmtime, redone at each upgrade, in which both compilers' code can run in one engine. The pause is too short to be worth that.
 
 ## What remains
 
-- **Try it in the browser.** It was run through `platform-host` on Linux, never in Cambrian's window, its sandboxed process or on a Mac.
-- **A second visit.** The code kept for the next visit is then that of the opened app. That it starts from there was not tested.
-- **Apps that stay on Winch's code**: one that changes its tables, drops data segments, has two memories or uses a module twice; one that has closed some of its output streams and not others; and one being profiled when the better code comes. The move is not tried again later.
-- **An app closed early** now keeps its thread and memory until Cranelift is done with it.
+- **Try it in the browser.** It was run through `platform-host` on Linux, and in the `browser-app` process, without the macOS sandbox. It has not been seen in Cambrian's window or on a Mac.
 - **The 256 KiB limit** for starting on Winch's code could be much lower, and should be measured again on a Mac.

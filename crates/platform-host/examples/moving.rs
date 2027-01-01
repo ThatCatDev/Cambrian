@@ -4,8 +4,8 @@
 //!     moving <stay|move|replay|wait> <notes.wasm> <KiB of notes> <presses>
 //!
 //! The app is started, and its "Work" button pressed `presses` times, each
-//! when the last is done with. `stay` is what the browser does without the
-//! experiment; `move` moves the app; `replay` starts it again on the better
+//! when the last is done with. `move` is what the browser does; `stay`
+//! leaves the app on the quick compiler's code; `replay` starts it again on the better
 //! code and tells it its session; `wait` starts it on the better code. It
 //! prints one line of JSON, with times in milliseconds.
 
@@ -20,6 +20,8 @@ struct App {
     tree: Tree,
     /// The last notice, and when it came.
     notice: Option<(String, Instant)>,
+    /// How it was moved, and when that was heard.
+    moved: Option<(platform_host::Moved, Instant)>,
 }
 
 impl App {
@@ -31,6 +33,7 @@ impl App {
             updates,
             tree: Tree::new(),
             notice: None,
+            moved: None,
         }
     }
 
@@ -41,6 +44,8 @@ impl App {
                 AppUpdate::Commit(batch) => self.tree.apply(batch).expect("a valid batch"),
                 AppUpdate::Called(cost) => return cost.micros,
                 AppUpdate::Notice(notice) => self.notice = Some((notice, Instant::now())),
+                AppUpdate::Better(Ok(moved)) => self.moved = Some((moved, Instant::now())),
+                AppUpdate::Better(Err(reason)) => panic!("the app stays: {reason}"),
                 AppUpdate::Stopped(reason) => panic!("the app stopped: {reason}"),
                 _ => {}
             }
@@ -97,11 +102,11 @@ fn main() {
     let bytes = std::fs::read(path).expect("the app is there");
     let url = format!("http://localhost/notes.wasm?kib={kib}");
     match mode.as_str() {
-        "stay" | "replay" => code::start_quickly_from(0),
-        "move" => {
+        "stay" | "replay" => {
             code::start_quickly_from(0);
-            code::move_running_apps(true);
+            code::move_running_apps(false);
         }
+        "move" => code::start_quickly_from(0),
         "wait" => code::start_quickly_from(usize::MAX),
         _ => panic!("no such mode"),
     }
@@ -123,17 +128,13 @@ fn main() {
     let mut marks = Vec::new();
     for press in 1..=presses {
         let took = app.press(work);
-        let better = mode == "wait" || changed.is_some() || app.notice.is_some();
+        let better = mode == "wait" || changed.is_some() || app.moved.is_some();
         if better { &mut fast } else { &mut slow }.push(took);
         if mode == "move"
             && changed.is_none()
-            && let Some((notice, at)) = &app.notice
+            && let Some((moved, at)) = &app.moved
         {
-            let words: Vec<&str> = notice.split(' ').collect();
-            away = words[words.len() - 2]
-                .parse::<f64>()
-                .ok()
-                .map(|us| us / 1e3);
+            away = Some(moved.micros as f64 / 1e3);
             changed = Some((since(*at), press));
         }
         if mode == "replay"

@@ -1,7 +1,7 @@
-//! An experiment (docs/experiments/moving-to-better-code): makes an app's
-//! state something the browser can read out of one running copy of the app
-//! and write into another, so that an app started on quickly compiled code
-//! can be moved to better code while it runs.
+//! Makes an app's state something the browser can read out of one running
+//! copy of the app and write into another, so that an app started on quickly
+//! compiled code can be moved to better code while it runs (see
+//! docs/starting-fast.md).
 //!
 //! [`movable`] adds to an app's component. Every module's memory and
 //! changing globals are exported, and one more module is given them, with
@@ -15,6 +15,10 @@
 //! | [`SET`]`: func(u32, u64)` | The other way. |
 //! | [`OPEN`]`: func(u32)` | Opens standard output (0) or standard error (1) once more. An app knows an open stream by a number that the runtime keeps, outside the app's memory; streams opened in the same order get the same numbers. |
 //! | [`PREPARE`]`: func(u32)` | Grows the memory to this many bytes and touches every page of it, so that the machine has given it out before the app waits for it. What the memory held is lost. |
+//!
+//! The app cannot reach any of this: only the browser calls what a component
+//! exports. An app that has exports of these names itself cannot be compiled
+//! with them added, and runs as it came.
 //!
 //! Between two calls into an app that is all the state there is, as long as
 //! the app never changes its tables, its reference globals or which of its
@@ -43,6 +47,8 @@ pub const SET: &str = "cambrian-set";
 
 pub const OPEN: &str = "cambrian-open";
 pub const PREPARE: &str = "cambrian-prepare";
+
+const CUT_SHORT: &str = "it is cut short";
 
 const MEMORY: &str = "cambrian-memory";
 
@@ -108,7 +114,8 @@ pub fn movable(app: &[u8]) -> Result<(Vec<u8>, u32), String> {
                 return Err("a component in it has modules".into());
             }
             let range = unchecked_range.start as usize..unchecked_range.end as usize;
-            let opened = open(&app[range])?;
+            // Nothing has checked that the app is as long as it says.
+            let opened = open(app.get(range).ok_or(CUT_SHORT)?)?;
             // What was just read whole is passed over here.
             for inner in payloads.by_ref() {
                 if matches!(inner.map_err(bad)?, Payload::End(_)) {
@@ -128,7 +135,9 @@ pub fn movable(app: &[u8]) -> Result<(Vec<u8>, u32), String> {
         {
             out.section(&RawSection {
                 id,
-                data: &app[range.start as usize..range.end as usize],
+                data: app
+                    .get(range.start as usize..range.end as usize)
+                    .ok_or(CUT_SHORT)?,
             });
         }
         match payload {
@@ -172,7 +181,11 @@ pub fn movable(app: &[u8]) -> Result<(Vec<u8>, u32), String> {
                 for function in reader {
                     match function.map_err(bad)? {
                         CanonicalFunction::Lift { .. } => counts.funcs += 1,
-                        _ => counts.core_funcs += 1,
+                        CanonicalFunction::Lower { .. }
+                        | CanonicalFunction::ResourceDrop { .. } => counts.core_funcs += 1,
+                        // The others have the runtime hold something for
+                        // the app: resources of its own, tasks, streams.
+                        _ => return Err("the runtime holds more for it than its memory".into()),
                     }
                 }
             }
@@ -231,6 +244,10 @@ fn open(module: &[u8]) -> Result<Held, String> {
                     let ty = ty.map_err(bad)?;
                     if ty.memory64 || ty.shared || ty.page_size_log2.is_some() {
                         return Err("its memory is of an unusual kind".into());
+                    }
+                    // Reading begins with the first bytes, which have to be there.
+                    if ty.initial == 0 {
+                        return Err("its memory starts out empty".into());
                     }
                     if memory.replace(ty).is_some() {
                         return Err("a module in it has two memories".into());
@@ -299,7 +316,7 @@ fn open(module: &[u8]) -> Result<Held, String> {
         if *id != EXPORT {
             out.section(&RawSection {
                 id: *id,
-                data: &module[range.clone()],
+                data: module.get(range.clone()).ok_or(CUT_SHORT)?,
             });
         }
     }
@@ -618,4 +635,98 @@ fn add_mover(
     }
     out.section(&exports);
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_encoder::{
+        ElementSection, MemorySection, MemoryType, RefType, TableSection, TableType,
+    };
+
+    /// A component of one module, which has a table, a memory of `pages`
+    /// and a function that does what `body` adds to it.
+    fn component(pages: u64, body: impl FnOnce(&mut Function)) -> Vec<u8> {
+        let mut types = TypeSection::new();
+        types.ty().function([], []);
+        let mut functions = FunctionSection::new();
+        functions.function(0);
+        let mut tables = TableSection::new();
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            table64: false,
+            minimum: 1,
+            maximum: None,
+            shared: false,
+        });
+        let mut memories = MemorySection::new();
+        memories.memory(MemoryType {
+            minimum: pages,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        let mut function = Function::new([]);
+        body(&mut function);
+        function.instructions().end();
+        let mut code = CodeSection::new();
+        code.function(&function);
+        let mut module = Module::new();
+        module
+            .section(&types)
+            .section(&functions)
+            .section(&tables)
+            .section(&memories)
+            .section(&ElementSection::new())
+            .section(&code);
+        let mut instances = InstanceSection::new();
+        instances.instantiate::<Vec<(&str, ModuleArg)>, &str>(0, Vec::new());
+        let mut component = Component::new();
+        component
+            .section(&ModuleSection(&module))
+            .section(&instances);
+        component.finish()
+    }
+
+    #[test]
+    fn says_what_about_an_app_cannot_be_carried_over() {
+        let (opened, globals) = movable(&component(1, |_| {})).unwrap();
+        assert_eq!(globals, 0);
+        wasmparser::Validator::new().validate_all(&opened).unwrap();
+
+        let changes_tables = component(1, |body| {
+            body.instructions()
+                .ref_null(wasm_encoder::HeapType::FUNC)
+                .i32_const(1)
+                .table_grow(0)
+                .drop();
+        });
+        assert_eq!(
+            movable(&changes_tables).unwrap_err(),
+            "it changes its tables"
+        );
+        assert_eq!(
+            movable(&component(0, |_| {})).unwrap_err(),
+            "its memory starts out empty"
+        );
+        assert!(movable(b"not an app").is_err());
+        assert!(movable(&Module::new().finish()).is_err());
+    }
+
+    /// Nothing has looked at an app before this does.
+    #[test]
+    fn what_is_cut_short_or_damaged_is_refused_or_passed_on_but_never_a_crash() {
+        let whole = component(1, |_| {});
+        for end in 0..whole.len() {
+            let _ = movable(&whole[..end]);
+        }
+        for at in 0..whole.len() {
+            for value in [0, 1, 7, 0x7f, 0x80, 0xff] {
+                let mut damaged = whole.clone();
+                damaged[at] = value;
+                let _ = movable(&damaged);
+            }
+        }
+    }
 }

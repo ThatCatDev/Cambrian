@@ -91,6 +91,9 @@ pub enum AppUpdate {
     Started(Startup),
     /// A call into the app has ended: what it cost.
     Called(CallCost),
+    /// An app started on the quick compiler's code was moved to the
+    /// thorough one's, or why it stays where it is until its next start.
+    Better(Result<Moved, String>),
     /// Whether the app is being profiled, after that changed.
     Profiling(bool),
     /// Where the app's time went while it was profiled, once that ends.
@@ -222,6 +225,17 @@ pub struct Startup {
     /// Microseconds its own start-up code ran for, before it was told to
     /// start.
     pub start: u64,
+}
+
+/// How an app was moved to better code while it ran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Moved {
+    /// Microseconds from when the app arrived until it was moved.
+    pub after: u64,
+    /// Microseconds the app was held up for.
+    pub micros: u64,
+    /// How many bytes of memory were copied.
+    pub bytes: u64,
 }
 
 /// What one call into an app cost.
@@ -421,12 +435,23 @@ enum Input {
     Profile(bool),
     /// A copy of the app on better code, waiting to be given its state.
     Better(Box<Standby>),
+    /// The app is to stay on the code it has, and why.
+    Stays(String),
+    /// The handle is gone: nothing more will come. Said, because the
+    /// thread compiling better code can also put things in the queue.
+    End,
 }
 
 /// A running app. Dropping this ends it.
 pub struct AppHandle {
     inputs: Sender<Input>,
     debug: Sender<DebugCommand>,
+}
+
+impl Drop for AppHandle {
+    fn drop(&mut self) {
+        let _ = self.inputs.send(Input::End);
+    }
 }
 
 impl AppHandle {
@@ -607,12 +632,21 @@ fn start_with(
                 }
                 Input::Profile(on) => {
                     app.profile(on);
+                    // An app that is profiled is not moved until after.
+                    app.move_on();
                     Ok(())
                 }
                 Input::Better(standby) => {
-                    app.move_to(*standby);
+                    app.standby = Some(standby);
+                    app.move_on();
                     Ok(())
                 }
+                Input::Stays(reason) => {
+                    let host = &app.store.data().host;
+                    host.update(AppUpdate::Better(Err(reason)));
+                    Ok(())
+                }
+                Input::End => break,
                 Input::TellSession => {
                     let state = app.store.data();
                     let session = state.session.as_ref().map(|(session, _)| session.clone());
@@ -761,6 +795,9 @@ pub(crate) struct State {
     /// has closed again: what it takes to open them for it elsewhere.
     streams: Vec<u32>,
     streams_closed: usize,
+    /// How many handles to anything else it was given. They mean nothing
+    /// elsewhere, so an app that was given one is not moved.
+    handles: usize,
 }
 
 #[derive(Default)]
@@ -797,6 +834,7 @@ impl State {
             debug_ticks: 0,
             streams: Vec::new(),
             streams_closed: 0,
+            handles: 0,
         }
     }
 
@@ -834,6 +872,8 @@ struct RunningApp {
     debugger: Option<crate::debug::Debugger>,
     /// The app's code, which a profile is made against.
     component: Component,
+    /// A copy of the app on better code, until the app can be moved to it.
+    standby: Option<Box<Standby>>,
 }
 
 fn compilers() -> &'static crate::code::Compilers {
@@ -912,8 +952,10 @@ struct Standby {
 
 impl Standby {
     /// Runs on the thread that compiled the code, so that the app is not
-    /// held up by it.
-    fn new(component: Component, globals: u32) -> wasmtime::Result<Self> {
+    /// held up by it. `size` is how many bytes of memory the app has by
+    /// now: as many are got ready here, and only what the app grows by
+    /// until it is moved is left for then.
+    fn new(component: Component, globals: u32, size: usize) -> wasmtime::Result<Self> {
         // Nobody hears what it says, and what it is given while it is made
         // comes from nowhere the app's own answers do.
         let nobody: Host = Box::new(|_: AppUpdate| {});
@@ -925,6 +967,9 @@ impl Standby {
         let linker = linker(&mut store, &component)?;
         let (app, instance) = finish(async {
             let instance = linker.instantiate_async(&mut store, &component).await?;
+            let prepare =
+                instance.get_typed_func::<(u32,), ()>(&mut store, crate::movable::PREPARE)?;
+            prepare.call_async(&mut store, (size as u32,)).await?;
             wasmtime::error::Ok((bindings::App::new(&mut store, &instance)?, instance))
         })?;
         Ok(Self {
@@ -936,18 +981,6 @@ impl Standby {
         })
     }
 
-    /// Has `size` bytes of memory ready for the app's state.
-    fn prepare(&mut self, size: usize) -> wasmtime::Result<()> {
-        // For the experiment: what this is worth.
-        if std::env::var_os("CAMBRIAN_MOVE_UNPREPARED").is_some() {
-            return Ok(());
-        }
-        let prepare = self
-            .instance
-            .get_typed_func::<(u32,), ()>(&mut self.store, crate::movable::PREPARE)?;
-        finish(prepare.call_async(&mut self.store, (size as u32,)))
-    }
-
     /// Takes over the state of `from`, which is not in a call. If this
     /// fails, `from` is as it was but for 8 bytes of its memory, which
     /// are put back.
@@ -956,6 +989,9 @@ impl Standby {
         // The streams it holds, by the numbers it knows them by. Those
         // are given out in order as long as none has been given back.
         let (theirs, ours) = (from.store.data(), self.store.data());
+        if theirs.handles > 0 {
+            wasmtime::bail!("it holds more than its output streams");
+        }
         let held = match theirs.streams_closed {
             closed if closed == theirs.streams.len() => &[][..],
             0 => &theirs.streams[..],
@@ -1017,16 +1053,24 @@ impl Standby {
 }
 
 impl RunningApp {
-    /// Carries on with the app in `standby`, which is given all this one
-    /// holds. Where that cannot be done the app stays on the code it has.
-    fn move_to(&mut self, mut standby: Standby) {
-        let state = self.store.data();
-        if state.profiler.is_some() || self.debugger.is_some() {
+    /// Carries on with the copy of the app on better code, if there is one
+    /// waiting, which is given all this one holds. Where that cannot be
+    /// done the app stays on the code it has. Only between two calls.
+    fn move_on(&mut self) {
+        // A profile is of one copy of the code.
+        if self.store.data().profiler.is_some() {
             return;
         }
-        let began = Instant::now();
-        let Ok(moved) = standby.take(self) else {
+        let Some(mut standby) = self.standby.take() else {
             return;
+        };
+        let began = Instant::now();
+        let bytes = match standby.take(self) {
+            Ok(bytes) => bytes as u64,
+            Err(error) => {
+                let host = &self.store.data().host;
+                return host.update(AppUpdate::Better(Err(error.to_string())));
+            }
         };
         // What is not the app's own memory is the browser's record of it,
         // which goes on as it is.
@@ -1034,12 +1078,20 @@ impl RunningApp {
         self.app = standby.app;
         self.instance = standby.instance;
         self.component = standby.component;
+        // Giving back the old copy's memory can take longer than all of the
+        // above, and nothing waits for it. Without a thread it is done here.
         let before = std::mem::replace(&mut self.store, standby.store);
-        let took = began.elapsed().as_micros();
-        self.store.data().host.update(AppUpdate::Notice(format!(
-            "The app was moved to faster code: {moved} bytes in {took} microseconds."
-        )));
-        drop(before);
+        drop(
+            std::thread::Builder::new()
+                .name("app-before".into())
+                .spawn(move || drop(before)),
+        );
+        let state = self.store.data();
+        state.host.update(AppUpdate::Better(Ok(Moved {
+            after: state.started.elapsed().as_micros() as u64,
+            micros: began.elapsed().as_micros() as u64,
+            bytes,
+        })));
     }
 
     fn load(
@@ -1064,17 +1116,23 @@ impl RunningApp {
                     .map(|component| (engine, component, crate::code::Compiled::ForDebugging))
             }
             None => {
-                let memory = state.limits.seen.clone();
+                // Gone once the app has ended.
+                let memory = Arc::downgrade(&state.limits.seen);
                 let better = better.map(|inputs| -> crate::code::Better {
-                    Box::new(move |component, globals| {
-                        if let Ok(mut standby) = Standby::new(component, globals) {
-                            // What the app grows by from here on is small.
-                            if standby.prepare(memory.load(Ordering::Relaxed)).is_err() {
-                                return;
-                            }
-                            // An app that has ended needs none.
-                            let _ = inputs.send(Input::Better(Box::new(standby)));
-                        }
+                    Box::new(move |made| {
+                        let Some(memory) = memory.upgrade() else {
+                            return;
+                        };
+                        let size = memory.load(Ordering::Relaxed);
+                        drop(memory);
+                        let standby = made.and_then(|(component, globals)| {
+                            Standby::new(component, globals, size)
+                                .map_err(|error| format!("its copy did not start: {error}"))
+                        });
+                        let _ = inputs.send(match standby {
+                            Ok(standby) => Input::Better(Box::new(standby)),
+                            Err(reason) => Input::Stays(reason),
+                        });
                     })
                 });
                 crate::code::component(compilers(), bytes, better)
@@ -1145,6 +1203,7 @@ impl RunningApp {
                 instance,
                 debugger: debugger.filter(|_| debugging),
                 component,
+                standby: None,
             }),
             Err(error) => {
                 let message = describe(&error, store.data_mut());
@@ -1510,6 +1569,43 @@ const INERT: [&str; 8] = [
     "wasi:io/poll@",
 ];
 
+/// Defines the functions of an inert interface that hand out a handle, to
+/// do as the others do and count it. Those [`add_output`] has defined are
+/// counted there.
+fn count_handles(
+    linker: &mut Linker<State>,
+    interface: &str,
+    instance: &wasmtime::component::types::ComponentInstance,
+    engine: &wasmtime::Engine,
+) -> wasmtime::Result<()> {
+    use wasmtime::component::Val;
+    use wasmtime::component::types::{ComponentItem, Type};
+
+    let mut linker = linker.instance(interface)?;
+    for (name, item) in instance.exports(engine) {
+        let ComponentItem::ComponentFunc(function) = item.ty else {
+            continue;
+        };
+        let defined = matches!(name, "get-stdout" | "get-stderr");
+        if defined || !function.results().any(|ty| matches!(ty, Type::Own(_))) {
+            continue;
+        }
+        linker.func_new(name, |mut store, ty, arguments, results| {
+            for argument in arguments {
+                if let Val::Resource(lent) = argument {
+                    lent.drop_borrow(&mut store)?;
+                }
+            }
+            for (result, ty) in results.iter_mut().zip(ty.results()) {
+                *result = ty.default_value(&mut store)?;
+            }
+            store.data_mut().handles += 1;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// Settles every import the app declares beyond what the linker already has.
 /// An app gets the UI interface, random numbers and nothing else: any other
 /// function it imports (files, sockets, clocks, exiting) stops it when called,
@@ -1534,7 +1630,13 @@ fn refuse_everything_else(
         let provided = name.starts_with("browser:ui/")
             || name.starts_with("wasi:random/random@")
             || name.starts_with("wasi:random/insecure-seed@");
-        if provided || INERT.iter().any(|inert| name.starts_with(inert)) {
+        if provided {
+            continue;
+        }
+        if INERT.iter().any(|inert| name.starts_with(inert)) {
+            if let ComponentItem::ComponentInstance(instance) = item.ty {
+                count_handles(linker, name, &instance, component.engine())?;
+            }
             continue;
         }
         match item.ty {

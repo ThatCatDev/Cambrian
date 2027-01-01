@@ -10,7 +10,7 @@ use std::time::Duration;
 use design::{Meter, Theme, Tone, space};
 use gpui::{Context, Div, SharedString, div, prelude::*, px, relative};
 use platform_host::code::Compiled;
-use platform_host::{CallCost, FUEL_PER_CALL, MAX_MEMORY, Profile, Startup, TIME_PER_CALL};
+use platform_host::{CallCost, FUEL_PER_CALL, MAX_MEMORY, Moved, Profile, Startup, TIME_PER_CALL};
 
 use crate::devtools::DevTools;
 use crate::tool_parts::{faint, heading, mono, toolbar};
@@ -35,6 +35,9 @@ const HEAVIEST: usize = 12;
 #[derive(Default)]
 pub(crate) struct Measures {
     pub startup: Option<Startup>,
+    /// How an app that started on slower code was moved to better code, or
+    /// why it was not.
+    pub better: Option<Result<Moved, String>>,
     /// How long after the page was opened its first commit came.
     pub first_commit: Option<Duration>,
     /// The latest calls, oldest first, and how many there have been.
@@ -147,10 +150,23 @@ fn compiled_how(compiled: Compiled) -> &'static str {
     match compiled {
         Compiled::Kept => "its code was kept from an earlier visit, and read in",
         Compiled::Thoroughly => "compiled by the thorough compiler in",
-        Compiled::Quickly => {
-            "compiled by the quick compiler (slower code; the thorough one's is kept for next time) in"
-        }
+        Compiled::Quickly => "compiled by the quick compiler, whose code is slower, in",
         Compiled::ForDebugging => "compiled to be debugged in",
+    }
+}
+
+/// What came of the better code for an app that started on slower code, in
+/// words.
+fn better_how(better: Option<&Result<Moved, String>>) -> String {
+    match better {
+        None => "being made; the app is moved to it when it is ready".into(),
+        Some(Ok(moved)) => format!(
+            "moved to the thorough compiler's {} after the app arrived; that held it up for {}, with {} of memory",
+            span(moved.after),
+            span(moved.micros),
+            size(moved.bytes)
+        ),
+        Some(Err(reason)) => format!("from its next start, and not before: {reason}"),
     }
 }
 
@@ -334,6 +350,10 @@ impl DevTools {
                     ),
                     theme,
                 ))
+                .when(startup.compiled == Compiled::Quickly, |column| {
+                    let how = better_how(measures.better.as_ref());
+                    column.child(fact("better code", how, theme))
+                })
                 .child(fact(
                     "start-up code",
                     format!("{}, before it was told to start", span(startup.start)),
@@ -721,6 +741,24 @@ impl DevTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_came_of_the_better_code() {
+        assert!(better_how(None).starts_with("being made"));
+        let moved = Moved {
+            after: 2_500_000,
+            micros: 510,
+            bytes: 2 << 20,
+        };
+        assert_eq!(
+            better_how(Some(&Ok(moved))),
+            "moved to the thorough compiler's 2.50 s after the app arrived; that held it up for 510 µs, with 2.0 MiB of memory"
+        );
+        assert_eq!(
+            better_how(Some(&Err("it changes its tables".into()))),
+            "from its next start, and not before: it changes its tables"
+        );
+    }
     use platform_host::ProfileFrame;
 
     fn frame(name: &str, parent: Option<u32>, own: u64, total: u64) -> ProfileFrame {

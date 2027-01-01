@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 browser-ui = { path = "../../../../guest-sdk-rust" }
+wasip2 = "1"
 
 [profile.release]
 opt-level = "s"
