@@ -26,7 +26,13 @@ cargo test --workspace
 If you changed the web engine (`engines/chromium`, a workspace of its own):
 
 ```sh
-(cd engines/chromium && ./bundle.sh && cargo test)
+(cd engines/chromium && cargo fmt && ./bundle.sh && cargo test)
+```
+
+If you changed what shows pages in other browsers (`web`, also a workspace of its own):
+
+```sh
+(cd web && cargo fmt --all && cargo test --workspace && ./build.sh)
 ```
 
 If you changed the Go examples:
@@ -34,6 +40,8 @@ If you changed the Go examples:
 ```sh
 (cd examples/live-go && go vet ./... && go test ./...)
 ```
+
+The *Tests* workflow (`.github/workflows/tests.yml`) runs these checks on every pull request and on every push to `master`. It also runs the tests that need TinyGo, and compiles the workspace on Linux without running it. It does not build the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them.
 
 Tests on a simulated window cannot see everything. Look at what you changed in a real window too, and say in the change what you looked at and what you could not.
 

@@ -63,7 +63,7 @@ A page opened in another browser has a smaller set of the same tools (Tree, Cons
 
 - **Performance**: what an app costs. It needs nothing switched on, and is kept from the moment the app starts:
 
-  - *Starting*: how long the app took to download, how large it is and how its code was made ready (compiled by the thorough compiler, by the quick one, to be debugged, or kept from an earlier visit and only read in) and how long that took, how long its own start-up code ran, how long it took over being told to start, and when its first commit came;
+  - *Starting*: how long the app took to download, how large it is and how its code was made ready (compiled by the thorough compiler, by the quick one, to be debugged, or kept from an earlier visit and only read in) and how long that took, when an app that started on the quick compiler's code was moved to the thorough one's and how long that held it up (or why it stays where it is), how long its own start-up code ran, how long it took over being told to start, and when its first commit came;
   - *Memory*: how much the app has of the 256 MiB it may have. A WebAssembly app's memory only grows, so this is also the most it has had;
   - *Commits*: how many, how many a second lately, how many changes in all and in the largest, and how many commits changed nothing, which is an app redrawing when it had no need to;
   - *Calls*: each time the app was told something (the start, a click, the answer to a request), newest first, with how long it took and what part that is of the 5 seconds and of the work one call may take before the app is stopped. A call that uses half of either is yellow here and is warned of in the Console, since the next one may be the one that is stopped.

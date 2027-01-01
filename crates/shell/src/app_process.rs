@@ -948,6 +948,7 @@ mod tests {
                     | AppUpdate::Session(_)
                     | AppUpdate::Started(_)
                     | AppUpdate::Called(_)
+                    | AppUpdate::Better(_)
             ) {
                 return update;
             }

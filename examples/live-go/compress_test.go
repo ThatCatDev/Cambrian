@@ -68,11 +68,16 @@ func TestFilesAreSentSmallerToWhoeverCanReadThat(t *testing.T) {
 		}
 	}
 
-	// A file that changes is compressed again.
-	os.WriteFile(filepath.Join(files, "app.wasm"), []byte("another app, and a shorter one, one, one, one, one, one"), 0o644)
+	// A file that changes is compressed again. It repeats itself enough to
+	// get smaller with any version of Go: one that does not is sent as it is.
+	changed := bytes.Repeat([]byte("another app, and a shorter one. "), 100)
+	os.WriteFile(filepath.Join(files, "app.wasm"), changed, 0o644)
 	_, body = ask("/app.wasm", "Accept-Encoding", "gzip")
-	reader, _ = gzip.NewReader(bytes.NewReader(body))
-	if whole, _ := io.ReadAll(reader); !bytes.HasPrefix(whole, []byte("another app")) {
+	reader, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("a changed file was not sent compressed: %v", err)
+	}
+	if whole, _ := io.ReadAll(reader); !bytes.Equal(whole, changed) {
 		t.Errorf("a changed file was sent as it had been: %q", whole)
 	}
 }
