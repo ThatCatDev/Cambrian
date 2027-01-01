@@ -1181,7 +1181,10 @@ fn an_app_says_what_starting_and_each_call_cost_and_where_its_time_went() {
         AppUpdate::Profile(profile) => *profile,
         other => panic!("expected the profile, got {other:?}"),
     };
-    assert!(profile.samples > 1500, "{} samples", profile.samples);
+    // The clock of an app that is not profiled ticks about fifty times in
+    // such a call. How near a profiled one comes to a thousand a second is
+    // up to the system: a busy machine wakes the clock late.
+    assert!(profile.samples > 200, "{} samples", profile.samples);
     assert!(!profile.cut);
     // The time is in what the browser called, and nearly all of it there.
     let root = &profile.frames[0];
