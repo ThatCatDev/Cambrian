@@ -1754,6 +1754,12 @@ pub fn run(sandbox: *mut u8) -> i32 {
         // platform can tell this browser from one that needs them shown
         // as web pages.
         user_agent_product: USER_AGENT_PRODUCT.into(),
+        // The log lies in the profile. Chromium has it open until this
+        // process ends, and Windows would not delete it before then.
+        log_severity: match cfg!(windows) && is_ephemeral() {
+            true => LogSeverity::DISABLE,
+            false => LogSeverity::default(),
+        },
         ..Default::default()
     };
     #[cfg(target_os = "macos")]
@@ -1823,9 +1829,14 @@ fn remove_what_can_be(directory: &std::path::Path) {
     let _ = std::fs::remove_dir(directory);
 }
 
+/// Whether the profile is only for this run.
+fn is_ephemeral() -> bool {
+    std::env::args().any(|argument| argument == "--ephemeral")
+}
+
 /// Deletes a profile that was only for this run.
 fn clear_up() {
-    if std::env::args().any(|argument| argument == "--ephemeral")
+    if is_ephemeral()
         && let Some(profile) = argument("profile")
     {
         // Chromium's other processes may still be ending, and Windows deletes

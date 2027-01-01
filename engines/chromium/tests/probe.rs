@@ -673,7 +673,7 @@ const COLOURED: &str = r##"<!doctype html><meta name="theme-color" content="#e85
 /// A page that plays a tone, made on the spot, while it is pressed on an
 /// odd number of times.
 const SOUNDS: &str = r#"<!doctype html><title>Sounds</title>
-<body style="margin:0;height:100vh">x<script>
+<body style="margin:0;height:100vh;background:#0f0"><script>
 const rate = 8000, seconds = 30, count = rate * seconds;
 const bytes = new DataView(new ArrayBuffer(44 + count));
 const word = (at, text) => [...text].forEach((c, i) => bytes.setUint8(at + i, c.charCodeAt(0)));
@@ -703,7 +703,9 @@ fn says_when_a_page_makes_a_sound_and_when_it_stops() {
     engine.send(ToEngine::Navigate {
         url: format!("{base}/sounds"),
     });
-    engine.wait_until("the page to paint", |state| state.top_left.is_some());
+    engine.wait_until("the page to paint", |state| {
+        state.top_left == Some([0, 255, 0])
+    });
     assert!(engine.state.sounds.is_empty());
 
     let press = |engine: &mut Engine| {
