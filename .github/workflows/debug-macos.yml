@@ -1,0 +1,35 @@
+# TEMPORARY: starts an already built macOS package and looks at it.
+name: Debug macOS
+on:
+  push:
+    branches: [claude/tender-goldberg-s2c5si]
+    paths: [.github/workflows/debug-macos.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  look:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cambrian-macos
+          path: dist
+          run-id: 53143065027
+          github-token: ${{ github.token }}
+      - run: |
+          ditto -x -k dist/cambrian-macos-arm64.zip "$53143065027NER_TEMP"
+          app="$53143065027NER_TEMP/Cambrian.app/Contents/MacOS"
+          (sleep 25; screencapture -x shot.png; pid=$(pgrep -f MacOS/cambrian | tail -1); ps -axww -o pid,ppid,etime,command | grep -i 'cambrian\|browser-' ; sample "$pid" 2 -file shell.txt; e=$(pgrep -f 'MacOS/browser-chromium ' | head -1); [ -z "$e" ] || sample "$e" 2 -file engine.txt) &
+          packaging/smoke.py "$app/cambrian" || true
+          log show --last 3m --predicate 'process CONTAINS "cambrian" OR process CONTAINS "browser-" OR eventMessage CONTAINS "Cambrian.app"' --style compact | tail -200 > system.txt || true
+          ls ~/Library/Logs/DiagnosticReports | tail; cp ~/Library/Logs/DiagnosticReports/* . 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: look
+          path: |
+            *.png
+            *.txt
+            *.ips
