@@ -12,6 +12,7 @@ The top-level `README.md` is the reference: how to build, every option, every kn
 | [Two engines, one address bar](two-engines.md) | How a URL ends up in Chromium or in the app platform, and what the two share. |
 | [The web engine](web-engine.md) | Chromium inside the browser: one process, many views, frames as shared surfaces. |
 | [The app platform](app-platform.md) | Apps as WebAssembly components: the tree, commits, events, requests, storage, start-up. |
+| [Starting an app fast](starting-fast.md) | The two compilers, kept code, how it compares with a JIT, and what an author can do. |
 | [Documents](documents.md) | Pages with no code, pages an app takes over, pages with apps in parts of them. |
 | [Security](security.md) | What is sandboxed, what is trusted, and where each check happens. |
 | [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, and what it keeps on disk. |

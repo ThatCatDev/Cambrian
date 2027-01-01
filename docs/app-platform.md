@@ -129,6 +129,8 @@ sequenceDiagram
 
 **Compiled code is kept.** Only Cranelift's code is kept, so every later visit both starts fast and runs fast. The app process cannot write files, so it hands that code to the shell, which keeps it under the origin's name in `app-storage/compiled/` keyed by a hash of the app's bytes. Next time the same bytes are started, the shell hands it back and compiling is skipped. Machine code cannot be checked the way WebAssembly can, so it is only ever handed to a process of the origin whose process made it.
 
+[Starting an app fast](starting-fast.md) has the whole of this: a picture of the three paths, how it compares with a web browser's JIT, and what an author can do.
+
 **Waiting for data.** An app that fetches what it shows can call `cx.wait_to_render()` in `start`. Its first commit is then held until it says it changed, so the browser keeps showing the previous page instead of an empty one.
 
 ## Requests and storage
