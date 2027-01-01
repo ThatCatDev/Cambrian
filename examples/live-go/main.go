@@ -36,18 +36,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"livepage/live"
 	"livepage/room"
 	"livepage/tracker"
 )
 
+// slowStore is how long the tracker's store takes to answer. Nothing here
+// is slow, so it is made to be: long enough to see the loader the tracker
+// shows while it waits, as a page over a real database would.
+var slowStore = 600 * time.Millisecond
+
 // server is everything this program answers: the live page, and the files
 // of the other examples.
 func server(files string) http.Handler {
 	mux := http.NewServeMux()
 	live.NewHub("/live/room.page", room.New()).Register(mux)
-	live.NewHub("/live/tracker.page", tracker.New(tracker.Seeded())).Register(mux)
+	issues := tracker.Seeded()
+	issues.Slow = slowStore
+	live.NewHub("/live/tracker.page", tracker.New(issues)).Register(mux)
 	mux.Handle("/", typed(http.FileServer(http.Dir(files))))
 	return forOtherBrowsers(mux)
 }

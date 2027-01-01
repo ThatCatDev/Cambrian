@@ -3,12 +3,21 @@ package main
 import (
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestEveryWindowOfTheTrackerIsToldWhatItShows(t *testing.T) {
+	slowStore = 20 * time.Millisecond
 	site := httptest.NewServer(server(t.TempDir()))
 	t.Cleanup(site.Close)
 	const tracker = "/live/tracker.page"
+
+	// A window is sent the page at once, with a loader where the list
+	// will be, and the list when it has been fetched.
+	first := openAt(t, site.URL, tracker)
+	first.until("column gap=8 padding=14,16 label=Loading")
+	first.until("replace list {")
+	first.until(`"Search box loses focus after each key"`)
 
 	// Both open on the list of every issue, with the counts as they stand.
 	ada := openAt(t, site.URL, tracker)
@@ -20,6 +29,8 @@ func TestEveryWindowOfTheTrackerIsToldWhatItShows(t *testing.T) {
 	// Ada looks only at what is open. That is her window's affair alone.
 	ada.post(`{"node":"filter-open","event":"click","fields":{}}`)
 	ada.until("replace main {")
+	ada.until("column gap=8 padding=14,16 label=Loading")
+	ada.until("replace list {")
 	if emre.hears("replace main") {
 		t.Error("one window's filter changed another's page")
 	}
@@ -50,6 +61,9 @@ func TestEveryWindowOfTheTrackerIsToldWhatItShows(t *testing.T) {
 	ada.post(`{"node":"filter-all","event":"click","fields":{}}`)
 	ada.post(`{"node":"row-6","event":"click","fields":{}}`)
 	ada.until(`"Tabs jump when one closes" role=heading`)
+	// Its title is there at once; the rest, and the field to comment in,
+	// when the issue has been fetched.
+	ada.until(`"They should stay put."`)
 	ada.post(`{"node":"comment","event":"click","fields":{"who":"Ada","comment-text":"On it."}}`)
 	emre.until("remove no-comments")
 	emre.until("append comments {")
@@ -63,6 +77,7 @@ func TestEveryWindowOfTheTrackerIsToldWhatItShows(t *testing.T) {
 	// and one that opens the page later finds everything as it stands.
 	emre.post(`{"node":"back","event":"click","fields":{}}`)
 	emre.until("replace main {")
+	emre.until("replace list {")
 	ada.post(`{"node":"comment","event":"click","fields":{"comment-text":"Fixed."}}`)
 	emre.until(`set summary-6 "#6 · opened`)
 	late := openAt(t, site.URL, tracker)

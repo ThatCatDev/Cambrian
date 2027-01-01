@@ -58,6 +58,7 @@ func Gap(pixels float64) Attr          { return Attr{"gap", number(pixels)} }
 func Grow(share float64) Attr          { return Attr{"grow", number(share)} }
 func Shrink(share float64) Attr        { return Attr{"shrink", number(share)} }
 func Width(length Length) Attr         { return Attr{"width", string(length)} }
+func Height(length Length) Attr        { return Attr{"height", string(length)} }
 func MinWidth(length Length) Attr      { return Attr{"min-width", string(length)} }
 func MaxWidth(length Length) Attr      { return Attr{"max-width", string(length)} }
 func MinHeight(length Length) Attr     { return Attr{"min-height", string(length)} }

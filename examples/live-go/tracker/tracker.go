@@ -34,12 +34,19 @@ type window struct {
 	filter  Filter
 	// showing is the issue being looked at, the list, or the form.
 	showing int
+	// asked counts what this window has asked to be shown. Something
+	// fetched for it is shown only if nothing was asked for since.
+	asked int
 }
 
 // What a window shows when it is not an issue.
 const (
 	theList = 0
 	theForm = -1
+	// A loader, while what was asked for is fetched. Nothing that
+	// changes a list or an issue is sent to a window showing this: what
+	// it is waiting for is read when the wait is over, and is right then.
+	loading = -2
 )
 
 // New is a tracker over a store.
@@ -53,7 +60,14 @@ const (
 )
 
 func (t *Tracker) Joined(ctx *live.Context) {
-	t.windows[ctx.Session.ID()] = &window{session: ctx.Session}
+	w := &window{session: ctx.Session, showing: loading}
+	t.windows[ctx.Session.ID()] = w
+	// The page goes out at once with a loader where the list will be
+	// (Render), and the list follows when it has been fetched.
+	t.fetch(ctx, w, func() {
+		w.showing = theList
+		w.session.Send(m.Replace(listNode, t.rows(w.filter, nobody)...))
+	})
 	ctx.Audience.Broadcast(m.SetText(watchingNode, watching(ctx.Audience.Size())))
 }
 
@@ -62,10 +76,28 @@ func (t *Tracker) Left(ctx *live.Context) {
 	ctx.Audience.Broadcast(m.SetText(watchingNode, watching(ctx.Audience.Size())))
 }
 
-// Render is the page as one window finds it on opening: the list.
+// fetch is how anything slow is shown: the store is asked outside the
+// page's turn, so that no other window waits for it, and show is run back
+// in the page's turn when it has answered. If the window has asked for
+// something else by then, what was fetched is dropped.
+func (t *Tracker) fetch(ctx *live.Context, w *window, show func()) {
+	w.asked++
+	asked := w.asked
+	ctx.Later(func() func() {
+		t.store.Fetch()
+		return func() {
+			if w.asked == asked {
+				show()
+			}
+		}
+	})
+}
+
+// Render is the page as one window finds it on opening: everything but
+// the list, which has a loader in its place until it is fetched.
 func (t *Tracker) Render(ctx *live.Context) m.Node {
 	w := t.windows[ctx.Session.ID()]
-	main := m.Column(t.listView(w)...).Named(mainNode).
+	main := m.Column(t.listLoading(w)...).Named(mainNode).
 		With(m.Grow(1), m.Width(m.Px(0)), m.Gap(16), m.Padding(32, 40), m.MaxWidth(m.Px(820)))
 	return m.Row(t.sideBar(ctx, w), main).
 		With(m.MinHeight(m.Percent(100)), m.Background(paper), m.TextColor(ink))
@@ -86,16 +118,25 @@ func (t *Tracker) Handle(ctx *live.Context, event live.Event) bool {
 	case strings.HasPrefix(node, "filter-"):
 		for _, filter := range Filters {
 			if node == filterNode(filter) {
-				t.choose(w, filter)
+				t.choose(ctx, w, filter)
 			}
 		}
 	case strings.HasPrefix(node, "row-"):
 		id, _ := strconv.Atoi(strings.TrimPrefix(node, "row-"))
 		if issue := t.store.Find(id); issue != nil {
-			t.show(w, issue.ID, t.issueView(issue))
+			// Its title is already known from the list, so that is shown
+			// at once, over a loader for the rest.
+			t.show(w, loading, issueLoading(issue.Title))
+			t.fetch(ctx, w, func() {
+				// It is read now, not when it was asked for: whatever was
+				// done to it meanwhile is in it.
+				if issue := t.store.Find(id); issue != nil {
+					t.show(w, issue.ID, t.issueView(issue))
+				}
+			})
 		}
 	case node == backButton || node == cancelButton:
-		t.show(w, theList, t.listView(w))
+		t.list(ctx, w)
 	case node == newButton:
 		t.show(w, theForm, formView())
 	case node == createButton:
@@ -110,19 +151,32 @@ func (t *Tracker) Handle(ctx *live.Context, event live.Event) bool {
 	return true
 }
 
-// show puts something else in the main part of one window's page.
+// show puts something else in the main part of one window's page. It
+// is the last thing the window asked for: anything still being fetched
+// for it is no longer wanted.
 func (t *Tracker) show(w *window, showing int, view []m.Node) {
+	w.asked++
 	w.showing = showing
 	w.session.Send(m.Replace(mainNode, view...))
 }
 
+// list shows a window its list: the heading and a loader at once, and
+// the rows when they have been fetched.
+func (t *Tracker) list(ctx *live.Context, w *window) {
+	t.show(w, loading, t.listLoading(w))
+	t.fetch(ctx, w, func() {
+		w.showing = theList
+		w.session.Send(m.Replace(listNode, t.rows(w.filter, nobody)...))
+	})
+}
+
 // choose has a window's list show the issues of one filter.
-func (t *Tracker) choose(w *window, filter Filter) {
+func (t *Tracker) choose(ctx *live.Context, w *window, filter Filter) {
 	w.filter = filter
 	for _, each := range Filters {
 		w.session.Send(m.Set(filterNode(each), m.Background(filterGround(each == filter))))
 	}
-	t.show(w, theList, t.listView(w))
+	t.list(ctx, w)
 }
 
 // create opens an issue. Everybody's counts change; a list that would

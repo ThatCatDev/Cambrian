@@ -62,7 +62,15 @@ type Store struct {
 	issues []*Issue
 	// Today says what day it is, so that a test can.
 	Today func() string
+	// Slow is how long it takes to answer, as a database would: what the
+	// page shows a loader for. Nothing, unless it is set.
+	Slow time.Duration
 }
+
+// Fetch stands in for asking a database: it takes as long as the store
+// is slow, and touches nothing. Whoever calls it reads the store
+// afterwards, in the page's turn.
+func (s *Store) Fetch() { time.Sleep(s.Slow) }
 
 // Seeded is a store with a few issues in it, to have something to look at.
 func Seeded() *Store {

@@ -79,7 +79,7 @@ func (h *Hub) Broadcast(changes ...markup.Change) {
 func (h *Hub) Size() int { return len(h.sessions) }
 
 func (h *Hub) context(session *Session) *Context {
-	return &Context{Session: session, Audience: h}
+	return &Context{Session: session, Audience: h, hub: h}
 }
 
 // join takes in a new window and gives the page as it stands for it.

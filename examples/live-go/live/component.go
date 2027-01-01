@@ -51,6 +51,38 @@ type Audience interface {
 type Context struct {
 	Session  *Session
 	Audience Audience
+	hub      *Hub
+}
+
+// Later is for what takes time: asking a database, calling another
+// service. A component is called in the page's turn, and while it is,
+// nothing else on the page moves for anybody, so it must not wait there.
+//
+// slow runs on a goroutine of its own, outside the page's turn, and so
+// must not touch what the components keep. What it returns runs in the
+// page's turn once it is done, and is where the page is changed. If the
+// window has gone by then, it is not run.
+//
+// The usual shape is to show something at once and the rest when it is
+// there:
+//
+//	ctx.Session.Send(markup.Replace("list", loading()))
+//	ctx.Later(func() func() {
+//	    rows := database.Rows()          // slow, outside the page's turn
+//	    return func() {                  // back in it
+//	        ctx.Session.Send(markup.Replace("list", rows...))
+//	    }
+//	})
+func (c *Context) Later(slow func() func()) {
+	hub, id := c.hub, c.Session.ID()
+	go func() {
+		done := slow()
+		hub.do(func() {
+			if _, open := hub.sessions[id]; open {
+				done()
+			}
+		})
+	}()
 }
 
 // Event is what the browser posts when something happens on the page.

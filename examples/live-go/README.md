@@ -84,6 +84,36 @@ live.NewHub("/hello.page", &hello{}).Register(mux)
 
 `room/counter.go` uses both: the same counter is the one everybody shares and the one each window has to itself, and only who is told differs.
 
+## Showing something while the rest is fetched
+
+A page is sent in as many parts as the server likes, so nothing has to wait for the slowest of them. Send what is known at once, with a loader where the rest will be, and replace the loader when the rest is there:
+
+```go
+func (p *Page) Handle(ctx *live.Context, event live.Event) bool {
+    // At once: the heading, and bars where the rows will be.
+    ctx.Session.Send(markup.Replace("main", heading, loadingRows))
+    ctx.Later(func() func() {
+        rows := database.Rows()      // slow, and outside the page's turn
+        return func() {              // back in the page's turn
+            ctx.Session.Send(markup.Replace("list", rows...))
+        }
+    })
+    return true
+}
+```
+
+`ctx.Later` is there because a component is called in the page's turn, and while it is, nothing on the page moves for anybody. What takes time (a database, another service) runs in the function given to `Later`, on a goroutine of its own, where it must not touch what the components keep. What that function returns runs back in the page's turn, and is where the page is changed. If the window has gone by then, it is not run.
+
+Three things the tracker does that a page of your own will want too (`tracker/tracker.go`, `fetch`):
+
+- **The first page has a loader in it.** `Render` returns everything but the list, and `Joined` starts fetching it, so a window sees the page before the database has answered.
+- **What is no longer wanted is dropped.** Each window counts what it has asked for. If it asks for something else before an answer comes, that answer is not shown.
+- **A window showing a loader is told nothing about what it is waiting for.** Changes to a row would name nodes its page does not have. What it waits for is read when the wait is over, so it is right then.
+
+The loader itself is ordinary nodes with an `animation`, which the browser runs by itself: the server sends it once. The same works in parts of any size. A long list can go out as its first rows, then `markup.Append` for the rest as they are read.
+
+The tracker's store is made slow on purpose (`slowStore` in `main.go`, 600 ms) so that the loader can be seen.
+
 ## The changes
 
 | Call | Sends | Does |

@@ -207,6 +207,8 @@ What the browser promises:
 - **A server that goes is noticed.** If the connection breaks, or nothing at all arrives for a minute, the page stays as it is and the browser asks for the document again: after a second, then two, four, up to thirty. The server sends the page afresh from what it knows. A server with nothing to say sends a line break now and then.
 - **Nothing runs.** The page is still only a tree. Find, zoom, selection, the keyboard and the developer tools work as on any document, and the posts show in the Network pane.
 
+- **A page can arrive in parts.** Since the server may change the page whenever it likes, it can send what it knows at once with a loader where the rest will be, and replace the loader when a database has answered. The tracker example does this for its list and for each issue; how is in [`examples/live-go`](../examples/live-go/README.md#showing-something-while-the-rest-is-fetched).
+
 What it costs: every press is a trip to the server, so the page answers as fast as the network; the server keeps a connection and its state for each open tab; and what you do on such a page is sent to its server as you do it, which a document that ends never does.
 
 A compiled stream can do the same: a frame says where events go, each later frame is a batch of changes, and nodes are known by their numbers.

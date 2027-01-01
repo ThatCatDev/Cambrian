@@ -29,15 +29,45 @@ func rowNode(id int) string    { return fmt.Sprintf("row-%d", id) }
 func rowBadge(id int) string   { return fmt.Sprintf("badge-%d", id) }
 func rowSummary(id int) string { return fmt.Sprintf("summary-%d", id) }
 
-// listView is the issues a window's filter lets through.
-func (t *Tracker) listView(w *window) []m.Node {
+// listLoading is a window's list before its issues have been fetched:
+// the heading and the button, which need nothing fetched, and a loader
+// where the rows will be. The rows replace what is in the card.
+func (t *Tracker) listLoading(w *window) []m.Node {
 	return []m.Node{
 		m.Row(
 			heading(w.filter.Label()).With(m.Grow(1)),
 			ui.Button(newButton, "New issue"),
 		).With(m.AlignItems(m.Center), m.Gap(12)),
-		card(t.rows(w.filter, nobody)...).Named(listNode),
+		card(loadingRows(3)...).Named(listNode),
 	}
+}
+
+// issueLoading is an issue whose title is known and nothing else yet.
+func issueLoading(title string) []m.Node {
+	return []m.Node{
+		ui.QuietButton(backButton, "← All issues"),
+		heading(title),
+		card(loadingRows(2)...),
+	}
+}
+
+// The grey a loader's bars are drawn in.
+const waiting m.Color = "#e4e6e3"
+
+// loadingRows is so many rows with bars where their words will be, which
+// fade and return for as long as they are shown. The browser runs the
+// animation; the server sends it once.
+func loadingRows(count int) []m.Node {
+	bar := func(width float64) m.Node {
+		pulse := m.Animation(900, m.Forever, m.Alternate).At(100, m.Opacity(0.35)).Attr()
+		return m.Box().With(m.Width(m.Percent(width)), m.Height(m.Px(12)), m.CornerRadius(6), m.Background(waiting), pulse)
+	}
+	rows := make([]m.Node, count)
+	for index := range rows {
+		rows[index] = m.Column(bar(float64(52-index*9)), bar(28)).
+			With(m.Gap(8), m.Padding(14, 16), m.Label("Loading"))
+	}
+	return rows
 }
 
 // nobody is the number of no issue: a list in which none is new.
