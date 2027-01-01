@@ -1,6 +1,7 @@
 //! Runs an app's WebAssembly component on its own thread.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -288,6 +289,8 @@ struct Limits {
     inner: StoreLimits,
     /// The bytes of memory the app has.
     memory: usize,
+    /// The same, for the thread that makes its copy on better code.
+    seen: Arc<AtomicUsize>,
 }
 
 impl wasmtime::ResourceLimiter for Limits {
@@ -300,6 +303,7 @@ impl wasmtime::ResourceLimiter for Limits {
         let allowed = self.inner.memory_growing(current, desired, maximum)?;
         if allowed {
             self.memory += desired.saturating_sub(current);
+            self.seen.store(self.memory, Ordering::Relaxed);
         }
         Ok(allowed)
     }
@@ -415,6 +419,8 @@ enum Input {
     Nudge,
     /// Start or stop profiling.
     Profile(bool),
+    /// A copy of the app on better code, waiting to be given its state.
+    Better(Box<Standby>),
 }
 
 /// A running app. Dropping this ends it.
@@ -527,6 +533,7 @@ fn start_with(
     (debug, profile, repeatable): (bool, bool, bool),
 ) -> AppHandle {
     let (inputs, queue) = channel();
+    let better = inputs.clone();
     let (commands, told) = channel();
     let run = move || {
         let host: Host = Box::new(host);
@@ -536,7 +543,7 @@ fn start_with(
             (None, false) => Inputs::live(),
         };
         let debugger = debug.then(|| crate::debug::Debugger::new(told));
-        let mut app = match RunningApp::load(&bytes, host, answers, debugger) {
+        let mut app = match RunningApp::load(&bytes, host, answers, debugger, Some(better)) {
             Ok(app) => app,
             Err((host, error)) => return host.update(AppUpdate::Stopped(error)),
         };
@@ -600,6 +607,10 @@ fn start_with(
                 }
                 Input::Profile(on) => {
                     app.profile(on);
+                    Ok(())
+                }
+                Input::Better(standby) => {
+                    app.move_to(*standby);
                     Ok(())
                 }
                 Input::TellSession => {
@@ -670,7 +681,8 @@ pub fn render(
     let collected = Arc::new(Mutex::new(Seen::default()));
     let host: Host = Box::new(Collect(collected.clone()));
     let recording = Inputs::Recording(Recording::default());
-    let mut app = RunningApp::load(bytes, host, recording, None).map_err(|(_, error)| error)?;
+    let mut app =
+        RunningApp::load(bytes, host, recording, None, None).map_err(|(_, error)| error)?;
     app.call(Call::Init(url))?;
     let mut answers = Vec::new();
     loop {
@@ -745,6 +757,10 @@ pub(crate) struct State {
     /// How many ticks of the clock an app being debugged has run for in
     /// the call it is in.
     pub(crate) debug_ticks: u64,
+    /// The output streams the app has opened, in order, and how many it
+    /// has closed again: what it takes to open them for it elsewhere.
+    streams: Vec<u32>,
+    streams_closed: usize,
 }
 
 #[derive(Default)]
@@ -754,6 +770,36 @@ struct Replaying {
 }
 
 impl State {
+    fn new(host: Host, answers: Inputs) -> Self {
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(MAX_MEMORY)
+            .instances(64)
+            .memories(64)
+            .tables(64)
+            .trap_on_grow_failure(true)
+            .build();
+        Self {
+            calls: Calls::new(),
+            host,
+            limits: Limits {
+                inner: limits,
+                memory: 0,
+                seen: Arc::default(),
+            },
+            call_began: Instant::now(),
+            profiler: None,
+            started: Instant::now(),
+            answers,
+            replayed: VecDeque::new(),
+            session: None,
+            given: Step::new(Heard::Start),
+            replaying: None,
+            debug_ticks: 0,
+            streams: Vec::new(),
+            streams_closed: 0,
+        }
+    }
+
     /// Passes on something the app said, unless it is saying too much.
     fn say(&mut self, voice: Voice, text: &str) {
         let lines = self.calls.say(self.started.elapsed(), voice, text);
@@ -783,6 +829,7 @@ impl State {
 struct RunningApp {
     store: Store<State>,
     app: bindings::App,
+    instance: wasmtime::component::Instance,
     /// What holds the app where it is, if it is being debugged.
     debugger: Option<crate::debug::Debugger>,
     /// The app's code, which a profile is made against.
@@ -827,40 +874,185 @@ fn compilers() -> &'static crate::code::Compilers {
     })
 }
 
+/// Has the app looked in on at every tick of the clock.
+fn stop_when_overdue(store: &mut Store<State>) {
+    store.epoch_deadline_callback(|mut state| {
+        if state.data().call_began.elapsed() >= TIME_PER_CALL {
+            return Err(wasmtime::Trap::Interrupt.into());
+        }
+        if let Some(mut profiler) = state.data_mut().profiler.take() {
+            profiler.sample(&state);
+            state.data_mut().profiler = Some(profiler);
+        }
+        Ok(wasmtime::UpdateDeadline::Continue(1))
+    });
+}
+
+/// What an app is given to run with.
+fn linker(store: &mut Store<State>, component: &Component) -> wasmtime::Result<Linker<State>> {
+    let mut linker = Linker::<State>::new(component.engine());
+    bindings::App::add_to_linker::<_, HasSelf<State>>(&mut linker, |state| state)?;
+    add_random(&mut linker, component)?;
+    add_elapsed_time(&mut linker, component)?;
+    add_output(&mut linker, component)?;
+    refuse_everything_else(&mut linker, store, component)?;
+    Ok(linker)
+}
+
+/// A copy of an app on better code, made while the app runs on the quick
+/// compiler's. It has been instantiated and told nothing: what it holds is
+/// written over with the running app's state.
+struct Standby {
+    store: Store<State>,
+    app: bindings::App,
+    instance: wasmtime::component::Instance,
+    component: Component,
+    globals: u32,
+}
+
+impl Standby {
+    /// Runs on the thread that compiled the code, so that the app is not
+    /// held up by it.
+    fn new(component: Component, globals: u32) -> wasmtime::Result<Self> {
+        // Nobody hears what it says, and what it is given while it is made
+        // comes from nowhere the app's own answers do.
+        let nobody: Host = Box::new(|_: AppUpdate| {});
+        let mut store = Store::new(component.engine(), State::new(nobody, Inputs::live()));
+        store.limiter(|state| &mut state.limits);
+        stop_when_overdue(&mut store);
+        store.set_fuel(FUEL_PER_CALL)?;
+        store.set_epoch_deadline(1);
+        let linker = linker(&mut store, &component)?;
+        let (app, instance) = finish(async {
+            let instance = linker.instantiate_async(&mut store, &component).await?;
+            wasmtime::error::Ok((bindings::App::new(&mut store, &instance)?, instance))
+        })?;
+        Ok(Self {
+            store,
+            app,
+            instance,
+            component,
+            globals,
+        })
+    }
+
+    /// Has `size` bytes of memory ready for the app's state.
+    fn prepare(&mut self, size: usize) -> wasmtime::Result<()> {
+        // For the experiment: what this is worth.
+        if std::env::var_os("CAMBRIAN_MOVE_UNPREPARED").is_some() {
+            return Ok(());
+        }
+        let prepare = self
+            .instance
+            .get_typed_func::<(u32,), ()>(&mut self.store, crate::movable::PREPARE)?;
+        finish(prepare.call_async(&mut self.store, (size as u32,)))
+    }
+
+    /// Takes over the state of `from`, which is not in a call. If this
+    /// fails, `from` is as it was but for 8 bytes of its memory, which
+    /// are put back.
+    fn take(&mut self, from: &mut RunningApp) -> wasmtime::Result<usize> {
+        use crate::movable::{GET, OPEN, READ, SET, WRITE};
+        // The streams it holds, by the numbers it knows them by. Those
+        // are given out in order as long as none has been given back.
+        let (theirs, ours) = (from.store.data(), self.store.data());
+        let held = match theirs.streams_closed {
+            closed if closed == theirs.streams.len() => &[][..],
+            0 => &theirs.streams[..],
+            _ => wasmtime::bail!("some of its streams are closed and some are not"),
+        };
+        let missing = match held.strip_prefix(&ours.streams[..]) {
+            _ if held.is_empty() => Vec::new(),
+            Some(missing) if ours.streams_closed == 0 => missing.to_vec(),
+            _ => wasmtime::bail!("its copy opened other streams"),
+        };
+        from.store.set_fuel(FUEL_PER_CALL)?;
+        self.store.set_fuel(FUEL_PER_CALL)?;
+        from.store.data_mut().call_began = Instant::now();
+        self.store.data_mut().call_began = Instant::now();
+        let (theirs, ours) = (&mut from.store, &mut self.store);
+        let get = from
+            .instance
+            .get_typed_func::<(u32,), (u64,)>(&mut *theirs, GET)?;
+        let put_back = from
+            .instance
+            .get_typed_func::<(u32, u64), ()>(&mut *theirs, SET)?;
+        let set = self
+            .instance
+            .get_typed_func::<(u32, u64), ()>(&mut *ours, SET)?;
+        let read = from
+            .instance
+            .get_typed_func::<(), (wasmtime::component::WasmList<u8>,)>(&mut *theirs, READ)?;
+        let open = self
+            .instance
+            .get_typed_func::<(u32,), ()>(&mut *ours, OPEN)?;
+        finish(async {
+            for stream in missing {
+                open.call_async(&mut *ours, (stream,)).await?;
+            }
+            let (memory,) = read.call_async(&mut *theirs, ()).await?;
+            let moved = async {
+                let bytes = memory.as_le_slice(&*theirs);
+                let write = self
+                    .instance
+                    .get_typed_func::<(&[u8],), ()>(&mut *ours, WRITE)?;
+                write.call_async(&mut *ours, (bytes,)).await?;
+                wasmtime::error::Ok(bytes.len())
+            }
+            .await;
+            // One past the last global are the 8 bytes set aside.
+            let (aside,) = get.call_async(&mut *theirs, (self.globals,)).await?;
+            put_back
+                .call_async(&mut *theirs, (self.globals, aside))
+                .await?;
+            let moved = moved?;
+            set.call_async(&mut *ours, (self.globals, aside)).await?;
+            for global in 0..self.globals {
+                let (bits,) = get.call_async(&mut *theirs, (global,)).await?;
+                set.call_async(&mut *ours, (global, bits)).await?;
+            }
+            Ok(moved)
+        })
+    }
+}
+
 impl RunningApp {
+    /// Carries on with the app in `standby`, which is given all this one
+    /// holds. Where that cannot be done the app stays on the code it has.
+    fn move_to(&mut self, mut standby: Standby) {
+        let state = self.store.data();
+        if state.profiler.is_some() || self.debugger.is_some() {
+            return;
+        }
+        let began = Instant::now();
+        let Ok(moved) = standby.take(self) else {
+            return;
+        };
+        // What is not the app's own memory is the browser's record of it,
+        // which goes on as it is.
+        std::mem::swap(self.store.data_mut(), standby.store.data_mut());
+        self.app = standby.app;
+        self.instance = standby.instance;
+        self.component = standby.component;
+        let before = std::mem::replace(&mut self.store, standby.store);
+        let took = began.elapsed().as_micros();
+        self.store.data().host.update(AppUpdate::Notice(format!(
+            "The app was moved to faster code: {moved} bytes in {took} microseconds."
+        )));
+        drop(before);
+    }
+
     fn load(
         bytes: &[u8],
         host: Host,
         answers: Inputs,
         debugger: Option<crate::debug::Debugger>,
+        better: Option<Sender<Input>>,
     ) -> Result<Self, (Host, String)> {
         if let Some(warning) = large_warning(bytes.len()) {
             host.update(AppUpdate::Said(Voice::Warn, warning));
         }
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(MAX_MEMORY)
-            .instances(64)
-            .memories(64)
-            .tables(64)
-            .trap_on_grow_failure(true)
-            .build();
-        let state = State {
-            calls: Calls::new(),
-            host,
-            limits: Limits {
-                inner: limits,
-                memory: 0,
-            },
-            call_began: Instant::now(),
-            profiler: None,
-            started: Instant::now(),
-            answers,
-            replayed: VecDeque::new(),
-            session: None,
-            given: Step::new(Heard::Start),
-            replaying: None,
-            debug_ticks: 0,
-        };
+        let state = State::new(host, answers);
         // Which compiler made the app decides which engine it runs on. An
         // app to be debugged is compiled for that every time: its code is
         // slower, and is not what is kept for the next visit.
@@ -871,7 +1063,22 @@ impl RunningApp {
                 Component::from_binary(engine, bytes)
                     .map(|component| (engine, component, crate::code::Compiled::ForDebugging))
             }
-            None => crate::code::component(compilers(), bytes),
+            None => {
+                let memory = state.limits.seen.clone();
+                let better = better.map(|inputs| -> crate::code::Better {
+                    Box::new(move |component, globals| {
+                        if let Ok(mut standby) = Standby::new(component, globals) {
+                            // What the app grows by from here on is small.
+                            if standby.prepare(memory.load(Ordering::Relaxed)).is_err() {
+                                return;
+                            }
+                            // An app that has ended needs none.
+                            let _ = inputs.send(Input::Better(Box::new(standby)));
+                        }
+                    })
+                });
+                crate::code::component(compilers(), bytes, better)
+            }
         };
         let mut startup = Startup {
             size: bytes.len() as u64,
@@ -902,26 +1109,12 @@ impl RunningApp {
             // if the call it is in has gone on too long, and to note where
             // it is if it is being profiled. The clock's ticks are not
             // counted, because they come faster while any app is profiled.
-            store.epoch_deadline_callback(|mut state| {
-                if state.data().call_began.elapsed() >= TIME_PER_CALL {
-                    return Err(wasmtime::Trap::Interrupt.into());
-                }
-                if let Some(mut profiler) = state.data_mut().profiler.take() {
-                    profiler.sample(&state);
-                    state.data_mut().profiler = Some(profiler);
-                }
-                Ok(wasmtime::UpdateDeadline::Continue(1))
-            });
+            stop_when_overdue(&mut store);
         }
 
         let prepared = (|| -> wasmtime::Result<_> {
             let (_, component) = compiled?;
-            let mut linker = Linker::<State>::new(engine);
-            bindings::App::add_to_linker::<_, HasSelf<State>>(&mut linker, |state| state)?;
-            add_random(&mut linker, &component)?;
-            add_elapsed_time(&mut linker, &component)?;
-            add_output(&mut linker, &component)?;
-            refuse_everything_else(&mut linker, &mut store, &component)?;
+            let linker = linker(&mut store, &component)?;
             Ok((component, linker))
         })();
         let (component, linker) = match prepared {
@@ -936,18 +1129,20 @@ impl RunningApp {
         let _ = store.set_fuel(FUEL_PER_CALL);
         store.data_mut().call_began = Instant::now();
         store.set_epoch_deadline(1);
-        let app = finish(bindings::App::instantiate_async(
-            &mut store, &component, &linker,
-        ));
+        let app = finish(async {
+            let instance = linker.instantiate_async(&mut store, &component).await?;
+            Ok((bindings::App::new(&mut store, &instance)?, instance))
+        });
         startup.start = store.data().call_began.elapsed().as_micros() as u64;
         store.data_mut().finish_lines();
         if app.is_ok() {
             store.data().host.update(AppUpdate::Started(startup));
         }
         match app {
-            Ok(app) => Ok(Self {
+            Ok((app, instance)) => Ok(Self {
                 store,
                 app,
+                instance,
                 debugger: debugger.filter(|_| debugging),
                 component,
             }),
@@ -1218,15 +1413,21 @@ fn add_output(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
         if let Some(name) = import_named(component, interface) {
             linker
                 .instance(&name)?
-                .func_wrap(function, move |_: Store<'_>, ()| {
+                .func_wrap(function, move |mut store: Store<'_>, ()| {
+                    store.data_mut().streams.push(stream);
                     Ok((Resource::<Stream>::new_own(stream),))
                 })?;
         }
     }
     let mut linker = linker.instance(&streams)?;
-    linker.resource("output-stream", ResourceType::host::<Stream>(), |_, _| {
-        Ok(())
-    })?;
+    linker.resource(
+        "output-stream",
+        ResourceType::host::<Stream>(),
+        |mut store, _| {
+            store.data_mut().streams_closed += 1;
+            Ok(())
+        },
+    )?;
     let done = |results: &mut [Val]| results[0] = Val::Result(Ok(None));
     let write = move |mut store: Store<'_>,
                       _: wasmtime::component::types::ComponentFunc,

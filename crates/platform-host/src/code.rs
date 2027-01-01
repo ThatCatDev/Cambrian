@@ -19,7 +19,8 @@
 //! compiled code apart and only ever hands it to that origin's process, so
 //! what a process is given was made by a process of its own origin.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
@@ -47,6 +48,22 @@ static QUICK_FROM_NOW: AtomicUsize = AtomicUsize::new(QUICK_FROM);
 /// none to always use it, `usize::MAX` never to.
 pub fn start_quickly_from(size: usize) {
     QUICK_FROM_NOW.store(size, Ordering::Relaxed);
+}
+
+static MOVE: AtomicBool = AtomicBool::new(false);
+
+/// An experiment (docs/experiments/moving-to-better-code): whether an app
+/// started on quickly compiled code is moved to the better code when that
+/// is ready, and not only started on it the next time. Off unless this or
+/// `CAMBRIAN_MOVE=1` turns it on.
+pub fn move_running_apps(on: bool) {
+    MOVE.store(on, Ordering::Relaxed);
+}
+
+fn moves() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    MOVE.load(Ordering::Relaxed)
+        || *ASKED.get_or_init(|| std::env::var_os("CAMBRIAN_MOVE").is_some_and(|on| on == "1"))
 }
 
 pub fn key(app: &[u8]) -> Key {
@@ -83,6 +100,9 @@ pub(crate) struct Compilers {
     pub best: Engine,
 }
 
+/// Takes the better code for a running app, and how many globals it has.
+pub(crate) type Better = Box<dyn FnOnce(Component, u32) + Send>;
+
 /// How an app's code came to be ready to run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Compiled {
@@ -105,9 +125,14 @@ pub enum Compiled {
 /// start, with the better code made on another thread. Either way the
 /// better code is passed on to be kept: a large app runs on the quick code
 /// this once, and on the better code every time after.
+///
+/// `better` is what is done with a large app's better code, if running
+/// apps are moved to it. The app's two compiles are then of the app with
+/// its state opened up ([`crate::movable`]).
 pub(crate) fn component(
     compilers: &'static Compilers,
     app: &[u8],
+    better: Option<Better>,
 ) -> wasmtime::Result<(&'static Engine, Component, Compiled)> {
     let key = key(app);
     let offered = {
@@ -132,16 +157,28 @@ pub(crate) fn component(
     if app.len() < QUICK_FROM_NOW.load(Ordering::Relaxed) {
         return thoroughly();
     }
-    let Ok(quick) = Component::from_binary(&compilers.fast, app) else {
+    let opened = better
+        .filter(|_| moves())
+        .and_then(|better| Some((crate::movable::movable(app).ok()?, better)));
+    let (app, better) = match opened {
+        Some(((app, globals), better)) => (Cow::Owned(app), Some((globals, better))),
+        None => (Cow::Borrowed(app), None),
+    };
+    let Ok(quick) = Component::from_binary(&compilers.fast, &app) else {
         // What the quick compiler cannot take, the other may; and if the
         // app is not an app at all, its error is the one worth showing.
         return thoroughly();
     };
-    if COMPILED.get().is_some() {
-        let app = app.to_vec();
-        let better = move || {
+    if COMPILED.get().is_some() || better.is_some() {
+        let app = app.into_owned();
+        let compile = move || {
             match Component::from_binary(&compilers.best, &app) {
-                Ok(component) => keep(key, &component),
+                Ok(component) => {
+                    if let Some((globals, better)) = better {
+                        better(component.clone(), globals);
+                    }
+                    keep(key, &component);
+                }
                 // Nothing to keep, said so that nobody waits for it.
                 Err(_) => nothing_to_keep(key),
             }
@@ -150,7 +187,7 @@ pub(crate) fn component(
         drop(
             std::thread::Builder::new()
                 .name("app-compile".into())
-                .spawn(better),
+                .spawn(compile),
         );
     }
     Ok((&compilers.fast, quick, Compiled::Quickly))
@@ -158,12 +195,9 @@ pub(crate) fn component(
 
 /// Passes the better compiler's code for an app on to be kept.
 fn keep(key: Key, component: &Component) {
+    let Some(keep) = COMPILED.get() else { return };
     match component.serialize() {
-        Ok(code) if code.len() <= MAX_SIZE => {
-            if let Some(keep) = COMPILED.get() {
-                keep(key, code);
-            }
-        }
+        Ok(code) if code.len() <= MAX_SIZE => keep(key, code),
         _ => nothing_to_keep(key),
     }
 }

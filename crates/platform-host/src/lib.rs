@@ -15,6 +15,7 @@ mod debug;
 pub mod headless;
 pub mod ipc;
 mod island;
+pub mod movable;
 pub mod process;
 mod profile;
 pub mod replay;
