@@ -30,7 +30,7 @@ use wasmtime::component::Component;
 pub type Key = [u8; 32];
 
 /// How much compiled code for one app is worth keeping.
-pub const MAX_SIZE: usize = 64 << 20;
+pub const MAX_SIZE: usize = 1 << 30;
 
 /// How many apps' compiled code is held waiting for the apps to start.
 const MAX_WAITING: usize = 16;

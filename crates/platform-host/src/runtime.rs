@@ -51,8 +51,22 @@ const MAX_LINE: usize = 4096;
 const MAX_LINES_PER_SECOND: u32 = 400;
 /// The most frames of a crashed app's stack that are passed on.
 const MAX_FRAMES: usize = 64;
-/// The largest component accepted.
-pub const MAX_COMPONENT_SIZE: usize = 64 << 20;
+/// An app larger than this is loaded all the same, with a warning in the
+/// console: it is slow to download and to start, and is held in memory
+/// whole.
+pub const LARGE_COMPONENT: usize = 64 << 20;
+
+/// What the console says of an app of `size` bytes, if it is a large one.
+fn large_warning(size: usize) -> Option<String> {
+    (size > LARGE_COMPONENT).then(|| {
+        format!(
+            "This app is {} MiB. One over {} MiB is slow to download and to start: \
+             nothing of it runs until all of it has arrived and been compiled.",
+            size >> 20,
+            LARGE_COMPONENT >> 20
+        )
+    })
+}
 
 /// What a running app tells whoever started it.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -902,8 +916,8 @@ impl RunningApp {
         answers: Inputs,
         debugger: Option<crate::debug::Debugger>,
     ) -> Result<Self, (Host, String)> {
-        if bytes.len() > MAX_COMPONENT_SIZE {
-            return Err((host, "The app is too large.".into()));
+        if let Some(warning) = large_warning(bytes.len()) {
+            host.update(AppUpdate::Said(Voice::Warn, warning));
         }
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
@@ -1653,6 +1667,13 @@ impl storage::Host for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_app_is_warned_of_and_not_refused() {
+        assert_eq!(large_warning(LARGE_COMPONENT), None);
+        let warning = large_warning(300 << 20).unwrap();
+        assert!(warning.starts_with("This app is 300 MiB."), "{warning}");
+    }
 
     #[test]
     fn a_path_into_the_language_s_own_library_is_cut_short() {

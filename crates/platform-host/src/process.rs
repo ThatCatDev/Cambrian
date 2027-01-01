@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use crate::document::{Reader, Start};
 use crate::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_response, encode_request, encode_update,
-    read_message, write_message,
+    read_message, write_long,
 };
 use crate::island::{Islands, keep_event};
 use crate::storage::Storage;
@@ -73,7 +73,7 @@ struct Host {
 impl Host {
     fn tell_browser(&self, message: &FromApp, payload: &[u8]) {
         let mut browser = lock(&self.browser);
-        if write_message(&mut *browser, message, payload).is_err() {
+        if write_long(&mut *browser, &FromApp::Part, message, payload).is_err() {
             // The browser is gone; so is the reason to run.
             std::process::exit(0);
         }
@@ -502,14 +502,26 @@ fn serve(socket: UnixStream) -> io::Result<()> {
     // This process has no files: what it compiles, the browser keeps.
     let keeper = browser.clone();
     crate::code::on_compiled(move |key, code| {
-        let _ = write_message(&mut *lock(&keeper), &FromApp::Compiled { key }, &code);
+        let compiled = FromApp::Compiled { key };
+        let _ = write_long(&mut *lock(&keeper), &FromApp::Part, &compiled, &code);
     });
+    // The beginning of a payload too long for one message.
+    let mut begun: Vec<u8> = Vec::new();
     loop {
-        let (message, payload) = read_message::<ToApp>(&mut reader)?;
+        let (message, mut payload) = read_message::<ToApp>(&mut reader)?;
+        if matches!(message, ToApp::Part) {
+            begun.append(&mut payload);
+            continue;
+        }
+        if !begun.is_empty() {
+            begun.append(&mut payload);
+            payload = std::mem::take(&mut begun);
+        }
         // The document this message is about, taken out while it is dealt
         // with and put back if there is more to come for it.
         let mut about = None;
         match message {
+            ToApp::Part => {}
             ToApp::Code { key } => crate::code::offer(key, payload),
             ToApp::Storage => {
                 if let Some(stored) = Storage::decode(&payload) {

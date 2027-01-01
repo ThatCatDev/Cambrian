@@ -9,8 +9,9 @@ use std::time::Duration;
 use platform_host::document::Format;
 use platform_render::network::{Asked, ExchangeId, Initiator, NetworkLog, Recorded};
 
-/// The largest app that will be downloaded.
-const MAX_APP_SIZE: u64 = 64 << 20;
+/// An app may be any size: what it is made of is not the browser's to
+/// ration. What bounds it is the memory of the machine.
+const ANY_SIZE: u64 = u64::MAX;
 
 pub enum Content {
     /// Not an app, or not reachable: the web engine loads it and shows what it finds,
@@ -87,9 +88,10 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
     if platform(&head).is_none() {
         return Ok(Content::Page);
     }
-    // A document may go on arriving for as long as its server likes, so
-    // only its beginning is timed. Whoever passes it on notices a server
-    // that has gone quiet.
+    // A document may go on arriving for as long as its server likes, and
+    // an app may be large and the network slow, so only the beginning of
+    // either is timed. Whoever passes a document on notices a server that
+    // has gone quiet.
     let patient: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -97,11 +99,7 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
         .http_status_as_error(false)
         .build()
         .into();
-    let agent = match platform(&head) {
-        Some(Platform::Document(_)) => &patient,
-        _ => &agent,
-    };
-    let (id, response) = ask(agent, "GET", url, Initiator::Navigation, log)?;
+    let (id, response) = ask(&patient, "GET", url, Initiator::Navigation, log)?;
     let Some(platform) = platform(&response) else {
         // Not what the probe said: the web engine asks again and shows what it gets.
         log.finished(id);
@@ -110,7 +108,7 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
     let body = response.into_body().into_with_config();
     Ok(match platform {
         Platform::App => {
-            let reader = body.limit(MAX_APP_SIZE).reader();
+            let reader = body.limit(ANY_SIZE).reader();
             let mut bytes = Vec::new();
             Recorded::new(reader, log.clone(), id).read_to_end(&mut bytes)?;
             Content::App(bytes)
@@ -127,8 +125,10 @@ fn fetch_app(url: &str, log: &NetworkLog) -> Result<Content, ureq::Error> {
 /// Downloads the component at `url`, for a document that names it as its
 /// app. Blocks. It has to be served as one.
 pub fn component(url: &str, log: &NetworkLog) -> Result<Vec<u8>, String> {
+    // Only the beginning is timed: an app may be large and the network slow.
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
         .max_redirects(5)
         .http_status_as_error(false)
         .build()
@@ -144,7 +144,7 @@ pub fn component(url: &str, log: &NetworkLog) -> Result<Vec<u8>, String> {
     }
     let body = response.into_body().into_with_config();
     let mut bytes = Vec::new();
-    Recorded::new(body.limit(MAX_APP_SIZE).reader(), log.clone(), id)
+    Recorded::new(body.limit(ANY_SIZE).reader(), log.clone(), id)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     Ok(bytes)

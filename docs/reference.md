@@ -172,6 +172,7 @@ The browser decides what a page is by the media type its server sends, not by th
 | Nodes in a live page | 50,000 |
 | Nesting that is drawn | 48 deep |
 | Islands in a document | 16, none inside another |
+| An app's size | None. Over 64 MiB, a warning in the Console |
 | An app's memory | 256 MiB |
 | One call into an app | A few seconds |
 | An origin's store | 5 MiB |

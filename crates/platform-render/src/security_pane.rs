@@ -10,7 +10,7 @@
 
 use design::{Glyph, Icon, Tone, space};
 use gpui::{Context, Div, div, prelude::*, px};
-use platform_host::{FUEL_PER_CALL, MAX_COMPONENT_SIZE, MAX_MEMORY, MAX_NODES, TIME_PER_CALL};
+use platform_host::{FUEL_PER_CALL, MAX_MEMORY, MAX_NODES, TIME_PER_CALL};
 
 use crate::devtools::{DevTools, shorten};
 use crate::faults::Confinement;
@@ -115,18 +115,6 @@ pub(crate) fn limits(counted: &Counted) -> Vec<Limit> {
                 None => "the app has not been called yet".to_owned(),
             },
         ));
-        if let Some(startup) = &measures.startup {
-            limits.push(Limit::new(
-                "the app's size",
-                startup.size as f64,
-                MAX_COMPONENT_SIZE as f64,
-                format!(
-                    "{} of the {} an app may be",
-                    size(startup.size),
-                    size(MAX_COMPONENT_SIZE as u64)
-                ),
-            ));
-        }
     }
     limits.push(Limit::new(
         "nodes",

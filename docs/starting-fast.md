@@ -53,7 +53,7 @@ What follows from that:
 - **A short visit still leaves code behind.** A process whose apps have all closed is given up to ten seconds to finish compiling.
 - **One origin's code is never given to another.** Machine code cannot be checked the way WebAssembly can, so what keeps this safe is that compiled code only ever goes back to a process of the origin whose process made it. [Security](security.md) has the gap that remains.
 - **A new browser build compiles afresh.** Code made by another build of the compiler is refused.
-- Up to 64 apps' code is kept for an origin, and up to 64 MiB for one app.
+- Up to 64 apps' code is kept for an origin: at most 1 GiB for one app and 4 GiB for the origin.
 
 ## How this compares with a JIT
 
@@ -87,11 +87,22 @@ The browser's part is above. These are the author's, in rough order of how much 
 | **Start on first use.** `app counter.wasm start=first-use`. | The app is downloaded and compiled, but runs nothing until something is pressed. A visit that only reads runs no code. |
 | **Wait to render when the page depends on a request.** `cx.wait_to_render()` in the SDK. | The browser keeps showing the page before until there is something to show, not an empty one. |
 
+## How large an app may be
+
+There is no limit. An app of any size is downloaded, however long that takes, and started.
+
+An app over 64 MiB gets a warning in the developer tools' Console, because it pays for its size:
+
+- All of it is held in memory while it is compiled, in the browser and in the app's process.
+- Nothing of it runs until all of it has arrived and been compiled.
+- Its compiled code is kept for the next visit only up to 1 GiB.
+
+What stops a very large app is the machine's memory, not a rule.
+
 ## What is not done
 
-- **Nothing is compiled while an app downloads.** Wasmtime compiles only a whole component, so the compile starts when the last byte has arrived. Download and compile are one after the other, never side by side.
+- **Nothing is compiled while an app downloads.** The format allows it: an app's functions come last in the file and each can be compiled alone, which is how web browsers compile during a download. Wasmtime does not offer it. Its compilers take the whole app at once, so the compile starts when the last byte has arrived. Doing it here would mean keeping a changed copy of Wasmtime's compile step.
 - **Nothing runs before the whole app has arrived.** This is not only Cambrian's limit: a WebAssembly program needs all of itself before it can be started, because any part may call any other. A web browser can compile during the download, but it too waits for the end before running anything.
-- **An app may be at most 64 MiB.** A larger one is not loaded.
 - **A running app is not moved from Winch's code to Cranelift's.**
 - **Starting from a snapshot** of an app that has already run its start-up was tried and is not built in. The README's [Documents](../README.md#documents) section says what was found.
 

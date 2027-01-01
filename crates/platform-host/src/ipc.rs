@@ -7,6 +7,29 @@ use serde::{Deserialize, Serialize};
 
 pub use engine_ipc::{read_message, write_message};
 
+/// The most of a payload that goes in one message. An app, or the code
+/// compiled from one, can be longer than a message may be: it is sent as
+/// pieces ([`ToApp::Part`], [`FromApp::Part`]) before the message it
+/// belongs to, which carries the last of it.
+pub const PIECE: usize = 64 << 20;
+
+/// Writes `message` with `payload`, however long the payload is: what does
+/// not fit in one message goes ahead of it in `part` messages.
+pub fn write_long<T: Serialize>(
+    writer: &mut impl std::io::Write,
+    part: &T,
+    message: &T,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    let mut rest = payload;
+    while rest.len() > PIECE {
+        let (piece, after) = rest.split_at(PIECE);
+        write_message(writer, part, piece)?;
+        rest = after;
+    }
+    write_message(writer, message, rest)
+}
+
 use crate::document::Format;
 use crate::{AppUpdate, Event, NodeId, Request, Response};
 
@@ -30,6 +53,9 @@ pub enum Program {
 /// Browser to app process.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ToApp {
+    /// The payload is the beginning of the next message's payload, which
+    /// is too long for one message ([`PIECE`]).
+    Part,
     /// The origin's store as it stands, sent once before any app starts.
     /// The payload is an encoded [`crate::storage::Storage`].
     Storage,
@@ -105,6 +131,9 @@ pub enum ToApp {
 /// App process to browser.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromApp {
+    /// The payload is the beginning of the next message's payload, which
+    /// is too long for one message ([`PIECE`]).
+    Part,
     /// An app committed changes or stopped. The payload is an encoded
     /// [`AppUpdate`], which can be large.
     Update {
@@ -167,4 +196,45 @@ pub fn encode_update(update: &AppUpdate) -> Vec<u8> {
 /// Decodes an update, or `None` if the bytes are not one.
 pub fn decode_update(bytes: &[u8]) -> Option<AppUpdate> {
     postcard::from_bytes(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payload_too_long_for_one_message_goes_in_pieces_and_arrives_whole() {
+        let payload: Vec<u8> = (0..PIECE * 2 + 3).map(|at| at as u8).collect();
+        let mut sent = Vec::new();
+        let code = ToApp::Code { key: [7; 32] };
+        write_long(&mut sent, &ToApp::Part, &code, &payload).unwrap();
+
+        let mut reader = sent.as_slice();
+        let mut arrived = Vec::new();
+        let mut parts = 0;
+        loop {
+            let (message, mut piece) = read_message::<ToApp>(&mut reader).unwrap();
+            arrived.append(&mut piece);
+            match message {
+                ToApp::Part => parts += 1,
+                ToApp::Code { key } => {
+                    assert_eq!(key, [7; 32]);
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(parts, 2);
+        assert!(arrived == payload);
+        assert!(reader.is_empty());
+    }
+
+    #[test]
+    fn a_short_payload_is_one_message() {
+        let mut sent = Vec::new();
+        write_long(&mut sent, &ToApp::Part, &ToApp::Storage, b"kept").unwrap();
+        let (message, payload) = read_message::<ToApp>(&mut sent.as_slice()).unwrap();
+        assert!(matches!(message, ToApp::Storage));
+        assert_eq!(payload, b"kept");
+    }
 }

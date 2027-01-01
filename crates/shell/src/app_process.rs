@@ -14,7 +14,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use platform_host::document::MAX_ISLANDS;
 use platform_host::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_request, decode_update, encode_response,
-    read_message, write_message,
+    read_message, write_long,
 };
 use platform_host::{AppUpdate, Event, NodeId, code};
 use platform_render::network::{Asked, Initiator, NetworkLog};
@@ -29,6 +29,8 @@ const MAX_REQUESTS_IN_FLIGHT: usize = 32;
 
 /// How many apps' compiled code is kept for one origin.
 const MAX_KEPT_APPS: usize = 64;
+/// How much compiled code is kept for one origin, over all its apps.
+const MAX_KEPT_BYTES: u64 = 4 << 30;
 
 /// How much of a document is handed to its process at a time, in bytes.
 const DOCUMENT_PIECE: usize = 16 << 10;
@@ -438,7 +440,7 @@ impl Process {
 
 impl Link {
     fn send(&self, message: &ToApp, payload: &[u8]) -> io::Result<()> {
-        write_message(&mut *lock(&self.socket), message, payload)
+        write_long(&mut *lock(&self.socket), &ToApp::Part, message, payload)
     }
 
     /// The origin's store and kept code, for the developer tools.
@@ -566,6 +568,17 @@ impl Link {
         if kept >= MAX_KEPT_APPS && !file.exists() {
             return;
         }
+        // Nor with the code of a few very large ones.
+        let held: u64 = std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|file| file.len())
+            .sum();
+        if held + compiled.len() as u64 > MAX_KEPT_BYTES {
+            return;
+        }
         // Written whole or not at all: a half-written file would be offered.
         let arriving = file.with_extension("arriving");
         if std::fs::write(&arriving, compiled).is_ok() {
@@ -656,8 +669,29 @@ impl Link {
     /// comes from a process that runs code from the web: it is decoded
     /// strictly, and a process is taken at its word about nothing.
     fn serve(self: Arc<Self>, mut reader: UnixStream) {
-        while let Ok((message, payload)) = read_message::<FromApp>(&mut reader) {
+        // The beginning of a payload too long for one message. The process
+        // is not trusted to stop: past the most that is ever kept, the
+        // pieces and the message they belong to are dropped.
+        let mut begun: Vec<u8> = Vec::new();
+        let mut too_long = false;
+        while let Ok((message, mut payload)) = read_message::<FromApp>(&mut reader) {
+            if matches!(message, FromApp::Part) {
+                match begun.len() + payload.len() <= code::MAX_SIZE {
+                    true => begun.append(&mut payload),
+                    false => too_long = true,
+                }
+                continue;
+            }
+            if std::mem::take(&mut too_long) {
+                begun = Vec::new();
+                continue;
+            }
+            if !begun.is_empty() {
+                begun.append(&mut payload);
+                payload = std::mem::take(&mut begun);
+            }
             match message {
+                FromApp::Part => {}
                 FromApp::Update { instance } => {
                     let Some(update) = decode_update(&payload) else {
                         break;
