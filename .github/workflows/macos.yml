@@ -1,20 +1,28 @@
-# Runs the tests on macOS, on the same events as tests.yml. It is a workflow of
-# its own so that nothing waits for it: GitHub is often short of macOS
-# machines, and its jobs can be queued for a long time.
+# Runs the tests on macOS and packs the browser for it, on the same events as
+# tests.yml. It is a workflow of its own so that nothing waits for it: GitHub is
+# often short of macOS machines, and its jobs can be queued for a long time.
+# release.yml calls it too, and does not wait for it either.
 name: macOS
 
 on:
   push:
-    branches: [master]
+    branches: [master, claude/tender-goldberg-s2c5si] # TEMPORARY
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version that the browser reports, such as v0.3
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 # A newer push to a pull request replaces the run of the older one.
 concurrency:
-  group: macos-${{ github.ref }}
+  # A release calls this workflow, and then the group is the release's own.
+  group: macos-${{ inputs.version || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -69,3 +77,38 @@ jobs:
       - run: engines/chromium/bundle.sh
       - run: cargo test --locked --no-fail-fast
         working-directory: engines/chromium
+
+  package:
+    name: Package
+    # A pull request is not packed: it builds everything again for release.
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            engines/chromium
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: brew install cmake ninja
+      - run: packaging/package.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Start the package
+        env:
+          VERSION: ${{ inputs.version || 'development build' }}
+        run: |
+          ditto -x -k dist/cambrian-macos-arm64.zip "$RUNNER_TEMP"
+          packaging/smoke.py "$RUNNER_TEMP/Cambrian.app/Contents/MacOS/cambrian" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cambrian-macos
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

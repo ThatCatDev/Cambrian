@@ -3657,6 +3657,12 @@ fn open_window(first: bool, cx: &mut App) {
 }
 
 fn main() {
+    if std::env::args().any(|argument| argument == "--version") {
+        // `packaging/package.sh` names the release it builds.
+        let version = option_env!("CAMBRIAN_VERSION").filter(|version| !version.is_empty());
+        println!("cambrian {}", version.unwrap_or("development build"));
+        return;
+    }
     application()
         .with_assets(design::Assets)
         .run(|cx: &mut App| {

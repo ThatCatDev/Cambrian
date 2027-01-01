@@ -1,0 +1,134 @@
+# Packs what people download for Linux and Windows, and starts each package.
+# release.yml calls it for a release. It also runs on master, and on a pull
+# request that changes how packages are made.
+#
+# The package for macOS is made by macos.yml, which nothing waits for.
+name: Packages
+
+on:
+  push:
+    branches: [master, claude/tender-goldberg-s2c5si] # TEMPORARY
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "engines/chromium/bundle.sh"
+      - "engines/chromium/Cargo.lock"
+      - ".github/workflows/package.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version that the browser reports, such as v0.3
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one.
+concurrency:
+  group: packages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux
+    # The oldest Ubuntu there is a machine for: the browser runs on systems
+    # whose C library is as new as the one it was built with, or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            engines/chromium
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: packaging/package.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cambrian-linux
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  try-linux:
+    name: Start the Linux packages
+    needs: linux
+    # Ubuntu keeps user namespaces from unknown programs here, so this also
+    # shows that Chromium finds its way into its sandbox without them.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version || 'development build' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cambrian-linux
+          path: dist
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y xvfb
+          mesa-vulkan-drivers ./dist/cambrian-linux-x86_64.deb
+      - name: The installed package
+        run: xvfb-run -a packaging/smoke.py /usr/bin/cambrian "$VERSION"
+      # As its README has it.
+      - name: The archive
+        run: |
+          sudo apt-get remove -y cambrian
+          tar -xzf dist/cambrian-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/cambrian"
+          sudo chown root:root chromium/chrome-sandbox
+          sudo chmod 4755 chromium/chrome-sandbox
+          xvfb-run -a "$GITHUB_WORKSPACE/packaging/smoke.py" ./cambrian "$VERSION"
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      CEF_PATH: ${{ github.workspace }}/../cef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            engines/chromium
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CEF_PATH }}
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engines/chromium/Cargo.lock') }}
+      - run: choco install ninja --no-progress -y
+      - run: packaging/package.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Start the package
+        env:
+          VERSION: ${{ inputs.version || 'development build' }}
+        run: |
+          unzip -q dist/cambrian-windows-x86_64.zip -d "$RUNNER_TEMP"
+          python packaging/smoke.py "$RUNNER_TEMP/cambrian/cambrian.exe" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cambrian-windows
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

@@ -7,16 +7,19 @@ name: Tests
 
 on:
   push:
-    branches: [master]
+    branches: [master, claude/tender-goldberg-s2c5si] # TEMPORARY
   pull_request:
   workflow_dispatch:
+  # release.yml runs the tests before it publishes.
+  workflow_call:
 
 permissions:
   contents: read
 
 # A newer push to a pull request replaces the run of the older one.
 concurrency:
-  group: tests-${{ github.ref }}
+  # A release runs them apart from those of the branch it is made from.
+  group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -37,6 +40,8 @@ jobs:
       - name: Formatting of the page for other browsers
         run: cargo fmt --all --check
         working-directory: web
+      # What the browser's window is built with on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   web:
@@ -72,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo test --workspace --locked --no-fail-fast
 
   engine:

@@ -2,3 +2,8 @@
 # build scripts at it without changing the system-wide `xcode-select` setting.
 [env]
 DEVELOPER_DIR = { value = "/Applications/Xcode.app/Contents/Developer", force = false }
+
+# Microsoft's C library goes into the programs, so that they run on a Windows
+# without its installer, and as Chromium's library is built.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
