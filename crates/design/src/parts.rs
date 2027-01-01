@@ -332,6 +332,7 @@ pub struct Button {
     hovered: bool,
     on_click: Option<OnClick>,
     selected: bool,
+    chooses: bool,
 }
 
 impl Button {
@@ -342,6 +343,7 @@ impl Button {
             label: label.into(),
             theme,
             selected: false,
+            chooses: false,
             weight: Weight::Plain,
             icon: None,
             enabled: true,
@@ -388,6 +390,14 @@ impl Button {
     /// Whether what it switches is on.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Marks it as opening a list to choose from: its words are what is
+    /// chosen now, and a chevron follows them. What has more than two
+    /// choices is chosen this way, never by pressing through them.
+    pub fn chooses(mut self) -> Self {
+        self.chooses = true;
         self
     }
 
@@ -452,6 +462,9 @@ impl Button {
                 button.child(Glyph::new(icon, ink).small())
             })
             .child(self.label)
+            .when(self.chooses, |button| {
+                button.child(Glyph::new(Icon::ChevronDown, ink).small())
+            })
             .when_some(
                 self.on_click.filter(|_| self.enabled),
                 |button, on_click| button.on_click(on_click),
@@ -843,6 +856,7 @@ pub struct MenuRow {
     theme: Theme,
     enabled: bool,
     hovered: bool,
+    chosen: Option<bool>,
     on_click: Option<OnClick>,
 }
 
@@ -855,8 +869,17 @@ impl MenuRow {
             theme,
             enabled: true,
             hovered: false,
+            chosen: None,
             on_click: None,
         }
+    }
+
+    /// Makes it one of a list to choose from, and says whether it is the
+    /// one chosen: that one has a tick before it, and the others the room
+    /// for one, so the words line up.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = Some(chosen);
+        self
     }
 
     /// The keys that do the same, shown at the end of the row.
@@ -901,7 +924,25 @@ impl MenuRow {
             .text_color(if self.enabled { theme.text } else { theme.off })
             .when(self.enabled && self.hovered, |row| row.bg(theme.hover))
             .when(self.enabled, |row| row.hover(|style| style.bg(theme.hover)))
-            .child(self.label)
+            .child(match self.chosen {
+                None => self.label.into_any_element(),
+                Some(chosen) => div()
+                    .flex()
+                    .items_center()
+                    .gap(space::BASE)
+                    .child(
+                        Glyph::new(
+                            Icon::Check,
+                            match chosen {
+                                true => theme.accent,
+                                false => gpui::transparent_black().into(),
+                            },
+                        )
+                        .small(),
+                    )
+                    .child(self.label)
+                    .into_any_element(),
+            })
             .when_some(self.keys, |row, keys| {
                 row.child(
                     div()

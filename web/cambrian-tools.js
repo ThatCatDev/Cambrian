@@ -243,13 +243,17 @@ class Tools {
   strip() {
     const strip = make('div', 'cambrian-tools-strip');
     const { speed, speeds } = this.page.faults();
-    const choice = (name, label) => {
-      const button = make('button', 'cambrian-tools-tab', label);
-      button.setAttribute('aria-pressed', String((speed ?? '') === name));
-      button.addEventListener('click', () => this.page.setSpeed(name));
-      return button;
-    };
-    strip.append(choice('', 'Full speed'), ...speeds.map(({ name, label }) => choice(name, label)));
+    // One of several is chosen from a list, not by pressing through them.
+    const choice = make('select');
+    choice.setAttribute('aria-label', 'The network the page is held to');
+    for (const { name, label } of [{ name: '', label: 'Full speed' }, ...speeds]) {
+      const option = make('option', null, label);
+      option.value = name;
+      choice.append(option);
+    }
+    choice.value = speed ?? '';
+    choice.addEventListener('change', () => this.page.setSpeed(choice.value));
+    strip.append(choice);
     if (speed) strip.append(make('span', 'cambrian-tools-faint', 'applies to what is fetched from now on'));
     const save = make('button', 'cambrian-tools-tab', 'Save as HAR');
     save.addEventListener('click', () => {
