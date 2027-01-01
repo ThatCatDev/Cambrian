@@ -1242,6 +1242,39 @@ fn menus(look: Theme, frame: Theme, page: Rgba) -> Vec<AnyElement> {
         ),
         specimen(
             frame,
+            "One of several",
+            "What has more than two choices is a button that names the one chosen and opens a list of them all, the chosen one ticked. It is never a button that goes to the next on each press: nobody can see what the next is, or how many there are.",
+            on(page, look, frame).items_start().children([
+                Button::new("speed-shut", "Full speed", look)
+                    .weight(Weight::Quiet)
+                    .chooses()
+                    .into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(space::TIGHT)
+                    .child(
+                        Button::new("speed-open", "Slow 4G", look)
+                            .weight(Weight::Quiet)
+                            .selected(true)
+                            .chooses(),
+                    )
+                    .child(
+                        panel(look)
+                            .w(px(168.0))
+                            .py(space::TIGHT)
+                            .child(MenuRow::new("full", "Full speed", look).chosen(false))
+                            .child(rule(look).my(space::TIGHT))
+                            .child(MenuRow::new("fast", "Fast 4G", look).chosen(false))
+                            .child(MenuRow::new("slow", "Slow 4G", look).chosen(true))
+                            .child(MenuRow::new("3g", "3G", look).chosen(false).hovered(true)),
+                    )
+                    .into_any_element(),
+            ]),
+        ),
+        specimen(
+            frame,
             "What is known of a site",
             "A panel with a heading in the signal's colour, what it means in a sentence, and the facts.",
             on(page, look, frame).items_start().children([

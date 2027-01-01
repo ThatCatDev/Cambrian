@@ -204,7 +204,7 @@ Each is in `crates/design/src/parts.rs` and has a story in the gallery.
 While the page on screen loads, a two-point line in the accent runs along the bottom of the bar.
 
 ### Panels and menus
-`panel()` is the floating surface; `MenuRow` is one thing a menu offers, with the keys that do the same at the end in `dim`; `rule()` divides groups.
+`panel()` is the floating surface; `MenuRow` is one thing a menu offers, with the keys that do the same at the end in `dim`; `rule()` divides groups. One of more than two choices is chosen from a list: a `Button` with `.chooses()` names the one chosen and carries a chevron, and opens a `panel()` of `MenuRow`s with `.chosen(…)`, the chosen one ticked.
 
 ### Notices
 `Notice` is a band under the bar on `sheet`: one sentence, then the answers as buttons with the expected one last. A warning or a fault is marked with an icon at the start.
@@ -225,3 +225,4 @@ While the page on screen loads, a two-point line in the accent runs along the bo
 - Add height above the page. If something new needs room on the bar, something else gives it up.
 - Use a character as an icon. Draw one, on the sixteen-point square.
 - Use the accent, a shadow or the fixed-width face for looks.
+- Make a button that goes to the next of several choices on each press. Two states may be switched by one button; more than two are chosen from a list.

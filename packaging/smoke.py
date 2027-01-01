@@ -99,7 +99,9 @@ def fail(why, log):
 def open_address(program, address, until, what):
     """Runs the browser at `address` until `until(browser)` holds."""
     with tempfile.TemporaryFile() as log:
-        browser = subprocess.Popen([program, address], stdout=log, stderr=log)
+        # The keychain would ask whoever is at the machine for access.
+        environment = {**os.environ, "BROWSER_MOCK_KEYCHAIN": "1"}
+        browser = subprocess.Popen([program, address], stdout=log, stderr=log, env=environment)
         try:
             deadline = time.monotonic() + 90
             while not until(browser):

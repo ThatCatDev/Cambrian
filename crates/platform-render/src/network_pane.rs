@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::time::Duration;
 
-use design::{Button, Fit, Icon, IconButton, Theme, Weight, space};
+use design::{Button, Fit, Icon, IconButton, MenuRow, Theme, Weight, space};
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, SharedString, Window, div,
     prelude::*, px, relative,
@@ -64,6 +64,8 @@ pub(crate) struct NetworkView {
     filter_focus: FocusHandle,
     /// What came of saving the requests, to show in place of the count.
     saved: Option<String>,
+    /// Whether the list of networks to hold the tab to is open.
+    choosing_speed: bool,
 }
 
 impl NetworkView {
@@ -76,6 +78,7 @@ impl NetworkView {
             part: Part::Headers,
             filter_focus: cx.focus_handle(),
             saved: None,
+            choosing_speed: false,
         }
     }
 }
@@ -409,17 +412,7 @@ impl DevTools {
         }))
         .w(px(220.0))
         .flex_none();
-        // One press goes to the next slower network, and from the slowest
-        // back to the network as it is.
-        let held = self.network.speed();
-        let label = held.map_or("Full speed", |speed| speed.label);
-        let speed = self.button("speed", label, held.is_some(), cx, |this, _| {
-            let next = match this.network.speed() {
-                None => SPEEDS.first(),
-                Some(held) => SPEEDS.iter().skip_while(|speed| **speed != held).nth(1),
-            };
-            this.network.set_speed(next.copied());
-        });
+        let speed = self.speed_choice(cx);
         toolbar(theme)
             .child(self.button("clear", "Clear", false, cx, |this, _| {
                 this.requests.saved = None;
@@ -446,6 +439,70 @@ impl DevTools {
             .child(filter)
             .child(div().flex_1())
             .child(faint(view.saved.clone().unwrap_or(summary), theme).whitespace_nowrap())
+    }
+
+    /// The network the tab is held to: a button that names it and opens
+    /// the list of them all.
+    fn speed_choice(&self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let held = self.network.speed();
+        let open = self.requests.choosing_speed;
+        let label = held.map_or("Full speed", |speed| speed.label);
+        let button = Button::new("speed", label, theme)
+            .weight(Weight::Quiet)
+            .selected(held.is_some())
+            .chooses()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.requests.choosing_speed = !this.requests.choosing_speed;
+                cx.notify();
+            }))
+            .element();
+        let button = compact(button).font_weight(gpui::FontWeight::NORMAL);
+        let mut list = design::panel(theme)
+            .id("speed-list")
+            .debug_selector(|| "speed-list".into())
+            .occlude()
+            .w(px(168.0))
+            .py(space::TIGHT)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.requests.choosing_speed = false;
+                cx.notify();
+            }));
+        let choices = std::iter::once(("speed-full", "Full speed", None)).chain(
+            SPEEDS
+                .iter()
+                .map(|speed| (speed.name, speed.label, Some(*speed))),
+        );
+        for (id, label, speed) in choices {
+            let row = MenuRow::new(id, label, theme)
+                .chosen(held == speed)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.network.set_speed(speed);
+                    this.requests.choosing_speed = false;
+                    cx.notify();
+                }));
+            list = list.child(row);
+            // The network as it is stands apart from the slower ones.
+            if speed.is_none() {
+                list = list.child(design::rule(theme).my(space::TIGHT));
+            }
+        }
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .when(open, |holder| {
+                holder.child(
+                    div().absolute().top_full().left_0().mt(space::TIGHT).child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .snap_to_window_with_margin(px(8.0))
+                                .child(list),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
     }
 
     /// Asks where to save every request as a HAR file, and writes it.
