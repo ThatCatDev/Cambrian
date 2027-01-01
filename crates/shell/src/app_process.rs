@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::PathBuf;
-use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -17,6 +16,7 @@ use platform_host::ipc::{
 };
 use platform_host::{AppUpdate, Event, NodeId, code};
 use platform_render::network::{Asked, Initiator, NetworkLog};
+use sandbox::Child;
 
 use crate::broker::{self, OriginStorage, origin};
 use platform_render::faults::{
@@ -387,9 +387,7 @@ impl Process {
         faults: Faults,
     ) -> io::Result<Self> {
         let (ours, theirs) = Stream::pair()?;
-        let child = Command::new(app_binary())
-            .stdin(local_socket::stream_as_stdin(theirs)?)
-            .spawn()?;
+        let child = sandbox::start(&app_binary(), &[], theirs)?;
         let process = Self {
             child: Arc::new(Mutex::new(child)),
             link: Arc::new(Link {
@@ -884,17 +882,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Finds the app process's binary: an explicit override, then next to the
 /// shell's own executable, then the development build directory.
 fn app_binary() -> PathBuf {
-    const NAME: &str = "browser-app";
+    let name = format!("browser-app{}", std::env::consts::EXE_SUFFIX);
     if let Some(path) = std::env::var_os("BROWSER_APP_BIN") {
         return path.into();
     }
     if let Ok(exe) = std::env::current_exe() {
         // Test executables live one directory below the binaries.
-        let beside = exe.with_file_name(NAME);
+        let beside = exe.with_file_name(&name);
         let above = exe
             .parent()
             .and_then(|deps| deps.parent())
-            .map(|bin| bin.join(NAME));
+            .map(|bin| bin.join(&name));
         if let Some(found) = [Some(beside), above]
             .into_iter()
             .flatten()
@@ -911,11 +909,13 @@ fn app_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
         .join(profile)
-        .join(NAME)
+        .join(name)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use futures::StreamExt as _;
 
     use super::*;

@@ -237,19 +237,25 @@ impl Drop for Engine {
     }
 }
 
-/// Finds the engine's program: an explicit override, then next to the
-/// shell's own executable (an installed layout), then the development build
-/// directory. Chromium only runs from inside its app bundle, which
-/// `engines/chromium/bundle.sh` assembles.
+/// Finds the engine's program: an explicit override, then beside the shell's
+/// own executable (an installed layout), then the development build
+/// directory. Chromium only runs with its files laid out around it, which
+/// `engines/chromium/bundle.sh` does.
 fn engine_binary() -> PathBuf {
-    const BUNDLED: &str = "browser-chromium.app/Contents/MacOS/browser-chromium";
+    const BUNDLED: &str = if cfg!(target_os = "macos") {
+        "browser-chromium.app/Contents/MacOS/browser-chromium"
+    } else if cfg!(windows) {
+        "chromium/browser-chromium.exe"
+    } else {
+        "chromium/browser-chromium"
+    };
     if let Some(path) = std::env::var_os("BROWSER_ENGINE_BIN") {
         return path.into();
     }
     if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name(BUNDLED);
-        if sibling.exists() {
-            return sibling;
+        let beside = exe.with_file_name(BUNDLED);
+        if beside.exists() {
+            return beside;
         }
     }
     let profile = if cfg!(debug_assertions) {

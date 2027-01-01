@@ -323,17 +323,17 @@ impl Engine {
     }
 }
 
-/// The engine, as Chromium needs it laid out. On a Mac that is an app
-/// bundle, which `bundle.sh` assembles. Elsewhere Chromium's files go beside
-/// the program, which Cargo's build has done.
+/// The engine as `bundle.sh` lays it out: Chromium will not start from the
+/// bare program Cargo builds.
 fn engine_program() -> std::path::PathBuf {
     let built = std::path::Path::new(env!("CARGO_BIN_EXE_browser-chromium"));
-    if !cfg!(target_os = "macos") {
-        return built.to_path_buf();
-    }
-    let bundled = built
-        .with_file_name("browser-chromium.app")
-        .join("Contents/MacOS/browser-chromium");
+    let bundled = built.with_file_name(if cfg!(target_os = "macos") {
+        "browser-chromium.app/Contents/MacOS/browser-chromium"
+    } else if cfg!(windows) {
+        "chromium/browser-chromium.exe"
+    } else {
+        "chromium/browser-chromium"
+    });
     assert!(
         bundled.exists(),
         "run engines/chromium/bundle.sh first: {} is missing",

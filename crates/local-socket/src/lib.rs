@@ -46,6 +46,12 @@ pub fn stream_as_stdin(stream: Stream) -> io::Result<Stdio> {
     imp::stdio(stream)
 }
 
+/// A connection as a handle to give a process about to be started.
+#[cfg(windows)]
+pub fn stream_as_handle(stream: Stream) -> io::Result<std::os::windows::io::OwnedHandle> {
+    imp::handle(stream)
+}
+
 /// A listening socket as the standard input of a process about to be
 /// started. Connections made before that process is ready wait in its queue.
 pub fn listener_as_stdin(listener: Listener) -> io::Result<Stdio> {

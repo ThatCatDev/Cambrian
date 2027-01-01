@@ -55,6 +55,8 @@ icons! {
     Close => "close",
     Plus => "plus",
     Minus => "minus",
+    Maximise => "maximise",
+    Restore => "restore",
     Menu => "menu",
     Star => "star",
     StarFilled => "star-filled",

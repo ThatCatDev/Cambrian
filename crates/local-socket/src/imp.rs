@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::windows::io::{
-    AsRawHandle as _, AsRawSocket as _, BorrowedHandle, FromRawSocket as _, RawSocket,
+    AsRawHandle as _, AsRawSocket as _, BorrowedHandle, FromRawSocket as _, OwnedHandle, RawSocket,
 };
 use std::path::Path;
 use std::process::Stdio;
@@ -113,15 +113,17 @@ impl IntoSocket for Listener {
     }
 }
 
-pub fn stdio(socket: impl IntoSocket) -> io::Result<Stdio> {
+/// The socket as a plain handle. A handle is closed as a handle, and Windows
+/// requires a socket to be closed as a socket, so the result is a second
+/// handle and the first is closed here as the socket it is.
+pub fn handle(socket: impl IntoSocket) -> io::Result<OwnedHandle> {
     let socket = socket.into_socket();
-    // `Stdio` closes what it holds as a handle, and Windows requires a
-    // socket to be closed as a socket. So `Stdio` gets a second handle, and
-    // the first is closed here as the socket it is.
-    //
     // SAFETY: a socket is a handle, and `socket` stays open for this call.
-    let handle = unsafe { BorrowedHandle::borrow_raw(socket.as_raw_socket() as _) };
-    Ok(Stdio::from(handle.try_clone_to_owned()?))
+    unsafe { BorrowedHandle::borrow_raw(socket.as_raw_socket() as _) }.try_clone_to_owned()
+}
+
+pub fn stdio(socket: impl IntoSocket) -> io::Result<Stdio> {
+    handle(socket).map(Stdio::from)
 }
 
 /// Standard input as a socket.

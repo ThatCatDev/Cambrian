@@ -27,7 +27,7 @@ publish = false
 # Both are pre-1.0 and break between releases: pin exactly, upgrade deliberately.
 [workspace.dependencies]
 gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
 engine-ipc = { path = "crates/engine-ipc" }
 local-socket = { path = "crates/local-socket" }
 platform-core = { path = "crates/platform-core" }
@@ -40,6 +40,7 @@ futures = "0.3"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 surface-share = { path = "crates/surface-share" }
+dirs = "6"
 objc2 = "0.6"
 objc2-core-foundation = "0.3"
 

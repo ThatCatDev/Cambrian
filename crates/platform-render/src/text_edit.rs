@@ -162,11 +162,14 @@ impl TextEdit {
     /// clipboard of `cx`.
     pub fn key(&mut self, keystroke: &Keystroke, cx: &mut App) -> Outcome {
         let modifiers = keystroke.modifiers;
-        let (command, extend) = (modifiers.platform, modifiers.shift);
-        let unit = match (command, modifiers.alt) {
-            (true, _) => Unit::Line,
-            (false, true) => Unit::Word,
-            (false, false) => Unit::Character,
+        let (command, extend) = (modifiers.secondary(cx), modifiers.shift);
+        // A Mac moves by a word with option held and by the line with
+        // command. Elsewhere control moves by a word.
+        let unit = match cfg!(target_os = "macos") {
+            true if command => Unit::Line,
+            true if modifiers.alt => Unit::Word,
+            false if command => Unit::Word,
+            _ => Unit::Character,
         };
         let before = self.text.len();
         match keystroke.key.as_str() {

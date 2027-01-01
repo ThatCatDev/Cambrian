@@ -43,6 +43,13 @@ use platform_host::{
     Point, ROOT, Role, Size, StyleProp, TextAlign, Tree,
 };
 
+/// The folder a file dialog starts in: where the user keeps what they save.
+fn downloads_directory() -> std::path::PathBuf {
+    dirs::download_dir()
+        .or_else(|| Some(dirs::home_dir()?.join("Downloads")))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// Nodes nested deeper than this are not drawn. GPUI lays out and paints by
 /// recursion, so an app must not be able to choose how deep that goes.
 const MAX_DRAWN_DEPTH: usize = 48;
@@ -1089,7 +1096,7 @@ impl AppView {
     /// itself, has the keyboard.
     pub fn page_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let command = keystroke.modifiers.platform;
+        let command = keystroke.modifiers.secondary(cx);
         match keystroke.key.as_str() {
             // From one thing that takes the keyboard to the next.
             "tab" if !command && !keystroke.modifiers.control => {
@@ -1270,7 +1277,7 @@ impl AppView {
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     let keystroke = &event.keystroke;
                     if matches!(keystroke.key.as_str(), "enter" | "space") {
-                        this.activate(id, keystroke.modifiers.platform, cx);
+                        this.activate(id, keystroke.modifiers.secondary(cx), cx);
                         cx.stop_propagation();
                     }
                 }));
@@ -2213,14 +2220,21 @@ mod tests {
         harness.commit(batch);
         harness.click_middle();
         // The caret goes where it is sent, and typing lands there.
-        harness.cx.simulate_keystrokes("cmd-left");
+        harness.cx.simulate_keystrokes("secondary-left");
         harness.cx.simulate_input("up");
         assert_eq!(harness.text_of(1), "upheld");
         // What is selected is replaced, and can be copied and pasted.
-        harness.cx.simulate_keystrokes("cmd-a cmd-c right");
-        harness.cx.simulate_keystrokes("cmd-v");
+        harness
+            .cx
+            .simulate_keystrokes("secondary-a secondary-c right");
+        harness.cx.simulate_keystrokes("secondary-v");
         assert_eq!(harness.text_of(1), "upheldupheld");
-        harness.cx.simulate_keystrokes("shift-alt-left");
+        harness
+            .cx
+            .simulate_keystrokes(match cfg!(target_os = "macos") {
+                true => "shift-alt-left",
+                false => "shift-ctrl-left",
+            });
         harness.cx.simulate_input("!");
         assert_eq!(harness.text_of(1), "!");
         let last = harness.events().pop();
@@ -2248,8 +2262,9 @@ mod tests {
     /// A key pressed with the page focused and nothing in it, as the
     /// browser passes it on.
     fn press(harness: &mut Harness, key: &'static str) {
+        let os = harness.cx.update(|_, cx| cx.platform_info().os);
         let event = KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            keystroke: gpui::Keystroke::parse_with_os(key, os).unwrap(),
             is_held: false,
             prefer_character_input: false,
         };
@@ -2336,7 +2351,7 @@ mod tests {
         );
 
         // Copied with the page's own shortcut.
-        press(&mut harness, "cmd-c");
+        press(&mut harness, "secondary-c");
         let copied = harness
             .cx
             .read_from_clipboard()
@@ -2357,7 +2372,7 @@ mod tests {
                 .read_with(harness.cx, |view, _| view.selected_text())
         };
         let _ = word(&mut harness);
-        press(&mut harness, "cmd-a");
+        press(&mut harness, "secondary-a");
         assert_eq!(word(&mut harness), "The first line\nand the second");
         harness
             .cx

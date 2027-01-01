@@ -10,6 +10,10 @@ version = "0.0.1"
 license = "Apache-2.0"
 publish = false
 
+# On Windows the engine is this library, built as one that a program loads.
+[lib]
+name = "engine_chromium"
+
 [[bin]]
 name = "browser-chromium"
 path = "src/main.rs"
@@ -23,6 +27,7 @@ path = "src/bin/helper.rs"
 [dependencies]
 cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
 engine-ipc = { path = "../../crates/engine-ipc" }
+dirs = "6"
 local-socket = { path = "../../crates/local-socket" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

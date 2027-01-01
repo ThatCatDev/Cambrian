@@ -110,7 +110,7 @@ pub(crate) fn type_into(
     cx: &mut gpui::App,
 ) -> bool {
     let keystroke = &event.keystroke;
-    let command = keystroke.modifiers.platform;
+    let command = keystroke.modifiers.secondary(cx);
     match keystroke.key.as_str() {
         "escape" => {
             filter.clear();
@@ -163,8 +163,7 @@ impl DevTools {
     /// Asks where to save what the Console lists, and writes it there.
     fn save_console(&mut self, cx: &mut Context<Self>) {
         let text = self.console_text(cx);
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let directory = home.map_or_else(std::env::temp_dir, |home| home.join("Downloads"));
+        let directory = crate::downloads_directory();
         let chosen = cx.prompt_for_new_path(&directory, Some("console.txt"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {

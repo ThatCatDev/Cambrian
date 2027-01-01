@@ -585,8 +585,7 @@ pub fn main(arguments: &[&str]) -> ExitCode {
         eprintln!("usage: browser-app run <app> [--events <file>] [--url=<address>] [--last]");
         return ExitCode::FAILURE;
     };
-    let read = |path: &str| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
-    let read_all = || {
+    let gathered = crate::files::then_confined(|read| {
         let bytes = read(app)?;
         let script = match events {
             None => Script::default(),
@@ -602,19 +601,12 @@ pub fn main(arguments: &[&str]) -> ExitCode {
                 Script::read(&text, read_answer).map_err(|why| format!("{path}: {why}"))?
             }
         };
-        Ok::<_, String>((bytes, script))
+        Ok((bytes, script))
+    });
+    let (bytes, script) = match gathered {
+        Ok(gathered) => gathered,
+        Err(code) => return code,
     };
-    let (bytes, script) = match read_all() {
-        Ok(read) => read,
-        Err(error) => {
-            eprintln!("browser-app: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Err(error) = sandbox::enter() {
-        eprintln!("browser-app: {error}");
-        return ExitCode::FAILURE;
-    }
     let mut out = std::io::stdout().lock();
     match run(bytes, &script, &options, &mut out) {
         Ok(()) => ExitCode::SUCCESS,

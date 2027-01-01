@@ -150,13 +150,9 @@ pub fn fetch(origin: &str, request: Request, log: &NetworkLog) -> Result<Respons
 
 /// Where origins' stores are kept between runs.
 pub fn default_storage_directory() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let data = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else {
-        std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from)
-    };
-    Some(data.join("browser/app-storage"))
+    // On Windows, the folder that stays on this computer: a browser's
+    // profile is too big to follow the user from one to the next.
+    Some(dirs::data_local_dir()?.join("browser").join("app-storage"))
 }
 
 /// Where an origin's compiled apps are kept between runs, among the stores.

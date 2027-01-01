@@ -6,7 +6,19 @@ version = "0.0.1"
 license = "Apache-2.0"
 publish = false
 
+[dependencies]
+local-socket = { path = "../local-socket" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.180"
 # Turns a list of allowed system calls into a program for the kernel.
 seccompiler = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

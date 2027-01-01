@@ -56,8 +56,7 @@ impl DevTools {
 
     /// Asks where to save the app's session, and has it written there.
     fn save_session(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let directory = home.map_or_else(std::env::temp_dir, |home| home.join("Downloads"));
+        let directory = crate::downloads_directory();
         let chosen = cx.prompt_for_new_path(&directory, Some("app.session"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {

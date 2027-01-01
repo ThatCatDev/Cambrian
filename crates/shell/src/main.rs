@@ -1,10 +1,10 @@
 //! The browser shell: window, tab strip, toolbar and the page view.
 
+#[cfg(not(windows))]
+mod app_icon;
 mod app_process;
 mod broker;
 mod debug_port;
-#[cfg(target_os = "macos")]
-mod dock_icon;
 mod engine;
 mod fetch;
 mod history;
@@ -530,6 +530,13 @@ impl Browser {
         cx.notify();
     }
 
+    /// The tools' own window has closed, which closes the tools.
+    fn tools_window_closed(&mut self, cx: &mut Context<Self>) {
+        self.tools_window = None;
+        self.devtools_open = false;
+        cx.notify();
+    }
+
     /// Opens the window the tools sit in when they are not beside the page.
     fn open_tools_window(&mut self, cx: &mut Context<Self>) {
         let (Some(tools), None) = (self.devtools.clone(), &self.tools_window) else {
@@ -549,11 +556,7 @@ impl Browser {
             // Closing the window closes the tools.
             let closing = browser.clone();
             window.on_window_should_close(cx, move |_, cx| {
-                let _ = closing.update(cx, |this, cx| {
-                    this.tools_window = None;
-                    this.devtools_open = false;
-                    cx.notify();
-                });
+                let _ = closing.update(cx, |this, cx| this.tools_window_closed(cx));
                 true
             });
             cx.new(|_| ToolsWindow { tools, browser })
@@ -848,7 +851,7 @@ impl Browser {
 
     fn on_find_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let command = keystroke.modifiers.platform;
+        let command = keystroke.modifiers.secondary(cx);
         let Some(bar) = &mut self.find else {
             return;
         };
@@ -1532,11 +1535,12 @@ impl Browser {
             window.focus(&self.page_focus, cx);
             cx.notify();
         }
-        // A link pressed with the command key held, or with the middle
+        // A link pressed with the command key held (control, but on a Mac), or
+        // with the middle
         // button, opens in a tab behind this one, and the page hears
         // nothing of the press.
         let aside = button == MouseButton::Middle
-            || (button == MouseButton::Left && window.modifiers().platform);
+            || (button == MouseButton::Left && window.modifiers().secondary(cx));
         if aside && let Some(link) = self.hovered_link(cx) {
             if down {
                 self.open_tab_behind(link, window, cx);
@@ -1717,6 +1721,7 @@ impl Browser {
                         this.activate_tab(index, window, cx);
                     }))
                     .element()
+                    .block_mouse_except_scroll()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener({
@@ -1749,10 +1754,10 @@ impl Browser {
         let tab = self.active_tab();
         let button = |id: &'static str, icon: Icon, enabled: bool| {
             let (label, keys) = match id {
-                "back" => ("Back", "⌘["),
-                "forward" => ("Forward", "⌘]"),
+                "back" => ("Back", design::keys("⌘[", "Alt+Left")),
+                "forward" => ("Forward", design::keys("⌘]", "Alt+Right")),
                 "home" => ("Home", ""),
-                "new-tab" => ("New tab", "⌘T"),
+                "new-tab" => ("New tab", design::keys("⌘T", "Ctrl+T")),
                 _ => ("Menu", ""),
             };
             IconButton::new(id, icon, look)
@@ -1788,14 +1793,16 @@ impl Browser {
             })
             .border_b_1()
             .border_color(look.line)
-            // Room is left for the window's close, minimise and zoom buttons.
+            // Where the bar is empty it moves the window, as a title bar does.
+            .map(|bar| design::frame::moves_window(bar, window))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(design::space::TIGHT)
-                    .pl(px(96.0))
+                    .pl(design::frame::start(window))
+                    .block_mouse_except_scroll()
                     .pr(design::space::TIGHT)
                     .child(
                         button("back", Icon::Back, tab.can_go_back())
@@ -1822,32 +1829,43 @@ impl Browser {
                     .id("strip")
                     .overflow_x_scroll()
                     .children(tabs)
-                    .child(button("new-tab", Icon::Plus, true).on_click(
-                        cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)),
+                    .child(div().flex_none().block_mouse_except_scroll().child(
+                        button("new-tab", Icon::Plus, true).on_click(
+                            cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)),
+                        ),
                     )),
             )
             .children(self.render_loading_line(look, cx))
             .children(self.render_tab_menu(look, cx))
             .child(
-                div().flex().flex_none().pr(design::space::BASE).child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
-                            button("menu", Icon::Menu, true)
-                                .selected(self.menu_open)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    // The press that closed the menu was this one.
-                                    let just_closed = this
-                                        .menu_closed
-                                        .take()
-                                        .is_some_and(|at| at.elapsed().as_millis() < 400);
-                                    this.menu_open = !this.menu_open && !just_closed;
-                                    cx.notify();
-                                })),
-                        )
-                        .children(self.render_menu(look, cx)),
-                ),
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(design::space::TIGHT)
+                    .pr(design::space::BASE)
+                    .child(
+                        div()
+                            .relative()
+                            .block_mouse_except_scroll()
+                            .flex_none()
+                            .child(
+                                button("menu", Icon::Menu, true)
+                                    .selected(self.menu_open)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        // The press that closed the menu was this one.
+                                        let just_closed = this
+                                            .menu_closed
+                                            .take()
+                                            .is_some_and(|at| at.elapsed().as_millis() < 400);
+                                        this.menu_open = !this.menu_open && !just_closed;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(self.render_menu(look, cx)),
+                    )
+                    .children(design::frame::window_buttons(window, look, |window, _| {
+                        window.remove_window();
+                    })),
             )
     }
 
@@ -1944,7 +1962,7 @@ impl Browser {
             .child(design::rule(look).my(design::space::TIGHT))
             .child(
                 MenuRow::new("tab-close", "Close tab", look)
-                    .keys("⌘W")
+                    .keys(design::keys("⌘W", "Ctrl+W"))
                     .enabled(!alone)
                     .on_click(then(|this, id, window, cx| {
                         if let Some(index) = this.tab_index(id) {
@@ -2072,6 +2090,7 @@ impl Browser {
             .round()
             .focused(editing)
             .element()
+            .block_mouse_except_scroll()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -2217,7 +2236,7 @@ impl Browser {
                     } else {
                         "Keep this page"
                     })
-                    .keys("⌘D")
+                    .keys(design::keys("⌘D", "Ctrl+D"))
                     .fit(Fit::Field)
                     .when(marked, |star| star.colour(look.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2243,7 +2262,11 @@ impl Browser {
                 } else {
                     "Reload this page"
                 })
-                .keys(if tab.is_loading() { "⌘." } else { "⌘R" })
+                .keys(if tab.is_loading() {
+                    design::keys("⌘.", "Ctrl+.")
+                } else {
+                    design::keys("⌘R", "Ctrl+R")
+                })
                 .fit(Fit::Field)
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
@@ -2262,7 +2285,7 @@ impl Browser {
                     IconButton::new("close-current-tab", Icon::Close, look)
                         .named("close-current-tab")
                         .label("Close tab")
-                        .keys("⌘W")
+                        .keys(design::keys("⌘W", "Ctrl+W"))
                         .fit(Fit::Field)
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -2496,12 +2519,12 @@ impl Browser {
                     cx.notify();
                 }))
                 .child(
-                    item("menu-new-tab", "New tab", "⌘T")
+                    item("menu-new-tab", "New tab", design::keys("⌘T", "Ctrl+T"))
                         .on_click(close_then(|this, window, cx| this.open_new_tab(window, cx))),
                 )
                 .child(rule())
                 .child(
-                    item("menu-find", "Find in page", "⌘F")
+                    item("menu-find", "Find in page", design::keys("⌘F", "Ctrl+F"))
                         .on_click(close_then(|this, window, cx| this.open_find(window, cx))),
                 )
                 .child(
@@ -2544,17 +2567,30 @@ impl Browser {
                         ),
                 )
                 .child(rule())
-                .child(item("menu-history", "History", "⌘Y").on_click(close_then(
-                    |this, window, cx| this.show_sheet(sheet::Sheet::History, window, cx),
-                )))
                 .child(
-                    item("menu-bookmarks", "Bookmarks", "⌥⌘B").on_click(close_then(
-                        |this, window, cx| this.show_sheet(sheet::Sheet::Bookmarks, window, cx),
-                    )),
+                    item("menu-history", "History", design::keys("⌘Y", "Ctrl+H")).on_click(
+                        close_then(|this, window, cx| {
+                            this.show_sheet(sheet::Sheet::History, window, cx)
+                        }),
+                    ),
                 )
-                .child(item("menu-settings", "Settings", "⌘,").on_click(close_then(
-                    |this, window, cx| this.show_sheet(sheet::Sheet::Settings, window, cx),
-                )))
+                .child(
+                    item(
+                        "menu-bookmarks",
+                        "Bookmarks",
+                        design::keys("⌥⌘B", "Ctrl+Shift+O"),
+                    )
+                    .on_click(close_then(|this, window, cx| {
+                        this.show_sheet(sheet::Sheet::Bookmarks, window, cx)
+                    })),
+                )
+                .child(
+                    item("menu-settings", "Settings", design::keys("⌘,", "Ctrl+,")).on_click(
+                        close_then(|this, window, cx| {
+                            this.show_sheet(sheet::Sheet::Settings, window, cx)
+                        }),
+                    ),
+                )
                 .child(
                     item(
                         "menu-glass",
@@ -2573,8 +2609,12 @@ impl Browser {
                 )
                 .child(rule())
                 .child(
-                    item("menu-tools", "Developer tools", "⌥⌘I")
-                        .on_click(close_then(|this, _, cx| this.toggle_devtools(cx))),
+                    item(
+                        "menu-tools",
+                        "Developer tools",
+                        design::keys("⌥⌘I", "Ctrl+Shift+I"),
+                    )
+                    .on_click(close_then(|this, _, cx| this.toggle_devtools(cx))),
                 );
         Some(
             // Under the button, its right edge on the button's.
@@ -2599,7 +2639,11 @@ impl Browser {
             } else {
                 "Zoom out"
             })
-            .keys(if icon == Icon::Plus { "⌘+" } else { "⌘−" })
+            .keys(if icon == Icon::Plus {
+                design::keys("⌘+", "Ctrl++")
+            } else {
+                design::keys("⌘−", "Ctrl+−")
+            })
     }
 
     /// A bar asking the user to answer the active tab's oldest permission request.
@@ -2940,6 +2984,7 @@ impl Render for Browser {
                 }
             })
             .children(self.render_downloads(cx))
+            .children(design::frame::edges(window))
     }
 }
 
@@ -2997,12 +3042,29 @@ impl Render for ToolsWindow {
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         ));
+        let browser = self.browser.clone();
+        // Where the system draws no title bar there is one here.
+        let title_bar =
+            design::frame::title_bar("Developer tools", window, look, move |window, cx| {
+                let _ = browser.update(cx, |browser, cx| browser.tools_window_closed(cx));
+                window.remove_window();
+            });
         div()
             .relative()
+            .flex()
+            .flex_col()
             .size_full()
             .bg(look.bar)
-            .child(self.tools.clone())
-            .child(dock_buttons(Dock::Window, look, self.browser.clone()))
+            .children(title_bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.tools.clone())
+                    .child(dock_buttons(Dock::Window, look, self.browser.clone())),
+            )
+            .children(design::frame::edges(window))
     }
 }
 
@@ -3260,45 +3322,72 @@ fn engine_key(keystroke: &Keystroke) -> Option<engine_ipc::Key> {
 }
 
 fn bind_keys(cx: &mut App) {
+    /// A key with the command key on a Mac, and with control elsewhere.
+    macro_rules! command {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
     cx.bind_keys([
-        KeyBinding::new("cmd-l", FocusAddressBar, None),
+        KeyBinding::new(command!("l"), FocusAddressBar, None),
         KeyBinding::new("tab", FocusNext, Some("Bar")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Bar")),
-        KeyBinding::new("cmd-r", Reload, None),
-        KeyBinding::new("cmd-.", StopLoading, None),
-        KeyBinding::new("cmd-[", GoBack, None),
-        KeyBinding::new("cmd-]", GoForward, None),
-        KeyBinding::new("cmd-t", NewTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-t", ReopenTab, None),
-        KeyBinding::new("cmd-n", NewWindow, None),
-        KeyBinding::new("cmd-y", ShowHistory, None),
-        KeyBinding::new("cmd-alt-b", ShowBookmarks, None),
-        KeyBinding::new("cmd-,", ShowSettings, None),
-        KeyBinding::new("cmd-d", ToggleBookmark, None),
-        KeyBinding::new("cmd-1", SelectTab1, None),
-        KeyBinding::new("cmd-2", SelectTab2, None),
-        KeyBinding::new("cmd-3", SelectTab3, None),
-        KeyBinding::new("cmd-4", SelectTab4, None),
-        KeyBinding::new("cmd-5", SelectTab5, None),
-        KeyBinding::new("cmd-6", SelectTab6, None),
-        KeyBinding::new("cmd-7", SelectTab7, None),
-        KeyBinding::new("cmd-8", SelectTab8, None),
-        KeyBinding::new("cmd-9", LastTab, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new(command!("r"), Reload, None),
+        KeyBinding::new(command!("."), StopLoading, None),
+        KeyBinding::new(command!("t"), NewTab, None),
+        KeyBinding::new(command!("w"), CloseTab, None),
+        KeyBinding::new(command!("shift-t"), ReopenTab, None),
+        KeyBinding::new(command!("n"), NewWindow, None),
+        KeyBinding::new(command!(","), ShowSettings, None),
+        KeyBinding::new(command!("d"), ToggleBookmark, None),
+        KeyBinding::new(command!("1"), SelectTab1, None),
+        KeyBinding::new(command!("2"), SelectTab2, None),
+        KeyBinding::new(command!("3"), SelectTab3, None),
+        KeyBinding::new(command!("4"), SelectTab4, None),
+        KeyBinding::new(command!("5"), SelectTab5, None),
+        KeyBinding::new(command!("6"), SelectTab6, None),
+        KeyBinding::new(command!("7"), SelectTab7, None),
+        KeyBinding::new(command!("8"), SelectTab8, None),
+        KeyBinding::new(command!("9"), LastTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", ZoomReset, None),
-        KeyBinding::new("cmd-f", Find, None),
-        KeyBinding::new("cmd-g", FindNext, None),
-        KeyBinding::new("cmd-shift-g", FindPrevious, None),
-        KeyBinding::new("cmd-alt-i", ToggleDevTools, None),
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(command!("="), ZoomIn, None),
+        KeyBinding::new(command!("+"), ZoomIn, None),
+        KeyBinding::new(command!("-"), ZoomOut, None),
+        KeyBinding::new(command!("0"), ZoomReset, None),
+        KeyBinding::new(command!("f"), Find, None),
+        KeyBinding::new(command!("g"), FindNext, None),
+        KeyBinding::new(command!("shift-g"), FindPrevious, None),
+        KeyBinding::new(command!("q"), Quit, None),
     ]);
+    // Where the systems have habits of their own.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-[", GoBack, None),
+            KeyBinding::new("cmd-]", GoForward, None),
+            KeyBinding::new("cmd-y", ShowHistory, None),
+            KeyBinding::new("cmd-alt-b", ShowBookmarks, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PreviousTab, None),
+            KeyBinding::new("cmd-alt-i", ToggleDevTools, None),
+        ]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("alt-left", GoBack, None),
+            KeyBinding::new("alt-right", GoForward, None),
+            KeyBinding::new("ctrl-h", ShowHistory, None),
+            KeyBinding::new("ctrl-shift-o", ShowBookmarks, None),
+            KeyBinding::new("ctrl-pagedown", NextTab, None),
+            KeyBinding::new("ctrl-pageup", PreviousTab, None),
+            KeyBinding::new("ctrl-shift-i", ToggleDevTools, None),
+            KeyBinding::new("f12", ToggleDevTools, None),
+            KeyBinding::new("f5", Reload, None),
+        ]);
+    }
 }
 
 /// What the browser's windows share.
@@ -3322,18 +3411,14 @@ fn open_window(first: bool, cx: &mut App) {
         false => Bounds::new(bounds.origin + gpui::point(px(32.0), px(32.0)), bounds.size),
     };
     cx.open_window(
-        WindowOptions {
+        // The tab strip sits in the title bar's place.
+        design::frame::without_title_bar(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                // The tab strip sits in the title bar's place.
-                appears_transparent: true,
-                // Twenty from the edge: nearer than about sixteen and the
-                // system clips them, so that they are no longer round.
-                traffic_light_position: Some(gpui::point(px(20.0), px(13.0))),
-                ..Default::default()
-            }),
+            app_id: Some("cambrian".into()),
+            #[cfg(target_os = "linux")]
+            icon: app_icon::for_windows(),
             ..Default::default()
-        },
+        }),
         move |window, cx| {
             let fetch: Fetcher = Arc::new(fetch::fetch);
             // An address on the command line opens instead of the home
@@ -3572,7 +3657,7 @@ fn main() {
         .with_assets(design::Assets)
         .run(|cx: &mut App| {
             #[cfg(target_os = "macos")]
-            dock_icon::show();
+            app_icon::show();
             bind_keys(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             // Closing the browser's window ends the app, though the developer
@@ -3673,7 +3758,7 @@ mod tests {
             })
         };
         // Focusing selects the address, so typing replaces it.
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         assert_eq!(
             text(&mut harness),
             (HOME_URL.to_owned(), HOME_URL.to_owned())
@@ -3683,14 +3768,22 @@ mod tests {
         harness.cx.simulate_input("a");
         assert_eq!(text(&mut harness).0, "example.org");
         // Words are selected and removed with the keys for it.
-        harness.cx.simulate_keystrokes("end shift-alt-left");
+        harness
+            .cx
+            .simulate_keystrokes(if cfg!(target_os = "macos") {
+                "end shift-alt-left"
+            } else {
+                "end shift-ctrl-left"
+            });
         assert_eq!(text(&mut harness).1, "org");
         harness.cx.simulate_keystrokes("backspace");
         harness.cx.simulate_input("com");
         // Copied and pasted through the clipboard.
-        harness.cx.simulate_keystrokes("cmd-a cmd-c end cmd-v");
+        harness
+            .cx
+            .simulate_keystrokes("secondary-a secondary-c end secondary-v");
         assert_eq!(text(&mut harness).0, "example.comexample.com");
-        harness.cx.simulate_keystrokes("cmd-backspace");
+        harness.cx.simulate_keystrokes("secondary-a backspace");
         harness.cx.simulate_input("example.com");
         harness.cx.simulate_keystrokes("enter");
         assert_eq!(harness.tabs(), (vec!["https://example.com".to_owned()], 0));
@@ -3700,7 +3793,7 @@ mod tests {
     fn places_visited_are_suggested_for_what_is_typed(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         let go = |harness: &mut Harness, address: &str| {
-            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_keystrokes("secondary-l");
             harness.cx.simulate_input(address);
             harness.cx.simulate_keystrokes("enter");
             harness.cx.run_until_parked();
@@ -3726,7 +3819,7 @@ mod tests {
         harness.engine_says(0, FromEngine::Ready);
 
         // Nothing is suggested for the page's own address, before typing.
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         assert_eq!(suggested(&mut harness), [""; 0]);
         // By its title as well as its address.
         harness.cx.simulate_input("first");
@@ -3739,7 +3832,7 @@ mod tests {
         assert!(harness.cx.debug_bounds("suggestion-0").is_none());
 
         // A press on one goes there too.
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("exam");
         assert_eq!(suggested(&mut harness).len(), 2);
         let row = harness.cx.debug_bounds("suggestion-1").expect("a row");
@@ -3969,7 +4062,8 @@ mod tests {
         // Where it goes is shown while the pointer is over it.
         assert!(harness.cx.debug_bounds("link-preview").is_some());
         let middle = harness.page_bounds().center();
-        harness.cx.simulate_click(middle, Modifiers::command());
+        let modifiers = harness.cx.update(|_, cx| Modifiers::secondary_key(cx));
+        harness.cx.simulate_click(middle, modifiers);
         harness.cx.run_until_parked();
         let (tabs, active) = harness.tabs();
         assert_eq!(tabs[1], "https://example.org/aside");
@@ -3983,7 +4077,7 @@ mod tests {
     fn a_web_page_is_searched_by_its_engine(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         harness.sent(0);
-        harness.cx.simulate_keystrokes("cmd-f");
+        harness.cx.simulate_keystrokes("secondary-f");
         harness.cx.simulate_input("ab");
         let find = |query: &str, next| ToEngine::Find {
             query: query.into(),
@@ -4057,7 +4151,7 @@ mod tests {
     fn tabs_are_chosen_by_number_moved_and_brought_back(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         let open = |harness: &mut Harness, address: &str| {
-            harness.cx.simulate_keystrokes("cmd-t");
+            harness.cx.simulate_keystrokes("secondary-t");
             harness.cx.simulate_input(address);
             harness.cx.simulate_keystrokes("enter");
             harness.cx.run_until_parked();
@@ -4070,12 +4164,12 @@ mod tests {
             (tabs.iter().map(short).collect(), active)
         };
         assert_eq!(urls(&mut harness).1, 2);
-        harness.cx.simulate_keystrokes("cmd-1");
+        harness.cx.simulate_keystrokes("secondary-1");
         assert_eq!(urls(&mut harness).1, 0);
-        harness.cx.simulate_keystrokes("cmd-9");
+        harness.cx.simulate_keystrokes("secondary-9");
         assert_eq!(urls(&mut harness).1, 2);
         // A number past the last tab does nothing.
-        harness.cx.simulate_keystrokes("cmd-7");
+        harness.cx.simulate_keystrokes("secondary-7");
         assert_eq!(urls(&mut harness).1, 2);
 
         // The last tab moved to the front is still the one showing.
@@ -4089,13 +4183,13 @@ mod tests {
         assert_eq!((&order[0][..], &order[2][..], active), ("c", "b", 0));
 
         // Closed, it comes back with the shortcut, and only once.
-        harness.cx.simulate_keystrokes("cmd-w");
+        harness.cx.simulate_keystrokes("secondary-w");
         assert_eq!(urls(&mut harness).0.len(), 2);
-        harness.cx.simulate_keystrokes("cmd-shift-t");
+        harness.cx.simulate_keystrokes("secondary-shift-t");
         harness.cx.run_until_parked();
         let (order, active) = urls(&mut harness);
         assert_eq!((order.len(), &order[active][..]), (3, "c"));
-        harness.cx.simulate_keystrokes("cmd-shift-t");
+        harness.cx.simulate_keystrokes("secondary-shift-t");
         assert_eq!(urls(&mut harness).0.len(), 3);
     }
 
@@ -4107,11 +4201,11 @@ mod tests {
         harness.browser.update(harness.cx, |browser, _| {
             browser.session_file = Some(file.clone())
         });
-        harness.cx.simulate_keystrokes("cmd-t");
+        harness.cx.simulate_keystrokes("secondary-t");
         harness.cx.simulate_input("example.org/second");
         harness.cx.simulate_keystrokes("enter");
         harness.cx.run_until_parked();
-        harness.cx.simulate_keystrokes("cmd-1");
+        harness.cx.simulate_keystrokes("secondary-1");
         let (open, _) = harness.tabs();
         let kept = session::load(&file).expect("a session");
         assert_eq!(kept, (open.clone(), 0));
@@ -4172,13 +4266,13 @@ mod tests {
     fn the_history_is_listed_searched_and_forgotten(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         for address in ["example.org/apples", "example.org/pears"] {
-            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_keystrokes("secondary-l");
             harness.cx.simulate_input(address);
             harness.cx.simulate_keystrokes("enter");
             harness.cx.run_until_parked();
             harness.engine_says(0, FromEngine::Ready);
         }
-        harness.cx.simulate_keystrokes("cmd-y");
+        harness.cx.simulate_keystrokes(HISTORY_KEY);
         assert!(harness.cx.debug_bounds("sheet").is_some());
         // The home page and both of these.
         assert!(harness.cx.debug_bounds("sheet-row-2").is_some());
@@ -4196,7 +4290,7 @@ mod tests {
         assert!(harness.cx.debug_bounds("sheet").is_none());
 
         // One visit can be forgotten, or all of them.
-        harness.cx.simulate_keystrokes("cmd-y");
+        harness.cx.simulate_keystrokes(HISTORY_KEY);
         let forget = harness.cx.debug_bounds("sheet-drop-0").expect("forget");
         harness
             .cx
@@ -4230,15 +4324,15 @@ mod tests {
         };
         assert_eq!(marked(&mut harness)[0].url, HOME_URL);
         // The shortcut takes the mark away again, and puts it back.
-        harness.cx.simulate_keystrokes("cmd-d");
+        harness.cx.simulate_keystrokes("secondary-d");
         assert!(marked(&mut harness).is_empty());
-        harness.cx.simulate_keystrokes("cmd-d");
+        harness.cx.simulate_keystrokes("secondary-d");
 
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("example.org/elsewhere");
         harness.cx.simulate_keystrokes("enter");
         harness.cx.run_until_parked();
-        harness.cx.simulate_keystrokes("cmd-alt-b");
+        harness.cx.simulate_keystrokes(BOOKMARKS_KEY);
         let row = harness.cx.debug_bounds("sheet-row-0").expect("a bookmark");
         harness
             .cx
@@ -4250,9 +4344,9 @@ mod tests {
     #[gpui::test]
     fn settings_choose_the_home_page_and_who_searches(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
-        harness.cx.simulate_keystrokes("cmd-,");
+        harness.cx.simulate_keystrokes("secondary-,");
         // The field holds the home page; what is typed replaces it.
-        harness.cx.simulate_keystrokes("cmd-a");
+        harness.cx.simulate_keystrokes("secondary-a");
         harness.cx.simulate_input("example.org/start");
         harness.cx.simulate_keystrokes("enter");
         let duck = harness.cx.debug_bounds("searcher-1").expect("a searcher");
@@ -4268,7 +4362,7 @@ mod tests {
         harness.cx.run_until_parked();
         assert_eq!(harness.tabs().0, ["https://example.org/start"]);
 
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("two words");
         harness.cx.simulate_keystrokes("enter");
         harness.cx.run_until_parked();
@@ -4279,7 +4373,7 @@ mod tests {
     fn a_site_keeps_the_size_it_was_given(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         let go = |harness: &mut Harness, address: &str| {
-            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_keystrokes("secondary-l");
             harness.cx.simulate_input(address);
             harness.cx.simulate_keystrokes("enter");
             harness.cx.run_until_parked();
@@ -4291,7 +4385,7 @@ mod tests {
                 .read_with(harness.cx, |browser, _| browser.active_tab().zoom)
         };
         go(&mut harness, "big.example/one");
-        harness.cx.simulate_keystrokes("cmd-=");
+        harness.cx.simulate_keystrokes("secondary-=");
         assert_eq!(zoom(&mut harness), 1.1);
         // Another site is its usual size; back on the first, its own.
         go(&mut harness, "other.example/");
@@ -4305,7 +4399,7 @@ mod tests {
     #[gpui::test]
     fn an_app_has_the_menu_and_the_links_a_web_page_has(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("apps.example/dir/a.wasm");
         harness.cx.simulate_keystrokes("enter");
         harness.cx.run_until_parked();
@@ -4389,6 +4483,9 @@ mod tests {
             .simulate_click(point(px(600.0), px(400.0)), Modifiers::default());
         assert!(harness.cx.debug_bounds("site-info-panel").is_none());
     }
+
+    const HISTORY_KEY: &str = design::keys("cmd-y", "ctrl-h");
+    const BOOKMARKS_KEY: &str = design::keys("cmd-alt-b", "ctrl-shift-o");
 
     /// The shell's ends of one fake engine.
     struct FakeEngine {
@@ -4596,7 +4693,7 @@ mod tests {
         );
 
         // Focusing the address bar selects the URL, so typing replaces it.
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("example.org");
         assert_eq!(harness.sent(0), []);
         harness.cx.simulate_keystrokes("enter");
@@ -4622,7 +4719,7 @@ mod tests {
         let mut harness = Harness::new(cx);
         harness.sent(0);
 
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("elsewhere.example");
         harness.cx.simulate_keystrokes("escape");
         // Focus is back on the page: a key goes to the engine, and nothing navigated.
@@ -4819,7 +4916,7 @@ mod tests {
             })
         };
 
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("apps.example/counter.wasm");
         harness.cx.simulate_keystrokes("enter");
         // The web engine is not asked to load it, and its page is taken off screen.
@@ -4853,7 +4950,7 @@ mod tests {
         assert_eq!(harness.tabs(), (vec![HOME_URL.to_owned()], 0));
 
         // And from a page, a page URL goes to the web engine as before.
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("example.org");
         harness.cx.simulate_keystrokes("enter");
         assert_eq!(
@@ -5280,7 +5377,7 @@ mod tests {
 
         // So does going somewhere from the address bar, unless the log is
         // being kept.
-        harness.cx.simulate_keystrokes("cmd-l");
+        harness.cx.simulate_keystrokes("secondary-l");
         harness.cx.simulate_input("example.org");
         harness.cx.simulate_keystrokes("enter");
         assert_eq!(logged(&mut harness), [] as [&str; 0]);
@@ -5345,7 +5442,7 @@ mod tests {
     fn a_page_stays_on_screen_until_the_next_page_of_its_site_has_drawn(cx: &mut TestAppContext) {
         let mut harness = Harness::new(cx);
         let go = |harness: &mut Harness, address: &str| {
-            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_keystrokes("secondary-l");
             harness.cx.simulate_input(address);
             harness.cx.simulate_keystrokes("enter");
             harness.cx.run_until_parked();
@@ -5402,7 +5499,7 @@ mod tests {
         let mut harness = Harness::new(cx);
         harness.sent(0);
         let go = |harness: &mut Harness, address: &str| {
-            harness.cx.simulate_keystrokes("cmd-l");
+            harness.cx.simulate_keystrokes("secondary-l");
             harness.cx.simulate_input(address);
             harness.cx.simulate_keystrokes("enter");
             harness.cx.run_until_parked();

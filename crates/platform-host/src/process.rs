@@ -749,19 +749,11 @@ fn serve(socket: Stream) -> io::Result<()> {
 ///
 /// The exit status says whether the app got to the end of the session.
 pub fn replay(app: &str, session: &str) -> ExitCode {
-    let read = |path: &str| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
-    let files = read(app).and_then(|bytes| Ok((bytes, read(session)?)));
+    let files = crate::files::then_confined(|read| Ok((read(app)?, read(session)?)));
     let (bytes, saved) = match files {
         Ok(files) => files,
-        Err(error) => {
-            eprintln!("browser-app: {error}");
-            return ExitCode::FAILURE;
-        }
+        Err(code) => return code,
     };
-    if let Err(error) = sandbox::enter() {
-        eprintln!("browser-app: {error}");
-        return ExitCode::FAILURE;
-    }
     let session = match crate::replay::Session::from_file(&saved) {
         Ok(session) => session,
         Err(error) => {

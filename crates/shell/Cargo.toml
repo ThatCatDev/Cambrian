@@ -31,6 +31,8 @@ platform-render.workspace = true
 design.workspace = true
 platform-host.workspace = true
 ureq.workspace = true
+dirs.workspace = true
+getrandom = "0.4"
 futures.workspace = true
 image.workspace = true
 smallvec.workspace = true
@@ -42,3 +44,7 @@ gpui = { workspace = true, features = ["test-support"] }
 surface-share.workspace = true
 objc2.workspace = true
 objc2-core-foundation.workspace = true
+
+# Reads the browser's own picture.
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { workspace = true, features = ["png"] }

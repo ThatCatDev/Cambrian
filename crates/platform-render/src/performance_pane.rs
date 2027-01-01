@@ -301,8 +301,7 @@ fn fact(name: &'static str, value: impl Into<SharedString>, theme: Theme) -> Div
 
 impl DevTools {
     fn save_profile(&mut self, profile: Arc<Profile>, cx: &mut Context<Self>) {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let directory = home.map_or_else(std::env::temp_dir, |home| home.join("Downloads"));
+        let directory = crate::downloads_directory();
         let chosen = cx.prompt_for_new_path(&directory, Some("app-profile.json"));
         cx.spawn(async move |_, _| {
             if let Ok(Ok(Some(path))) = chosen.await {

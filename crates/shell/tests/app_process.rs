@@ -2,7 +2,7 @@
 
 use std::io::Read as _;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use local_socket::Stream;
@@ -37,7 +37,7 @@ fn hostile() -> Vec<u8> {
 }
 
 struct AppProcess {
-    child: Child,
+    child: sandbox::Child,
     socket: Stream,
     /// What apps asked the browser to keep, in order.
     stored: Vec<(String, String)>,
@@ -50,10 +50,8 @@ impl AppProcess {
         let (ours, theirs) = Stream::pair().unwrap();
         ours.set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_browser-app"))
-            .stdin(local_socket::stream_as_stdin(theirs).unwrap())
-            .spawn()
-            .expect("the app process should start");
+        let program = Path::new(env!("CARGO_BIN_EXE_browser-app"));
+        let child = sandbox::start(program, &[], theirs).unwrap();
         Self {
             child,
             socket: ours,
