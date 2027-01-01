@@ -47,7 +47,8 @@ Tests on a simulated window cannot see everything. Look at what you changed in a
 | How the browser's own interface looks | `crates/design`, then `crates/gallery` |
 | How a page's tree is drawn, or the developer tools | `crates/platform-render` |
 | Reading documents, the tree itself, what the tools know | `crates/platform-core` |
-| Running apps | `crates/platform-host` |
+| Running apps | `crates/platform-host` (Wasmtime); the rules for answering their calls are in `crates/platform-core/src/app.rs` |
+| Pages and apps in browsers that are not Cambrian | `web/` |
 | What an app or document can say | `wit/ui.wit` |
 | The Rust library apps are written with | `crates/guest-sdk-rust` |
 | Chromium and how its frames reach the window | `engines/chromium` |

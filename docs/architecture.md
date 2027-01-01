@@ -26,7 +26,7 @@ Code from the internet only ever runs in the two sandboxed kinds: Chromium's ren
 | `crates/surface-share` | Passes GPU surfaces between processes on macOS. |
 | `engines/chromium` | The web engine. Its own Cargo workspace, because it builds against Chromium and has nothing else in common. |
 | `wit/ui.wit` | The contract of the app platform: every call an app can make. |
-| `crates/platform-core` | The platform without an engine or a window: the tree and the checks on every change to it, the document reader, and what the developer tools know (console lines, a page's history). Also built as WebAssembly for [other browsers](other-browsers.md). |
+| `crates/platform-core` | The platform without an engine or a window: the tree and the checks on every change to it, the document reader, how an app's calls are answered, an app's store, and what the developer tools know (console lines, a page's history, the record of requests). Also built as WebAssembly for [other browsers](other-browsers.md). |
 | `crates/platform-host` | Runs apps (Wasmtime) on top of `platform-core`, which it passes on. The body of `browser-app`. |
 | `crates/platform-render` | Draws a tree with GPUI in the shell, and sends events back. Also the developer tools. |
 | `crates/guest-sdk-rust` | `browser-ui`: the library apps written in Rust use. Compiled into the app, not the browser. |

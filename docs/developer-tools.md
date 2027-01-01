@@ -2,6 +2,8 @@
 
 What each pane of the browser's own tools does, the command-line options that go with them, and the ways to reach an app from outside the window.
 
+A page opened in another browser has a smaller set of the same tools (Tree, Console, Network, History), fed by the same code: see [In other browsers](other-browsers.md#the-developer-tools).
+
 ## The panes
 
 `cmd-alt-i`, or `--devtools` on the command line, opens a panel under the page (`--devtools=network` opens it on the requests, `--devtools=console` on what the app says, `--devtools=debugger` on the debugger, `--devtools=history` on the commits, `--devtools=performance` on what the app costs, `--devtools=storage` on the origin's store, `--devtools=faults` on what is made to go wrong, `--devtools=accessibility` on the page as it is said, `--devtools=security` on what holds the page in). Tree, Console, Debugger, History, Performance, Storage, Faults, Accessibility and Security are for the app or document the tab shows; Network works for web pages too:

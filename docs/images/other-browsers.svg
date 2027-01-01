@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" role="img" aria-labelledby="t d">
+<title id="t">One core, two browsers</title>
+<desc id="d">The shared crate platform-core sits in the middle. On the left the Cambrian browser puts Wasmtime and its own renderer around it. On the right a page in another browser puts that browser's WebAssembly engine and HTML around the same crate.</desc>
+<style>
+.box{fill:#fff;stroke:#1b1d21;stroke-width:1.5}
+.core{fill:#e3ecfb;stroke:#2457c5;stroke-width:2}
+.soft{fill:#f3f4f6;stroke:#9aa0a8;stroke-width:1.5}
+.h{font-weight:600;font-size:15px}
+.s{fill:#4b5159;font-size:13px}
+.a{stroke:#1b1d21;stroke-width:1.5;fill:none;marker-end:url(#m)}
+</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1b1d21"/></marker></defs>
+<rect width="880" height="420" fill="#fff"/>
+<text x="150" y="30" text-anchor="middle" class="h">In Cambrian</text>
+<text x="730" y="30" text-anchor="middle" class="h">In another browser</text>
+<text x="440" y="30" text-anchor="middle" class="h">The same for both</text>
+
+<rect x="24" y="52" width="252" height="72" rx="8" class="box"/>
+<text x="150" y="82" text-anchor="middle" class="h">Wasmtime</text>
+<text x="150" y="104" text-anchor="middle" class="s">runs the app, in its own process</text>
+
+<rect x="604" y="52" width="252" height="72" rx="8" class="box"/>
+<text x="730" y="76" text-anchor="middle" class="h">The browser's own engine</text>
+<text x="730" y="96" text-anchor="middle" class="s">runs the app, in a worker,</text>
+<text x="730" y="114" text-anchor="middle" class="s">taken apart on arrival</text>
+
+<rect x="320" y="52" width="240" height="316" rx="10" class="core"/>
+<text x="440" y="80" text-anchor="middle" class="h">platform-core</text>
+<text x="440" y="112" text-anchor="middle" class="s">the document reader</text>
+<text x="440" y="140" text-anchor="middle" class="s">the tree, and the checks</text>
+<text x="440" y="158" text-anchor="middle" class="s">on every change to it</text>
+<text x="440" y="190" text-anchor="middle" class="s">how an app's calls are answered:</text>
+<text x="440" y="208" text-anchor="middle" class="s">what it may queue, print, ask</text>
+<text x="440" y="240" text-anchor="middle" class="s">an app's store</text>
+<text x="440" y="272" text-anchor="middle" class="s">what the tools know:</text>
+<text x="440" y="290" text-anchor="middle" class="s">console, history, requests</text>
+<text x="440" y="340" text-anchor="middle" class="s">one copy of each</text>
+
+<rect x="24" y="174" width="252" height="72" rx="8" class="box"/>
+<text x="150" y="204" text-anchor="middle" class="h">Cambrian's renderer</text>
+<text x="150" y="226" text-anchor="middle" class="s">lays the tree out and draws it</text>
+
+<rect x="604" y="174" width="252" height="72" rx="8" class="box"/>
+<text x="730" y="204" text-anchor="middle" class="h">cambrian.js</text>
+<text x="730" y="226" text-anchor="middle" class="s">makes HTML elements of the tree</text>
+
+<rect x="24" y="296" width="252" height="72" rx="8" class="box"/>
+<text x="150" y="326" text-anchor="middle" class="h">Developer tools panes</text>
+<text x="150" y="348" text-anchor="middle" class="s">drawn by the browser</text>
+
+<rect x="604" y="296" width="252" height="72" rx="8" class="box"/>
+<text x="730" y="326" text-anchor="middle" class="h">cambrian-tools.js</text>
+<text x="730" y="348" text-anchor="middle" class="s">drawn as HTML, opened with alt-T</text>
+
+<path class="a" d="M276 88H318"/><path class="a" d="M604 88H562"/>
+<path class="a" d="M320 210H278"/><path class="a" d="M560 210H602"/>
+<path class="a" d="M320 332H278"/><path class="a" d="M560 332H602"/>
+<text x="440" y="402" text-anchor="middle" class="s">Calls go in at the top; changes to draw and answers for the tools come out.</text>
+</svg>

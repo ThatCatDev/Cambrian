@@ -199,7 +199,7 @@ if (inWorker) {
   function stopped(error) {
     app = null;
     const why = error?.message ?? String(error);
-    postMessage({ stopped: why === 'unreachable' ? 'The app stopped: it crashed' : `The app stopped: ${why}` });
+    postMessage({ stopped: `The app stopped: ${why}` });
     close();
   }
 

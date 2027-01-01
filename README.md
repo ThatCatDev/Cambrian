@@ -80,7 +80,7 @@ That opens a document that links to the examples. `cmd-alt-i` opens the develope
 | See examples | [`examples/`](examples/README.md) |
 | Understand how it works | [How Cambrian works](docs/README.md): the processes, the two engines, the app platform, security |
 | Use the developer tools | [Developer tools](docs/developer-tools.md) |
-| Open a page in another browser | [In other browsers](docs/other-browsers.md) |
+| Open a page or run an app in another browser | [In other browsers](docs/other-browsers.md) |
 | Know what is missing | [Current limits](docs/limits.md) |
 | Build, run and test it | [Building and running](docs/building.md) |
 | Work on the browser itself | [CONTRIBUTING.md](CONTRIBUTING.md) |

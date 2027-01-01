@@ -22,6 +22,7 @@ covers the task before changing anything:
 | `docs/app-platform.md` | Apps, the contract, limits, the Rust SDK, surfaces |
 | `wit/ui.wit` | The contract itself: every node kind, style, event and call |
 | `crates/platform-core/src/document/markup.rs` (top) | The markup's full grammar |
+| `docs/other-browsers.md` | How pages and apps are shown in browsers that are not Cambrian (`web/`), and what is shared with the browser |
 | `docs/building.md`, `docs/developer-tools.md`, `docs/limits.md` | Commands, developer tools, known limits |
 
 ## Pick the kind of page
