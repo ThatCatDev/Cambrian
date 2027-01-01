@@ -1,19 +1,44 @@
 //! Unix sockets on Windows.
 
+use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::windows::io::{
-    AsRawHandle as _, AsRawSocket as _, BorrowedHandle, FromRawSocket as _, OwnedHandle, RawSocket,
+    AsRawHandle as _, AsRawSocket as _, BorrowedHandle, FromRawSocket as _, OwnedHandle, RawHandle,
+    RawSocket,
 };
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use socket2::{Domain, SockAddr, Socket, Type};
 
 /// One end of a connection.
 #[derive(Debug)]
-pub struct Stream(Socket);
+pub struct Stream {
+    socket: Socket,
+    /// Shared with every clone of this stream.
+    uses: Arc<Uses>,
+}
+
+/// What the clones of a stream have to know of each other. On other systems
+/// shutting a connection down ends the reads and writes that wait on it. On
+/// Windows they wait on, so here whoever shuts it down ends them.
+#[derive(Debug, Default)]
+struct Uses {
+    /// Whether the connection was shut down for both reading and writing.
+    shut: AtomicBool,
+    /// How many threads are reading or writing.
+    threads: AtomicUsize,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Ends what other threads of this process wait for on a handle.
+    fn CancelIoEx(handle: RawHandle, which: *const c_void) -> i32;
+}
 
 /// A socket that other processes connect to by its path.
 #[derive(Debug)]
@@ -23,7 +48,29 @@ impl Stream {
     pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
         socket.connect(&SockAddr::unix(path)?)?;
-        Ok(Self(socket))
+        Ok(Self::new(socket))
+    }
+
+    fn new(socket: Socket) -> Self {
+        Self {
+            socket,
+            uses: Arc::default(),
+        }
+    }
+
+    /// Reads or writes, unless the connection was shut down. `None` if it
+    /// was, before this or while it waited.
+    fn while_open(
+        &self,
+        act: impl FnOnce(&Socket) -> io::Result<usize>,
+    ) -> Option<io::Result<usize>> {
+        // Counted before `shut` is read: a thread that misses `shut` here is
+        // one that `shutdown` sees and waits for.
+        self.uses.threads.fetch_add(1, Ordering::SeqCst);
+        let open = || !self.uses.shut.load(Ordering::SeqCst);
+        let done = open().then(|| act(&self.socket));
+        self.uses.threads.fetch_sub(1, Ordering::SeqCst);
+        done.filter(|done| done.is_ok() || open())
     }
 
     /// Two ends of one connection. Windows cannot make these directly, so
@@ -43,31 +90,52 @@ impl Stream {
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
+        Ok(Self {
+            socket: self.socket.try_clone()?,
+            uses: Arc::clone(&self.uses),
+        })
     }
 
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        self.0.shutdown(how)
+        let result = self.socket.shutdown(how);
+        if how == Shutdown::Both {
+            self.uses.shut.store(true, Ordering::SeqCst);
+            // Again and again, because a thread may have been counted and not
+            // be waiting yet. It takes one or two rounds; the limit is there
+            // so that no fault of the system's can hold the caller.
+            for _ in 0..1000 {
+                if self.uses.threads.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                // SAFETY: the socket is open, and a null pointer stands for
+                // everything that waits on it.
+                unsafe { CancelIoEx(self.socket.as_raw_socket() as _, std::ptr::null()) };
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        result
     }
 
-    pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
-        self.0.set_read_timeout(timeout)
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.socket.set_read_timeout(timeout)
     }
 
     pub fn peer_addr(&self) -> io::Result<SockAddr> {
-        self.0.peer_addr()
+        self.socket.peer_addr()
     }
 }
 
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buffer)
+        self.while_open(|mut socket| socket.read(buffer))
+            .unwrap_or(Ok(0))
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes)
+        self.while_open(|mut socket| socket.write(bytes))
+            .unwrap_or_else(|| Err(io::ErrorKind::BrokenPipe.into()))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -84,7 +152,7 @@ impl Listener {
     }
 
     pub fn accept(&self) -> io::Result<Stream> {
-        self.0.accept().map(|(socket, _)| Stream(socket))
+        self.0.accept().map(|(socket, _)| Stream::new(socket))
     }
 
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<Stream>> {
@@ -103,7 +171,7 @@ pub trait IntoSocket {
 
 impl IntoSocket for Stream {
     fn into_socket(self) -> Socket {
-        self.0
+        self.socket
     }
 }
 
@@ -138,7 +206,7 @@ unsafe fn socket_from_stdin() -> Socket {
 
 pub unsafe fn stream_from_stdin() -> Stream {
     // SAFETY: the caller promises what `socket_from_stdin` asks for.
-    Stream(unsafe { socket_from_stdin() })
+    Stream::new(unsafe { socket_from_stdin() })
 }
 
 pub unsafe fn listener_from_stdin() -> Listener {

@@ -78,3 +78,15 @@ fn shutting_a_connection_down_wakes_a_reader() {
     ours.shutdown(Shutdown::Both).unwrap();
     assert_eq!(reader.join().unwrap(), 0);
 }
+
+#[test]
+fn shutting_a_connection_down_wakes_a_writer() {
+    let (ours, _theirs) = Stream::pair().unwrap();
+    let mut writing = ours.try_clone().unwrap();
+    // Nobody reads at the other end, so this waits once what the system
+    // keeps for it is full.
+    let writer = std::thread::spawn(move || while writing.write_all(&[0; 65536]).is_ok() {});
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    ours.shutdown(Shutdown::Both).unwrap();
+    writer.join().unwrap();
+}
