@@ -5,7 +5,7 @@ name: Tests
 
 on:
   push:
-    branches: [master]
+    branches: [master, claude/tender-goldberg-s2c5si]
   pull_request:
   workflow_dispatch:
 
