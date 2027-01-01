@@ -4,6 +4,7 @@ members = [
     "crates/shell",
     "crates/engine-ipc",
     "crates/surface-share",
+    "crates/platform-core",
     "crates/platform-host",
     "crates/guest-sdk-rust",
     "crates/platform-render",
@@ -27,6 +28,7 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 engine-ipc = { path = "crates/engine-ipc" }
+platform-core = { path = "crates/platform-core" }
 platform-host = { path = "crates/platform-host" }
 platform-render = { path = "crates/platform-render" }
 sandbox = { path = "crates/sandbox" }

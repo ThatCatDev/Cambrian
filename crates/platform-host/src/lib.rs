@@ -12,7 +12,6 @@
 
 pub mod code;
 mod debug;
-pub mod document;
 pub mod headless;
 pub mod ipc;
 mod island;
@@ -22,7 +21,6 @@ pub mod replay;
 mod runtime;
 pub mod storage;
 mod symbols;
-mod tree;
 
 pub use debug::MEMORY_SHOWN;
 pub use profile::{Profile, ProfileFrame};
@@ -32,15 +30,16 @@ pub use runtime::{
     Startup, StepKind, TIME_PER_CALL, Voice, render, start, start_as, start_debugging,
     start_debugging_with, start_from_session, start_replaying,
 };
+pub use platform_core::{document, tree};
 pub use tree::{
     MAX_DRAW_COMMANDS, MAX_NODES, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError,
     kind_of,
 };
 
-pub use runtime::bindings::browser::ui::http::{Method, Request, Response};
+pub use platform_core::{Method, Request, Response};
 
 /// The types of `wit/ui.wit`.
-pub use runtime::bindings::browser::ui::types::{
+pub use platform_core::{
     Align, Animation, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
     InteractionState, Justify, Keyframe, Length, NodeKind, PathSegment, Point, Rectangle, Role,
     Semantics, Size, StrokedPath, StyleProp, TextAlign, TextLine,

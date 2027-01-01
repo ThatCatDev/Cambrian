@@ -1,65 +1,16 @@
-//! Cambrian's document reader, built as WebAssembly for other browsers.
+//! Cambrian's core, built as WebAssembly for other browsers.
 //!
-//! This is not a second reader. The files that read a document in the
-//! browser (`crates/platform-host/src/document` and `tree.rs`) are compiled
-//! here as they are, so that a page means the same thing in both places.
-//! What differs is what is done with the result: the browser lays the tree
-//! out and draws it, and here each batch of changes is handed to the script
-//! beside this (`cambrian.js`) as JSON, which makes HTML elements of it.
-//!
-//! The types come from `wit/ui.wit`, as the browser's do.
-#![allow(dead_code, unused_imports, clippy::all)]
-
-mod bindings {
-    wit_bindgen::generate!({
-        world: "app",
-        path: "../wit",
-        additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
-    });
-}
-
-pub use bindings::browser::ui::http::{Method, Request, Response};
-pub use bindings::browser::ui::types::{
-    Align, Animation, Color, Cursor, Direction, DrawCommand, Edges, Event, EventKind, FilledPath,
-    InteractionState, Justify, Keyframe, Length, NodeKind, PathSegment, Point, Rectangle, Role,
-    Semantics, Size, StrokedPath, StyleProp, TextAlign, TextLine,
-};
-pub use tree::{Mutation, NodeId, ROOT, Tree};
-
-#[path = "../../crates/platform-host/src/document/mod.rs"]
-pub mod document;
-/// What a document carries of its app's start. Only read past here: apps
-/// are not started by this module. The shape is the browser's
-/// (`crates/platform-host/src/replay.rs`), so that a stream that holds one
-/// is still read.
-pub mod replay {
-    use serde::{Deserialize, Serialize};
-
-    use crate::{Request, Response};
-
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-    pub struct Recording {
-        pub random: Vec<u8>,
-        pub clock: Vec<u64>,
-        pub answers: Vec<(Request, Result<Response, String>)>,
-    }
-
-    impl Recording {
-        pub fn check(&self) -> Result<(), String> {
-            Ok(())
-        }
-
-        pub fn is_empty(&self) -> bool {
-            self.random.is_empty() && self.clock.is_empty() && self.answers.is_empty()
-        }
-    }
-}
-#[path = "../../crates/platform-host/src/tree.rs"]
-mod tree;
+//! This is not a second implementation. `platform-core` is the crate the
+//! browser itself reads documents and holds the tree with, compiled here as
+//! it is, so that a page means the same thing in both places. What differs
+//! is what is done with the result: the browser lays the tree out and draws
+//! it, and here each batch of changes is handed to the script beside this
+//! (`cambrian.js`) as JSON, which makes HTML elements of it.
 
 use std::cell::RefCell;
 
-use document::{Format, Reader};
+use platform_core::document::{Format, Reader};
+use platform_core::{EventKind, Mutation};
 
 thread_local! {
     /// The document being read. One instance of this module reads one.

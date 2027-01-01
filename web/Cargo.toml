@@ -10,10 +10,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.64"
-serde = { version = "1", features = ["derive"] }
+platform-core = { path = "../crates/platform-core" }
 serde_json = "1"
-postcard = { version = "1", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = "s"

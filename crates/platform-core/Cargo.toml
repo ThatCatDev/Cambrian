@@ -1,0 +1,21 @@
+[package]
+name = "platform-core"
+description = "The app platform without an engine or a window: the UI tree, the document reader and what goes with them. The browser and the build for other browsers both stand on it."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+# The types of wit/ui.wit are generated where this is built: by Wasmtime's
+# generator for the browser, whose engine needs its own, and by wit-bindgen
+# for WebAssembly, where there is no Wasmtime. Both write the same types
+# from the same file.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wasmtime = { version = "=52.0.1", default-features = false, features = ["component-model", "runtime", "async", "std"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "=0.64.1"

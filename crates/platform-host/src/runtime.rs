@@ -12,18 +12,7 @@ use crate::replay::{Heard, Inputs, MAX_ANSWERS, MAX_SESSION, Recording, Session,
 use crate::tree::{Mutation, NodeId};
 use crate::{DrawCommand, Event, EventKind, InteractionState, NodeKind, Semantics, StyleProp};
 
-pub(crate) mod bindings {
-    wasmtime::component::bindgen!({
-        world: "app",
-        path: "../../wit",
-        additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
-        imports: { default: trappable },
-        // Called as futures, which is what lets an app be paused where it
-        // is for the developer tools. Nothing here ever waits, so each
-        // call is run to its end on the app's own thread (`finish`).
-        exports: { default: async },
-    });
-}
+pub(crate) use platform_core::bindings;
 
 use bindings::browser::ui::http::{self, Request, Response};
 use bindings::browser::ui::{console, storage, tree, types};
