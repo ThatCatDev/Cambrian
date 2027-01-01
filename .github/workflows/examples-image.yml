@@ -30,7 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
       - name: Tools for the Go example
         run: brew install tinygo-org/tools/tinygo wasm-tools || true
       - name: Build the examples
