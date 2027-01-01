@@ -121,7 +121,8 @@ impl AppProcess {
                     AppUpdate::Heard(_)
                     | AppUpdate::Session(_)
                     | AppUpdate::Started(_)
-                    | AppUpdate::Called(_),
+                    | AppUpdate::Called(_)
+                    | AppUpdate::Better(_),
                 ) => {}
                 other => return other,
             }
@@ -1677,6 +1678,44 @@ fn compiled_code_is_handed_over_to_be_kept_and_used_when_given_back() {
     assert_eq!(third.compiled.len(), 1);
     // What was handed over each time is code, not the word that none is coming.
     assert!(!third.compiled[0].1.is_empty());
+}
+
+/// This example is large enough to be started on quickly made code without
+/// being asked to.
+#[test]
+fn a_large_app_is_moved_to_better_code_and_starts_on_it_the_next_time() {
+    use platform_host::code::Compiled;
+
+    let console = build("examples/console-rs", "console_rs.wasm");
+    assert!(console.len() > platform_host::code::QUICK_FROM);
+    let key = platform_host::code::key(&console);
+    let mut first = AppProcess::spawn();
+    first.send(ToApp::Storage, &[]);
+    first.start(1, &console, "http://site.example/console.wasm");
+    let (mut compiled, mut better) = (None, None);
+    while better.is_none() {
+        match first.next_told().1 {
+            AppUpdate::Started(startup) => compiled = Some(startup.compiled),
+            AppUpdate::Better(how) => better = Some(how),
+            AppUpdate::Stopped(reason) => panic!("the app stopped: {reason}"),
+            _ => {}
+        }
+    }
+    assert_eq!(compiled, Some(Compiled::Quickly));
+    assert!(matches!(better, Some(Ok(_))), "{better:?}");
+    first.await_compiled(1);
+
+    let mut second = AppProcess::spawn();
+    second.send(ToApp::Storage, &[]);
+    second.send(ToApp::Code { key }, &first.compiled[0].1);
+    second.start(1, &console, "http://site.example/console.wasm");
+    let startup = loop {
+        if let AppUpdate::Started(startup) = second.next_told().1 {
+            break startup;
+        }
+    };
+    assert_eq!(startup.compiled, Compiled::Kept);
+    second.commit(1);
 }
 
 /// The text a batch of changes sets.

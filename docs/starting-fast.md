@@ -35,9 +35,28 @@ That gives three ways for an app to get running:
 
 - **Seen before.** The kept code is read in, in about 5 ms, and the app runs at full speed from the start. This is every visit after the first.
 - **First visit, small app** (under 256 KiB). Cranelift compiles it, in about a tenth of a second or less. That is not long enough to be worth running slower for, so Winch is not used.
-- **First visit, large app** (256 KiB or more). Winch compiles it so that the page shows soon, and the app starts on that code. Cranelift compiles the same app on another thread meanwhile, and its code is kept for next time.
+- **First visit, large app** (256 KiB or more). Winch compiles it so that the page shows soon, and the app starts on that code. Cranelift compiles the same app on another thread meanwhile. When it is done the running app is moved to its code, which is also kept for next time.
 
 Both compilers use every core the machine has.
+
+## Moving a running app to better code
+
+An app runs only while the browser calls it: to start it, to tell it of an event or to give it an answer. Between two calls nothing of it is running, and all its state is in its memory and its global variables. So the browser can give that state to another copy of the app and go on with the copy:
+
+1. Before a large app is compiled, a small module is added to it that can read and write its memory and globals. Only the browser can call it. Both compilers compile the app with that module in it.
+2. When Cranelift is done, its thread starts a copy of the app on the new code and gets as much memory ready for it as the app has by then.
+3. Between two calls, the browser copies the memory and the globals into the copy. The requests the app is waiting for, its clock and everything else the browser knows of it stay as they are.
+4. The next call goes to the copy, and the old one is dropped.
+
+The app is held up for step 3 alone. That took 0.6 ms for an app with a small state and 19 ms for one with 64 MiB ([how it was measured](experiments/moving-to-better-code/README.md)). While the state is copied the app's memory is there twice. Adding the module takes up to 6 ms for each MiB of app, before the quick compiler starts.
+
+Some apps stay on Winch's code until their next start, because they have state that is somewhere else:
+
+- an app that changes its tables of functions or drops its data segments while it runs;
+- one with two memories, with a memory that starts out empty, with more than 64 global variables that change, or that uses one module twice or inside another component;
+- one that holds something open other than standard output and standard error, or that has closed one of those and not the other.
+
+Nothing that `examples/build.sh` builds is among them. The Performance pane says when an app was moved, or why it was not. An app that is being profiled is moved when the profile ends. An app that is being debugged never runs on Winch's code.
 
 ## How compiled code is kept
 
@@ -66,11 +85,11 @@ What web browsers add for WebAssembly is **tiering while the program runs**. The
 | Quick compiler | Liftoff | Winch |
 | Optimising compiler | TurboFan | Cranelift |
 | Starts on quick code | Yes | Yes, for a large app on its first visit |
-| Moves to better code while running | Yes, a function at a time | **No.** The better code is used from the next start. |
+| Moves to better code while running | Yes, a function at a time | Yes, the whole app at once, between two calls |
 | Keeps compiled code between visits | Yes, in its cache | Yes, by origin |
 | Compiles while downloading | Yes | **No.** See below. |
 
-The missing row is a limit of Wasmtime, which cannot swap the code of an app that is running. It matters only on the first visit to a large app, and only for as long as that visit lasts.
+Wasmtime cannot swap the code of an app that is running, which is why the whole app is moved to another copy. What a web browser can do and this cannot is change code in the middle of a long call: here that call finishes on the code it began on.
 
 For WebAssembly, tiering is about starting sooner and not about running faster. A JavaScript JIT gets its speed from watching a program run, guessing the types of things, and compiling again for those guesses. WebAssembly is already typed, and was already optimised by the compiler that made it, so one thorough compile gets close to all the speed there is.
 
@@ -103,7 +122,6 @@ What stops a very large app is the machine's memory, not a rule.
 
 - **Nothing is compiled while an app downloads.** The compile starts when the last byte has arrived. See [below](#compiling-during-the-download-not-built).
 - **Nothing runs before the whole app has arrived.** This is not only Cambrian's limit: a WebAssembly program needs all of itself before it can be started, because any part may call any other. A web browser can compile during the download, but it too waits for the end before running anything.
-- **A running app is not moved from Winch's code to Cranelift's.**
 - **Starting from a snapshot** of an app that has already run its start-up was tried and is not built in. [Documents](documents.md#starting-from-a-snapshot-tried-not-built-in) says what was found.
 
 So the way to make something very large start fast is not to send it as one piece. Send a document first so there is a page at once, and split the program into apps that arrive as they are needed.
@@ -124,6 +142,6 @@ It was left for now. Splitting a large program into apps that arrive as they are
 
 ## Seeing it for a real app
 
-The developer tools' Performance pane (`cmd-alt-i`) says, under *Starting*, how long the app took to download, how large it is, how its code was made ready (compiled by the thorough compiler, by the quick one, or kept from an earlier visit and only read in) and how long that took, how long its own start-up ran, and when its first commit came.
+The developer tools' Performance pane (`cmd-alt-i`) says, under *Starting*, how long the app took to download, how large it is, how its code was made ready (compiled by the thorough compiler, by the quick one, or kept from an earlier visit and only read in) and how long that took, when an app started on the quick compiler's code was moved to better code, how long its own start-up ran, and when its first commit came.
 
 *Compile afresh* in the Faults pane ignores kept code, so that every start behaves like a first visit.

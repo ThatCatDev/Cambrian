@@ -334,6 +334,7 @@ impl<H: AppHost> AppHost for IslandHost<H> {
             | AppUpdate::Breakpoints(_)
             | AppUpdate::Started(_)
             | AppUpdate::Called(_)
+            | AppUpdate::Better(_)
             | AppUpdate::Profiling(_)
             | AppUpdate::Profile(_)
             | AppUpdate::Heard(_)

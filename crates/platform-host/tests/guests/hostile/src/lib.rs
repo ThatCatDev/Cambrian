@@ -54,6 +54,9 @@ impl browser_ui::bindings::Guest for Hostile {
             "read-file" => {
                 report(std::fs::read_to_string("/etc/passwd").is_ok());
             }
+            // Goes on holding a handle to its input, which is not in its
+            // memory.
+            "hold-input" => std::mem::forget(wasip2::cli::stdin::get_stdin()),
             "list-directory" => {
                 report(std::fs::read_dir("/").is_ok());
             }

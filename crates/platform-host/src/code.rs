@@ -6,8 +6,9 @@
 //!
 //! There are two compilers. A large app with no kept code is compiled by
 //! the quick one, so that it starts soon, and by the thorough one meanwhile,
-//! on another thread; only the thorough one's code is kept. The quick one's
-//! code runs two to four times slower, so a small app, which the thorough
+//! on another thread; only the thorough one's code is kept, and the running
+//! app is moved to it when it is ready. The quick one's code runs two to
+//! four times slower, so a small app, which the thorough
 //! one is done with soon enough, is not put through it.
 //!
 //! The app process cannot keep anything: it has no files. It gives what it
@@ -19,8 +20,9 @@
 //! compiled code apart and only ever hands it to that origin's process, so
 //! what a process is given was made by a process of its own origin.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
 use wasmtime::Engine;
@@ -47,6 +49,15 @@ static QUICK_FROM_NOW: AtomicUsize = AtomicUsize::new(QUICK_FROM);
 /// none to always use it, `usize::MAX` never to.
 pub fn start_quickly_from(size: usize) {
     QUICK_FROM_NOW.store(size, Ordering::Relaxed);
+}
+
+static MOVE: AtomicBool = AtomicBool::new(true);
+
+/// Whether an app started on quickly compiled code is moved to the better
+/// code when that is ready. It is, unless this is told otherwise, which is
+/// for measuring what it is worth.
+pub fn move_running_apps(on: bool) {
+    MOVE.store(on, Ordering::Relaxed);
 }
 
 pub fn key(app: &[u8]) -> Key {
@@ -83,6 +94,10 @@ pub(crate) struct Compilers {
     pub best: Engine,
 }
 
+/// Takes the better code for a running app and how many globals the app
+/// has, or why the app cannot be moved to it.
+pub(crate) type Better = Box<dyn FnOnce(Result<(Component, u32), String>) + Send>;
+
 /// How an app's code came to be ready to run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Compiled {
@@ -92,7 +107,7 @@ pub enum Compiled {
     #[default]
     Thoroughly,
     /// By the quick compiler, whose code runs two to four times slower;
-    /// the thorough one's is made meanwhile for the next visit.
+    /// the app is moved to the thorough one's when that is ready.
     Quickly,
     /// To be debugged, which runs slower still and is never kept.
     ForDebugging,
@@ -103,11 +118,15 @@ pub enum Compiled {
 /// With compiled code offered for it, that is used. Otherwise a small app
 /// is compiled thoroughly, and a large one the quick way so that it can
 /// start, with the better code made on another thread. Either way the
-/// better code is passed on to be kept: a large app runs on the quick code
-/// this once, and on the better code every time after.
+/// better code is passed on to be kept, for every start after this one.
+///
+/// `better` is given a large app's better code for the app that is running.
+/// Both compiles are then of the app with its state opened up
+/// ([`crate::movable`]), so the code that is kept is too.
 pub(crate) fn component(
     compilers: &'static Compilers,
     app: &[u8],
+    better: Option<Better>,
 ) -> wasmtime::Result<(&'static Engine, Component, Compiled)> {
     let key = key(app);
     let offered = {
@@ -132,38 +151,66 @@ pub(crate) fn component(
     if app.len() < QUICK_FROM_NOW.load(Ordering::Relaxed) {
         return thoroughly();
     }
-    let Ok(quick) = Component::from_binary(&compilers.fast, app) else {
+    // On one and the same engine there is nothing to gain.
+    let better = better.filter(|_| {
+        MOVE.load(Ordering::Relaxed) && !Engine::same(&compilers.fast, &compilers.best)
+    });
+    let (app, better) = match better.map(|better| (crate::movable::movable(app), better)) {
+        Some((Ok((opened, globals)), better)) => (Cow::Owned(opened), Some((globals, better))),
+        Some((Err(reason), better)) => {
+            better(Err(reason));
+            (Cow::Borrowed(app), None)
+        }
+        None => (Cow::Borrowed(app), None),
+    };
+    let Ok(quick) = Component::from_binary(&compilers.fast, &app) else {
         // What the quick compiler cannot take, the other may; and if the
         // app is not an app at all, its error is the one worth showing.
         return thoroughly();
     };
-    if COMPILED.get().is_some() {
-        let app = app.to_vec();
-        let better = move || {
-            match Component::from_binary(&compilers.best, &app) {
-                Ok(component) => keep(key, &component),
+    if COMPILED.get().is_some() || better.is_some() {
+        let app = app.into_owned();
+        // Shared, so that it can still be answered if there is no thread.
+        let better = Arc::new(Mutex::new(better));
+        let answer = {
+            let better = better.clone();
+            move |made: Result<Component, String>| {
+                let waiting = better.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some((globals, better)) = waiting {
+                    better(made.map(|component| (component, globals)));
+                }
+            }
+        };
+        let unable = answer.clone();
+        let compile = move || match Component::from_binary(&compilers.best, &app) {
+            Ok(component) => {
+                answer(Ok(component.clone()));
+                keep(key, &component);
+            }
+            Err(error) => {
+                answer(Err(format!(
+                    "the thorough compiler cannot take it: {error}"
+                )));
                 // Nothing to keep, said so that nobody waits for it.
-                Err(_) => nothing_to_keep(key),
+                nothing_to_keep(key);
             }
         };
         // Without the thread nothing is kept, and the next visit compiles again.
-        drop(
-            std::thread::Builder::new()
-                .name("app-compile".into())
-                .spawn(better),
-        );
+        let compiling = std::thread::Builder::new()
+            .name("app-compile".into())
+            .spawn(compile);
+        if compiling.is_err() {
+            unable(Err("there was no thread to compile it on".into()));
+        }
     }
     Ok((&compilers.fast, quick, Compiled::Quickly))
 }
 
 /// Passes the better compiler's code for an app on to be kept.
 fn keep(key: Key, component: &Component) {
+    let Some(keep) = COMPILED.get() else { return };
     match component.serialize() {
-        Ok(code) if code.len() <= MAX_SIZE => {
-            if let Some(keep) = COMPILED.get() {
-                keep(key, code);
-            }
-        }
+        Ok(code) if code.len() <= MAX_SIZE => keep(key, code),
         _ => nothing_to_keep(key),
     }
 }

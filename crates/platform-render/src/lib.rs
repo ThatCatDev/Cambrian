@@ -779,6 +779,7 @@ impl AppView {
             AppUpdate::Memory(part) => self.memory = Some(part),
             AppUpdate::Breakpoints(list) => self.breakpoints = list,
             AppUpdate::Started(startup) => self.performance.startup = Some(startup),
+            AppUpdate::Better(better) => self.performance.better = Some(better),
             AppUpdate::Called(cost) => {
                 if let Some(warning) = self.performance.called(cost) {
                     self.note(devtools::Entry::notice(&warning));
