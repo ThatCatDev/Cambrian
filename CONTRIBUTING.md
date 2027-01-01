@@ -41,7 +41,7 @@ If you changed the Go examples:
 (cd examples/live-go && go vet ./... && go test ./...)
 ```
 
-*Tests* (`.github/workflows/tests.yml`) runs these checks on Linux for every pull request, with the tests that need TinyGo. Windows and macOS are left out of a pull request, because their machines are slower to come by and to build on: the Windows jobs of *Tests* and the *macOS* workflow (`.github/workflows/macos.yml`, which also tests the web engine and packs the browser there) run once a change is on `master`. So look at their results after a change to code that only one system compiles, or start them by hand on the branch first (*Actions → Tests* or *macOS → Run workflow*). A third, *Packages* (`.github/workflows/package.yml`), packs the browser and starts the packages, on `master` and for a change to how they are made. None of them builds the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them. One more (`.github/workflows/pr-title.yml`) checks the pull request's title: see [Commits and pull requests](#commits-and-pull-requests).
+*Tests* (`.github/workflows/tests.yml`) runs these checks on Linux for every pull request, with the tests that need TinyGo. Windows and macOS are left out of a pull request, because their machines are slower to come by and to build on: the Windows jobs of *Tests* and the *macOS* workflow (`.github/workflows/macos.yml`, which also tests the web engine and packs the browser there) run once a change is on `master`, where the *Release* workflow (`.github/workflows/release.yml`) starts all of them. So look at their results after a change to code that only one system compiles, or start them by hand on the branch first (*Actions → Tests* or *macOS → Run workflow*). A third, *Packages* (`.github/workflows/package.yml`), packs the browser and starts the packages, on `master` and for a change to how they are made. None of them builds the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them. One more (`.github/workflows/pr-title.yml`) checks the pull request's title: see [Commits and pull requests](#commits-and-pull-requests).
 
 The browser runs on Linux, macOS and Windows, so a change has to work on all three. What differs between them is kept in few places: `crates/sandbox` (confining a process), `crates/local-socket` (connections between processes), `design::frame` and `design::keys` (window buttons and shortcuts), and `engines/chromium/bundle.sh`. Use those rather than asking for the system anew.
 
@@ -98,10 +98,10 @@ feat!: Take the size of an image from the document
 
 | The title starts with | For | What it does to the version |
 | --- | --- | --- |
-| `fix:` | A fault put right | Patch: 0.3.1 → 0.3.2 |
-| `perf:` | The same thing, done faster or with less | Patch |
-| `revert:` | Taking a change back out | Patch |
-| `feat:` | Something the browser, a page or an app can now do | Minor: 0.3.1 → 0.4.0 |
+| `fix:` | A fault put right | Minor: 0.3.0 → 0.4.0 |
+| `perf:` | The same thing, done faster or with less | Minor |
+| `revert:` | Taking a change back out | Minor |
+| `feat:` | Something the browser, a page or an app can now do | Minor |
 | Any kind with `!` before the colon (`feat!:`, `fix!:`) | A change that breaks pages or apps written for the version before, such as an incompatible change to `wit/ui.wit` | Minor while the version is below 1.0, major after (see below) |
 | `docs:`, `test:`, `refactor:`, `style:`, `build:`, `ci:`, `chore:` | Documentation, tests, code moved without changing what it does, formatting, the build, the workflows, and the rest | None: no release |
 
@@ -116,17 +116,8 @@ The *Pull request title* workflow (`.github/workflows/pr-title.yml`) fails a pul
 
 ## Releases
 
-Nobody picks a version number or writes a tag by hand. When a change reaches `master`, the *Release* workflow (`.github/workflows/release.yml`) runs [semantic-release](https://semantic-release.gitbook.io/), which reads the commits since the last release and takes the largest step any of them calls for. If none calls for one, there is no release. Otherwise it pushes a tag (`v0.4.0`) and creates a GitHub Release whose notes list the features and fixes, each from its commit's first line. `.releaserc.json` holds its configuration.
+Nobody picks a version number or writes a tag by hand. When a change reaches `master`, the *Release* workflow (`.github/workflows/release.yml`) runs the tests, packs the browser, and asks [semantic-release](https://semantic-release.gitbook.io/) whether the commits since the last release call for a new one. If they do, it publishes the release with its packages and with notes that list the features and fixes, each from its commit's first line.
 
-A release is a number, a tag and notes, and nothing more so far. Nothing is built or uploaded, nothing goes to crates.io or npm, no changelog file is kept (the notes are on the Releases page), and the `version` in each `Cargo.toml` stays as it is.
+There are no patch releases: a fix is a new minor, like a feature, so the last of a version's three numbers stays 0. While the version is below 1.0, a breaking change raises the minor number too.
 
-**Below 1.0.** While Cambrian is young, a breaking change raises the minor number, not the major one: 0.3.1 → 0.4.0. Left to itself, semantic-release would go to 1.0.0 at the first `!`; a rule in `.releaserc.json` (`"breaking": true` → `"minor"`) holds that back. To declare 1.0, push the tag `v1.0.0` by hand on the commit that deserves it, and take that rule out so that the next breaking change becomes 2.0.0.
-
-**The first release.** semantic-release counts from the last tag, and with no tag at all it would call the first release 1.0.0. So the workflow releases nothing until a first tag exists. It is pushed once, by hand, on a commit of `master`:
-
-```sh
-git tag v0.0.1 <commit>
-git push origin v0.0.1
-```
-
-Changes merged after that commit are released from then on: the first `fix:` gives 0.0.2 and the first `feat:` 0.1.0.
+[Releasing](docs/releasing.md) has the rest: the packages, the first release, 1.0, and what to do when a step fails.

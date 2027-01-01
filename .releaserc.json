@@ -1,5 +1,7 @@
 {
-  "branches": ["master"],
+  "branches": [
+    "master"
+  ],
   "tagFormat": "v${version}",
   "plugins": [
     [
@@ -7,8 +9,22 @@
       {
         "preset": "conventionalcommits",
         "releaseRules": [
-          { "breaking": true, "release": "minor" },
-          { "type": "revert", "release": "patch" }
+          {
+            "breaking": true,
+            "release": "minor"
+          },
+          {
+            "type": "fix",
+            "release": "minor"
+          },
+          {
+            "type": "perf",
+            "release": "minor"
+          },
+          {
+            "type": "revert",
+            "release": "minor"
+          }
         ]
       }
     ],
@@ -19,8 +35,19 @@
       }
     ],
     [
+      "@semantic-release/exec",
+      {
+        "verifyReleaseCmd": ".github/scripts/release-version.sh ${nextRelease.version}"
+      }
+    ],
+    [
       "@semantic-release/github",
       {
+        "assets": [
+          {
+            "path": "dist/*"
+          }
+        ],
         "successCommentCondition": false,
         "failCommentCondition": false,
         "releasedLabels": false

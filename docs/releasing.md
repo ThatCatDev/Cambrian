@@ -1,21 +1,47 @@
 # Releasing
 
-How a version of Cambrian is built, tried and published. A tag has two numbers, `vMAJOR.MINOR`, without leading zeroes. There are no patch releases: a fix is a new minor.
+How a version of Cambrian is built, tried and published. Nobody picks a version or writes a tag by hand: the commits on `master` decide.
 
-## Running the release
+## Versions
 
-Two workflows on GitHub's Actions page publish a release, and work its version out from the tags that exist (`.github/scripts/next-version.sh`), so that a release cannot skip one.
+A tag has three numbers, as `v0.4.0`, because the tool that works them out asks for three. Only the first two are used. There are no patch releases: a fix is a new minor, like a feature, so the third number stays 0.
 
-- **Release minor → Run workflow**, on `master`, releases the next minor: `v0.4` after `v0.3`. The first release is `v0.1`. The run fails when `master` has no commit since the last release.
-- **Release major → Run workflow**, on `master`, releases the next major: `v1.0` after `v0.4`. You type that tag to confirm, and the run fails unless it matches the version that the workflow worked out.
+| A commit on `master` that starts with | Gives |
+| --- | --- |
+| `feat:`, `fix:`, `perf:`, `revert:` | The next minor: `v0.4.0` after `v0.3.0` |
+| Any kind with `!` before the colon | The next minor while the version is below 1.0, the next major after |
+| `docs:`, `test:`, `refactor:`, `style:`, `build:`, `ci:`, `chore:` | No release |
 
-Both take the commit that is on the branch when they start. They then:
+A pull request is squashed into one commit whose first line is its title, so the title is what counts. [CONTRIBUTING.md](../CONTRIBUTING.md#commits-and-pull-requests) says what each kind is for, and a workflow fails a pull request whose title names none.
 
-1. run the tests on Linux and Windows (`tests.yml`);
-2. pack the browser for Linux and Windows, and start each package (`package.yml`);
-3. create the tag, upload the packages and `SHA256SUMS` to a draft release, and publish the draft.
+## What a push to `master` does
 
-No local tag, version edit or extra token is needed. `cambrian --version` prints the tag.
+The *Release* workflow (`.github/workflows/release.yml`) runs for every push to `master`:
+
+1. It asks [semantic-release](https://semantic-release.gitbook.io/) what the commits since the last tag call for (`.releaserc.json`). The answer is a version or nothing.
+2. It runs the tests on Linux and Windows (`tests.yml`), and packs the browser for Linux and Windows and starts each package (`package.yml`). With a version, the packages are built under it: `cambrian --version` prints the tag.
+3. With a version, and once step 2 has passed, semantic-release pushes the tag, uploads the packages and `SHA256SUMS` to a draft release with notes written from the commits, and publishes the draft.
+
+With nothing to release, the run stops after step 2, and is then only the tests of `master`.
+
+When two changes are merged close together, the run of the older one finds that `master` has moved on and releases nothing. The run of the newer one releases both.
+
+No local tag, version edit or extra token is needed. Nothing is written back to the repository but the tag: no changelog file is kept (the notes are on the Releases page), and the `version` in each `Cargo.toml` stays as it is.
+
+## The first release
+
+semantic-release counts from the last tag, and with no tag at all it would call the first release 1.0.0. So nothing is released until a first tag exists. It is pushed once, by hand, on a commit of `master`:
+
+```sh
+git tag v0.0.0 <commit>
+git push origin v0.0.0
+```
+
+The first `feat:` or `fix:` merged after that commit gives `v0.1.0`.
+
+## 1.0 and after
+
+Below 1.0 a breaking change raises the minor number, because a rule in `.releaserc.json` (`"breaking": true` → `"minor"`) holds semantic-release back from 1.0.0 at the first `!`. To declare 1.0, take that rule out in a pull request whose title has a `!`: the release it causes is `v1.0.0`, and later breaking changes give `v2.0.0` and so on.
 
 ## The packages
 
@@ -36,12 +62,13 @@ The package is signed without a name, which is enough for a Mac to run it and no
 
 ## Maintaining an older major
 
-`master` carries the newest major. To fix a bug in an older one, make a branch from its last tag, named after the major, such as `v1` from `v1.8`, commit the fix there and push it. **Release minor** on that branch releases `v1.9`, which does not become the latest release.
+Not set up. Releases are made from `master` alone. semantic-release can release from a branch such as `1.x`; that needs the branch added to `.releaserc.json` and to the events `release.yml` runs on.
 
 ## When a step fails
 
-- **Before the tag exists:** fix the cause and start a new run.
-- **After the tag was created, before the draft release:** use **Re-run failed jobs**. The run keeps its commit and its packages, and takes the same tag again. No newer version is released while the newest tag has no published release.
-- **While uploading the draft, or while publishing it:** delete the draft, keep its tag, and use **Re-run failed jobs**.
+- **A test or a package fails:** nothing was released. Fix the cause in a new pull request; its run releases what this one would have.
+- **The release is refused because its version has changed:** another release came out while this one was built, so the packages carry the wrong number. Use **Re-run all jobs**, which builds them again under the new one.
+- **The tag was pushed and the release is missing or still a draft:** semantic-release takes a tag to mean that the version is out, so a re-run would do nothing. Delete the draft if there is one, delete the tag (`git push origin :v0.4.0`), and use **Re-run failed jobs**.
+- **The macOS package is missing:** see above.
 
-An existing tag is never moved, and the files of a published version are never replaced.
+The files of a published version are never replaced.
