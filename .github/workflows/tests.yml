@@ -7,7 +7,7 @@ name: Tests
 
 on:
   push:
-    branches: [master, claude/tender-goldberg-s2c5si] # TEMPORARY
+    branches: [master]
   pull_request:
   workflow_dispatch:
   # release.yml runs the tests before it publishes.
