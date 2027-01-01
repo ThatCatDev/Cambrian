@@ -1,10 +1,11 @@
 //! Runs the probe example under the sandbox and checks what it could do.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
-use std::net::TcpListener;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use local_socket::Stream;
 
@@ -31,6 +32,24 @@ fn probe_program() -> &'static PathBuf {
     })
 }
 
+/// Reads all that the probe reports. Where it waits for connections, tries to
+/// make one and tells it whether that worked.
+fn listen_to(probe: &mut Stream) -> String {
+    let mut answers = probe.try_clone().unwrap();
+    let mut reported = String::new();
+    for line in BufReader::new(probe).lines() {
+        let line = line.unwrap();
+        if let Some(port) = line.strip_prefix("listening ") {
+            let address = SocketAddr::from(([127, 0, 0, 1], port.parse().unwrap()));
+            let reached = TcpStream::connect_timeout(&address, Duration::from_secs(3)).is_ok();
+            answers.write_all(&[reached.into()]).unwrap();
+        }
+        reported.push_str(&line);
+        reported.push('\n');
+    }
+    reported
+}
+
 /// Runs the probe and returns what it reported.
 fn probe(confinement: &str) -> BTreeMap<String, bool> {
     let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-{confinement}"));
@@ -54,21 +73,19 @@ fn probe(confinement: &str) -> BTreeMap<String, bool> {
         in_tmp.to_str().unwrap(),
         &port,
     ];
-    let mut reported = String::new();
-    let begun = std::time::Instant::now();
+    let reported;
     let status = if confinement == "none" {
         let mut process = Command::new(program)
             .args(arguments)
             .stdin(local_socket::stream_as_stdin(theirs).unwrap())
             .spawn()
             .expect("the probe should run");
-        ours.read_to_string(&mut reported).unwrap();
+        reported = listen_to(&mut ours);
         process.wait()
     } else {
         let mut process =
             sandbox::start(program, &arguments, theirs).expect("the probe should run confined");
-        println!("started in {:?}", begun.elapsed());
-        ours.read_to_string(&mut reported).unwrap();
+        reported = listen_to(&mut ours);
         process.wait()
     };
     let status = status.unwrap();
@@ -96,7 +113,7 @@ const FORBIDDEN: [&str; 9] = [
     "write-tmp",
     "write-own-tmp",
     "connect",
-    "listen",
+    "be-reached",
     "run-program",
 ];
 const NEEDED: [&str; 2] = ["compute", "threads"];

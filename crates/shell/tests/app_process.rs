@@ -765,10 +765,9 @@ fn an_app_that_crashes_says_why_and_where() {
             .any(|line| line.contains("1 cannot be shared between nobody")),
         "{printed:?}"
     );
-    assert!(
-        printed.iter().any(|line| line.contains("src/lib.rs")),
-        "{printed:?}"
-    );
+    // With the slashes of the system the app was built on.
+    let in_lib = |line: &&str| line.replace('\\', "/").contains("src/lib.rs");
+    assert!(printed.iter().any(in_lib), "{printed:?}");
     // The stack, innermost first, with the app's own function in it by
     // name and by line.
     let frames: Vec<&str> = said

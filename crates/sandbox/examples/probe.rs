@@ -5,7 +5,7 @@
 //!
 //!     probe confined|none <home> <directory with a file> <file to make> <port>
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 
@@ -27,6 +27,19 @@ fn main() {
         "none" => {}
         other => panic!("unknown argument {other:?}"),
     }
+
+    // Whether anybody can connect to this process. Windows lets a confined
+    // process wait for connections and keeps them from it, so the test that
+    // started this is asked to try.
+    let reached = TcpListener::bind("127.0.0.1:0").is_ok_and(|listener| {
+        let port = listener.local_addr().expect("the listener's port").port();
+        writeln!(connection, "listening {port}").expect("the connection still works");
+        let mut answer = [0];
+        connection
+            .read_exact(&mut answer)
+            .expect("the test's answer");
+        answer == [1]
+    });
 
     let mut report = |name: &str, allowed: bool| {
         let outcome = if allowed { "allowed" } else { "denied" };
@@ -51,7 +64,7 @@ fn main() {
         "connect",
         TcpStream::connect(format!("127.0.0.1:{port}")).is_ok(),
     );
-    report("listen", TcpListener::bind("127.0.0.1:0").is_ok());
+    report("be-reached", reached);
     report("run-program", Command::new(this_program).status().is_ok());
 
     // What must keep working, as the connection does.

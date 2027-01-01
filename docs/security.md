@@ -44,7 +44,7 @@ Each operating system confines the process in its own way:
 | --- | --- |
 | Linux | The process gives up, for good, every system call but those for memory, threads and the connection it has (seccomp), and every right to the file system (Landlock). |
 | macOS | The process enters a sandbox profile that denies everything except what running code takes: reading the system's libraries, random numbers and facts about the processor, and making code of its own. |
-| Windows | The browser starts the process in an app container that is granted nothing, so the user's files and the network do not admit it, and in a job that lets it start no other process and ends it with the browser. Each process has an identity of its own. Windows gives that identity a folder to write to, which the browser deletes before the process runs. The process does not get the browser's environment variables. |
+| Windows | The browser starts the process in an app container that is granted nothing, so the user's files and the network do not admit it, and in a job that lets it start no other process and ends it with the browser. Each process has an identity of its own. Windows gives that identity a folder to write to, which the browser deletes before the process runs. The process does not get the browser's environment variables. It can wait for connections, and Windows lets none through to it. |
 
 A process that cannot be confined does not run: it says why on standard error and ends, and the tab says that the app stopped.
 

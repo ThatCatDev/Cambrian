@@ -41,8 +41,14 @@ pub fn run() -> ExitCode {
     }
 
     match serve(socket) {
-        // The browser closing the socket is how it ends the process.
-        Err(error) if error.kind() != io::ErrorKind::UnexpectedEof => {
+        // The browser closing the socket is how it ends the process. Windows
+        // calls that a reset if something was still on its way.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ) =>
+        {
             eprintln!("browser-app: {error}");
             ExitCode::FAILURE
         }
