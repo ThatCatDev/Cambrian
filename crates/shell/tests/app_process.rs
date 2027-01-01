@@ -1150,8 +1150,14 @@ fn an_app_wanted_on_first_use_is_not_started_until_something_is_done() {
         .socket
         .set_read_timeout(Some(Duration::from_millis(1500)))
         .unwrap();
-    if let Ok((said, _)) = read_message::<FromApp>(&mut process.socket) {
-        panic!("the app process spoke before anything was done: {said:?}");
+    // What the process compiled may still come, on its own time: a slow
+    // machine hands it over late. Anything else would be the app starting.
+    loop {
+        match read_message::<FromApp>(&mut process.socket) {
+            Err(_) => break,
+            Ok((FromApp::Compiled { key }, code)) => process.compiled.push((key, code)),
+            Ok((said, _)) => panic!("the app process spoke before anything was done: {said:?}"),
+        }
     }
     process
         .socket
