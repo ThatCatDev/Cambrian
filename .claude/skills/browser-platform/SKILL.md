@@ -21,7 +21,7 @@ covers the task before changing anything:
 | `docs/documents.md` | Markup, streams, islands, live pages, easing |
 | `docs/app-platform.md` | Apps, the contract, limits, the Rust SDK, surfaces |
 | `wit/ui.wit` | The contract itself: every node kind, style, event and call |
-| `crates/platform-host/src/document/markup.rs` (top) | The markup's full grammar |
+| `crates/platform-core/src/document/markup.rs` (top) | The markup's full grammar |
 | `docs/building.md`, `docs/developer-tools.md`, `docs/limits.md` | Commands, developer tools, known limits |
 
 ## Pick the kind of page

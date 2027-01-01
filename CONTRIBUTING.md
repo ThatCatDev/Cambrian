@@ -46,7 +46,8 @@ Tests on a simulated window cannot see everything. Look at what you changed in a
 | The window, tabs, address bar, the browser's own screens | `crates/shell` |
 | How the browser's own interface looks | `crates/design`, then `crates/gallery` |
 | How a page's tree is drawn, or the developer tools | `crates/platform-render` |
-| Running apps, reading documents, the tree itself | `crates/platform-host` |
+| Reading documents, the tree itself, what the tools know | `crates/platform-core` |
+| Running apps | `crates/platform-host` |
 | What an app or document can say | `wit/ui.wit` |
 | The Rust library apps are written with | `crates/guest-sdk-rust` |
 | Chromium and how its frames reach the window | `engines/chromium` |
@@ -66,8 +67,8 @@ Tests on a simulated window cannot see everything. Look at what you changed in a
 `wit/ui.wit` is what every app is built against, so a change to it reaches further than most. When you add a style, an event or a call:
 
 1. Describe it in `wit/ui.wit`, with a comment that says what is promised.
-2. Have the host accept and check it (`crates/platform-host`), and the renderer draw it (`crates/platform-render`).
-3. Teach the markup to read and write it (`style_prop` and `style_text` in `crates/platform-host/src/document/markup.rs`), and extend its round-trip test.
+2. Have the tree accept and check it (`crates/platform-core`), the host take it from an app (`crates/platform-host`), and the renderer draw it (`crates/platform-render`). The page shown in other browsers draws it in `web/cambrian.js`.
+3. Teach the markup to read and write it (`style_prop` and `style_text` in `crates/platform-core/src/document/markup.rs`), and extend its round-trip test.
 4. Give the Rust SDK a method (`crates/guest-sdk-rust/src/element.rs`) and the Go markup a helper (`examples/live-go/markup/attr.go`).
 5. Build every example again (`examples/build.sh`): an app built against the old contract no longer matches.
 6. Document it: `docs/`, the [reference](docs/reference.md), and an example page that shows it.

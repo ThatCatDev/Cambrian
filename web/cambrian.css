@@ -1,6 +1,9 @@
 /* How Cambrian's nodes stand as HTML elements: see cambrian.js. */
 html, body { margin: 0; height: 100%; }
 .cambrian-page { height: 100%; display: flex; flex-direction: column; }
+/* The page has the room above, and the tools, when open, the room below. */
+.cambrian-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cambrian-root[hidden] { display: none; }
 .cambrian-root {
   flex: 1; min-height: 0; display: flex; flex-direction: column;
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;

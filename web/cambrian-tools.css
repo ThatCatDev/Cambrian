@@ -1,0 +1,61 @@
+/* The developer tools for other browsers: see cambrian-tools.js. Sizes are
+   multiples of 8, with 4 allowed, as in the browser's own tools. */
+.cambrian-tools {
+  --ink: #1b1d21; --faint: #6b7079; --line: #dcdfe4; --ground: #f7f8f9;
+  --chosen: #e3ecfb; --accent: #2457c5; --problem: #a4262c; --warn: #7a5200;
+  flex: none; height: 40%; min-height: 160px; display: flex; flex-direction: column;
+  border-top: 1px solid var(--line); background: #fff; color: var(--ink);
+  font: 12px/16px system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.cambrian-tools[hidden] { display: none; }
+@media (prefers-color-scheme: dark) {
+  .cambrian-tools {
+    --ink: #e6e8eb; --faint: #9097a1; --line: #30343a; --ground: #1b1d21;
+    --chosen: #223454; --accent: #8fb4ff; --problem: #ff8f94; --warn: #f0c060;
+    background: #15171a;
+  }
+}
+.cambrian-tools button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.cambrian-tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cambrian-tools-bar {
+  flex: none; display: flex; align-items: center; gap: 4px; padding: 4px 8px;
+  border-bottom: 1px solid var(--line); background: var(--ground);
+}
+.cambrian-tools-tab, .cambrian-tools-close { padding: 4px 12px; border-radius: 12px; }
+.cambrian-tools-tab[aria-selected="true"] { background: var(--chosen); }
+.cambrian-tools-tab:hover, .cambrian-tools-close:hover { background: var(--chosen); }
+.cambrian-tools-status { flex: 1; text-align: end; color: var(--warn); padding-inline: 8px; }
+.cambrian-tools-body { flex: 1; min-height: 0; display: flex; }
+.cambrian-tools-list { flex: 3; min-width: 0; overflow: auto; padding-block: 4px; }
+.cambrian-tools-side {
+  flex: 2; min-width: 0; overflow: auto; padding: 8px 16px;
+  border-inline-start: 1px solid var(--line);
+}
+.cambrian-tools-side h3 { font: inherit; font-weight: 600; margin: 8px 0 4px; }
+.cambrian-tools-side dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.cambrian-tools-side dt { color: var(--faint); }
+.cambrian-tools-side dd, .cambrian-tools-change, .cambrian-tools-text, .cambrian-tools-kind {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+.cambrian-tools-side dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cambrian-tools-change { margin: 0 0 4px; }
+.cambrian-tools-row {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; box-sizing: border-box;
+  padding: 2px 8px; text-align: start; white-space: nowrap;
+}
+button.cambrian-tools-row:hover { background: var(--ground); }
+.cambrian-tools-row[aria-selected="true"] { background: var(--chosen); }
+.cambrian-tools-wide .cambrian-tools-row { padding-inline: 16px; }
+.cambrian-tools-kind { color: var(--accent); }
+.cambrian-tools-faint, .cambrian-tools-empty { color: var(--faint); }
+.cambrian-tools-faint { font-variant-numeric: tabular-nums; }
+.cambrian-tools-empty { margin: 8px 16px; }
+.cambrian-tools-text { overflow: hidden; text-overflow: ellipsis; }
+.cambrian-tools-mark { padding-inline: 8px; border-radius: 8px; background: var(--ground); color: var(--faint); }
+.cambrian-tools-problem .cambrian-tools-text { color: var(--problem); }
+.cambrian-tools-warn .cambrian-tools-text { color: var(--warn); }
+.cambrian-tools-outline {
+  position: fixed; z-index: 10; pointer-events: none; box-sizing: border-box;
+  border: 2px solid #2457c5; background: rgb(36 87 197 / 12%);
+}
+.cambrian-tools-outline[hidden] { display: none; }

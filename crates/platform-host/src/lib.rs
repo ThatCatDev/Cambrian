@@ -23,14 +23,14 @@ pub mod storage;
 mod symbols;
 
 pub use debug::MEMORY_SHOWN;
+pub use platform_core::{document, tree};
 pub use profile::{Profile, ProfileFrame};
 pub use runtime::{
     Answer, AppHandle, AppHost, AppUpdate, Breakpoint, CallCost, DebugCommand, FUEL_PER_CALL,
-    Frame, MAX_MEMORY, MemoryPart, Pause, Question, Rendered, Starting,
-    Startup, StepKind, TIME_PER_CALL, Voice, render, start, start_as, start_debugging,
-    start_debugging_with, start_from_session, start_replaying,
+    Frame, MAX_MEMORY, MemoryPart, Pause, Question, Rendered, Starting, Startup, StepKind,
+    TIME_PER_CALL, Voice, render, start, start_as, start_debugging, start_debugging_with,
+    start_from_session, start_replaying,
 };
-pub use platform_core::{document, tree};
 pub use tree::{
     MAX_DRAW_COMMANDS, MAX_NODES, MAX_PATH_SEGMENTS, Mutation, Node, NodeId, ROOT, Tree, TreeError,
     kind_of,

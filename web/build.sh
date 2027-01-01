@@ -4,13 +4,14 @@
 #
 #   web/build.sh [folder]
 #
-# cambrian.wasm is Cambrian's own document reader; cambrian.js and
-# cambrian.css make HTML of what it reads. See docs/other-browsers.md.
+# cambrian.wasm is Cambrian's own core (crates/platform-core); cambrian.js
+# and cambrian.css make HTML of its tree, and cambrian-tools.js is the
+# developer tools, fetched when they are opened. See docs/other-browsers.md.
 set -eu
 cd "$(dirname "$0")"
 out="${1:-../examples/dist/_cambrian}"
 cargo build --release --target wasm32-unknown-unknown
 mkdir -p "$out"
 cp target/wasm32-unknown-unknown/release/cambrian_web.wasm "$out/cambrian.wasm"
-cp cambrian.js cambrian.css "$out/"
+cp cambrian.js cambrian.css cambrian-tools.js cambrian-tools.css "$out/"
 ls -l "$out"

@@ -10,6 +10,7 @@ on:
       - "examples/**"
       - "crates/**"
       - "wit/**"
+      - "web/**"
       - ".github/workflows/examples-image.yml"
   workflow_dispatch:
 

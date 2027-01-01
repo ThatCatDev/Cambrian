@@ -7,124 +7,43 @@
 // is CSS, and a surface is a canvas. A live page's presses and typing are
 // posted to its server as the browser posts them.
 //
+// The module also holds the tree itself and the page's history and console,
+// as the browser does, which is what the tools (cambrian-tools.js, fetched
+// only when they are opened) ask it about.
+//
 // What it does not do is in docs/other-browsers.md. In short: apps do not
 // run here yet, and layout is the web browser's, so it can differ in detail.
 
 const here = new URL('.', import.meta.url);
-let reader; // The compiled module, fetched once.
+let core; // The compiled module, fetched once.
 
-/// Shows the document at `address` in `container`.
+/// Shows the document at `address` in `container`. The tools open with
+/// alt-T, or at once if the address says `?tools`.
 export async function show(address, container) {
-  reader ??= WebAssembly.compileStreaming(fetch(new URL('cambrian.wasm', here)));
-  const page = new Page(await reader, new URL(address, location.href), container);
-  await page.run();
+  core ??= WebAssembly.compileStreaming(fetch(new URL('cambrian.wasm', here)));
+  const page = new Page(await core, new URL(address, location.href), container);
+  const wanted = new URL(location.href).searchParams;
+  if (wanted.has('tools')) page.tools(wanted.get('tools'));
+  addEventListener('keydown', (event) => {
+    if (event.altKey && event.code === 'KeyT') page.tools();
+  });
+  page.run();
   return page;
 }
 
 const KINDS = { Click: 0, TextChanged: 1 };
 
-class Page {
-  constructor(module, url, container) {
-    this.module = module;
-    this.url = url;
-    this.container = container;
-  }
-
-  /// Fetches the document and shows it as it arrives. A live page is asked
-  /// for again when its server goes.
-  async run() {
-    for (;;) {
-      const live = await this.once().catch((error) => {
-        this.notice(`This page could not be shown: ${error.message ?? error}`);
-        return this.live;
-      });
-      if (!live) return;
-      await new Promise((done) => setTimeout(done, 1000));
-    }
-  }
-
-  async once() {
-    this.wasm = (await WebAssembly.instantiate(this.module, {})).exports;
+/// A tree drawn as HTML elements: the page as it is, or as it was.
+class Drawn {
+  constructor() {
     this.nodes = new Map();
     this.listens = new Map();
     this.styles = new Map();
-    this.fields = [];
-    this.events = null;
-    this.live = false;
-    this.posts = Promise.resolve();
-
-    const response = await fetch(this.url, { headers: { accept: DOCUMENT_TYPES } });
-    if (!response.ok) throw new Error(`the server answered ${response.status}`);
-    const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
-    if (type === 'application/wasm') {
-      this.reset();
-      this.notice('This address is an app. Apps run in the Cambrian browser; this page cannot run one yet.');
-      return false;
-    }
-    this.wasm.cambrian_begin(type === 'application/vnd.browser.document-stream' ? 1 : 0);
-
-    let first = true;
-    const body = response.body.getReader();
-    for (;;) {
-      const { value, done } = await body.read();
-      if (done) break;
-      const at = this.wasm.cambrian_alloc(value.length);
-      new Uint8Array(this.wasm.memory.buffer, at, value.length).set(value);
-      this.wasm.cambrian_feed(at, value.length);
-      const answer = this.answer();
-      // The page before stays until there is something to put in its place.
-      if (first && (answer.error || answer.batches.length)) {
-        this.reset();
-        first = false;
-      }
-      if (!this.take(answer)) return false;
-    }
-    this.wasm.cambrian_end();
-    if (first) this.reset();
-    this.take(this.answer());
-    return this.live;
-  }
-
-  answer() {
-    const { memory, cambrian_answer, cambrian_answer_length } = this.wasm;
-    const bytes = new Uint8Array(memory.buffer, cambrian_answer(), cambrian_answer_length());
-    return JSON.parse(new TextDecoder().decode(bytes));
-  }
-
-  /// Applies what the reader answered. False if the document is at fault.
-  take(answer) {
-    if (answer.error) {
-      this.notice(`This document cannot be shown: ${answer.error}`);
-      return false;
-    }
-    this.events = answer.events;
-    this.live = answer.live;
-    this.fields = answer.fields;
-    for (const batch of answer.batches) for (const change of batch) this.apply(change);
-    if ((answer.app || answer.islands.length) && !this.saidApps) {
-      this.saidApps = true;
-      this.notice('Part of this page is an app. Apps run in the Cambrian browser; here the page is shown without them.');
-    }
-    return true;
-  }
-
-  reset() {
-    this.saidApps = false;
     this.root = document.createElement('div');
     this.root.className = 'cambrian-root cambrian-down';
     this.sheet = document.createElement('div');
     this.sheet.hidden = true;
-    this.container.replaceChildren(this.sheet, this.root);
     this.nodes.set(0, this.root);
-    this.root.addEventListener('click', (event) => this.clicked(event));
-    this.root.addEventListener('input', (event) => this.typed(event));
-  }
-
-  notice(text) {
-    const notice = document.createElement('div');
-    notice.className = 'cambrian-notice';
-    notice.textContent = text;
-    this.container.prepend(notice);
   }
 
   apply(change) {
@@ -219,12 +138,108 @@ class Page {
       node.classList.toggle('cambrian-down', !across);
     }
   }
+}
+
+class Page {
+  constructor(module, url, container) {
+    this.module = module;
+    this.url = url;
+    // The page has the room above; the tools, when open, the room below.
+    this.view = document.createElement('div');
+    this.view.className = 'cambrian-view';
+    container.replaceChildren(this.view);
+    this.container = container;
+    this.watchers = new Set();
+  }
+
+  /// Fetches the document and shows it as it arrives. A live page is asked
+  /// for again when its server goes.
+  async run() {
+    for (;;) {
+      const live = await this.once().catch((error) => {
+        this.notice(`This page could not be shown: ${error.message ?? error}`);
+        return this.live;
+      });
+      if (!live) return;
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+  }
+
+  async once() {
+    const wasm = (await WebAssembly.instantiate(this.module, {})).exports;
+    const began = performance.now();
+    const now = () => performance.now() - began;
+    let drawn = null;
+    const begin = () => {
+      // The page before stays until there is something to put in its place.
+      this.wasm = wasm;
+      this.now = now;
+      this.drawn = drawn = new Drawn();
+      this.past = null;
+      this.saidApps = false;
+      this.posts = Promise.resolve();
+      this.view.replaceChildren(drawn.sheet, drawn.root);
+      drawn.root.addEventListener('click', (event) => this.clicked(event));
+      drawn.root.addEventListener('input', (event) => this.typed(event));
+    };
+
+    const response = await fetch(this.url, { headers: { accept: DOCUMENT_TYPES } });
+    if (!response.ok) throw new Error(`the server answered ${response.status}`);
+    const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
+    if (type === 'application/wasm') {
+      begin();
+      this.notice('This address is an app. Apps run in the Cambrian browser; this page cannot run one yet.');
+      return false;
+    }
+    wasm.cambrian_begin(type === 'application/vnd.browser.document-stream' ? 1 : 0);
+
+    const body = response.body.getReader();
+    for (;;) {
+      const { value, done } = await body.read();
+      if (done) break;
+      wasm.cambrian_feed(...written(wasm, value), now());
+      const answer = answered(wasm);
+      if (!drawn && (answer.error || answer.batches.length)) begin();
+      if (drawn && !this.take(answer)) return false;
+    }
+    wasm.cambrian_end(now());
+    if (!drawn) begin();
+    this.take(answered(wasm));
+    return this.live;
+  }
+
+  /// Applies what the core answered. False if the document is at fault.
+  take(answer) {
+    if (answer.error) {
+      this.notice(`This document cannot be shown: ${answer.error}`);
+      this.changed();
+      return false;
+    }
+    this.events = answer.events;
+    this.live = answer.live;
+    this.fields = answer.fields;
+    for (const batch of answer.batches) for (const change of batch) this.drawn.apply(change);
+    if ((answer.app || answer.islands.length) && !this.saidApps) {
+      this.saidApps = true;
+      this.notice('Part of this page is an app. Apps run in the Cambrian browser; here the page is shown without them.');
+    }
+    if (answer.batches.length) this.changed();
+    return true;
+  }
+
+  notice(text) {
+    const notice = document.createElement('div');
+    notice.className = 'cambrian-notice';
+    notice.textContent = text;
+    this.view.prepend(notice);
+  }
 
   /// A press: a link is followed, and a live page's server is told.
   clicked(event) {
-    for (let node = event.target; node && node !== this.root; node = node.parentElement) {
+    const { root, listens } = this.drawn;
+    for (let node = event.target; node && node !== root; node = node.parentElement) {
       const id = Number(node.dataset?.n);
-      if (this.listens.get(id)?.has('Click') && this.post(id, KINDS.Click, () => ({ fields: this.typedIn() }), 'click')) return;
+      if (listens.get(id)?.has('Click') && this.post(id, KINDS.Click, () => ({ fields: this.typedIn() }), 'click')) return;
       if (node.dataset?.link != null) {
         const to = new URL(node.dataset.link, this.url);
         if (to.protocol === 'http:' || to.protocol === 'https:') location.href = to.href;
@@ -235,14 +250,14 @@ class Page {
 
   typed(event) {
     const id = Number(event.target.dataset?.n);
-    if (this.listens.get(id)?.has('TextChanged')) {
+    if (this.drawn.listens.get(id)?.has('TextChanged')) {
       this.post(id, KINDS.TextChanged, () => ({ text: event.target.value }), 'text-changed');
     }
   }
 
   typedIn() {
     const fields = {};
-    for (const [name, id] of this.fields) fields[name] = this.nodes.get(id)?.value ?? '';
+    for (const [name, id] of this.fields) fields[name] = this.drawn.nodes.get(id)?.value ?? '';
     return fields;
   }
 
@@ -250,15 +265,74 @@ class Page {
   post(id, kind, rest, name) {
     if (!this.events) return false;
     this.wasm.cambrian_told(id, kind);
-    const who = this.answer();
+    const who = answered(this.wasm);
     if (who === null) return false;
     const body = JSON.stringify({ node: who, event: name, ...rest() });
     const to = new URL(this.events, this.url);
+    this.wasm.cambrian_posted(...written(this.wasm, new TextEncoder().encode(body)), this.now());
+    this.changed();
     this.posts = this.posts
       .then(() => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body }))
       .catch(() => {});
     return true;
   }
+
+  // What follows is for the tools.
+
+  /// Asks the core about the page: see `cambrian_ask` in web/src/lib.rs.
+  ask(what, about = 0) {
+    if (!this.wasm) return null;
+    this.wasm.cambrian_ask(what, about);
+    return answered(this.wasm);
+  }
+
+  /// Calls `watcher` whenever the page or what is known of it changes.
+  watch(watcher) {
+    this.watchers.add(watcher);
+  }
+
+  changed() {
+    for (const watcher of this.watchers) watcher();
+  }
+
+  /// Shows the page as it stood after commit `number` in place of the page
+  /// as it is, or the page as it is again if no number is given. The page
+  /// itself goes on underneath, as in the browser.
+  showAt(number) {
+    this.past?.root.remove();
+    this.past?.sheet.remove();
+    this.past = null;
+    const batch = number == null ? null : this.ask(4, number);
+    this.drawn.root.hidden = Boolean(batch);
+    if (!batch) return;
+    this.past = new Drawn();
+    for (const change of batch) this.past.apply(change);
+    this.view.append(this.past.sheet, this.past.root);
+  }
+
+  /// The element a node is drawn as, in whichever page is showing.
+  element(id) {
+    return (this.past ?? this.drawn)?.nodes.get(id);
+  }
+
+  /// Opens the tools, or closes them if they are open.
+  async tools(pane) {
+    this.panel ??= (await import(new URL('cambrian-tools.js', here))).open(this, this.container);
+    this.panel.toggle(pane);
+  }
+}
+
+/// Writes `bytes` where the core can read them: where, and how many.
+function written(wasm, bytes) {
+  const at = wasm.cambrian_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
+  return [at, bytes.length];
+}
+
+/// What the core answered its last call with.
+function answered(wasm) {
+  const bytes = new Uint8Array(wasm.memory.buffer, wasm.cambrian_answer(), wasm.cambrian_answer_length());
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 const DOCUMENT_TYPES = 'text/vnd.browser.document, application/vnd.browser.document-stream, application/wasm';
