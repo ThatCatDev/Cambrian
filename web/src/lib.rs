@@ -21,6 +21,7 @@ use platform_core::tools::console::{
     Entry, MAX_ENTRIES, differences, kind_name, role_name, shorten,
 };
 use platform_core::tools::history::History;
+use platform_core::tools::network::{Asked, Exchange, Initiator, Progress, Record};
 use platform_core::{Event, EventKind, Mutation, NodeId, ROOT, Tree, Voice, kind_of};
 use serde_json::{Value, json};
 
@@ -51,6 +52,9 @@ thread_local! {
     /// What an app has stored. Kept where the app runs, which is not
     /// where its page is.
     static STORAGE: RefCell<Storage> = RefCell::new(Storage::default());
+    /// The requests made for the page. Apart from the page, since the
+    /// first of them is the one that fetches it.
+    static NETWORK: RefCell<Record> = RefCell::new(Record::new());
 }
 
 /// Room for the script to write `length` bytes into.
@@ -138,8 +142,28 @@ pub unsafe extern "C" fn cambrian_posted(pointer: *mut u8, length: usize, now: f
 /// - 2: the console's lines
 /// - 3: the page's history, oldest first
 /// - 4: the changes that build the page as it stood after commit `about`
+/// - 5: the requests made for the page, oldest first
+/// - 6: one request, `about`, with its headers and what was kept of its body
 #[unsafe(no_mangle)]
 pub extern "C" fn cambrian_ask(what: u32, about: u32) {
+    if what == 5 || what == 6 {
+        let answer = NETWORK.with(|network| {
+            let network = network.borrow();
+            match what {
+                5 => json!(
+                    network
+                        .exchanges()
+                        .map(|exchange| listed(exchange, false))
+                        .collect::<Vec<_>>()
+                ),
+                _ => network
+                    .exchanges()
+                    .find(|exchange| exchange.id == u64::from(about))
+                    .map_or(Value::Null, |exchange| listed(exchange, true)),
+            }
+        });
+        return set_answer(serde_json::to_vec(&answer).unwrap_or_default());
+    }
     let answer = with_page(|page| match what {
         0 => page.tree_listed(),
         1 => page.node_told(about),
@@ -369,6 +393,145 @@ pub unsafe extern "C" fn cambrian_app_stopped(pointer: *mut u8, length: usize, n
 pub unsafe extern "C" fn cambrian_noted(pointer: *mut u8, length: usize, now: f64) {
     let bytes = unsafe { taken(pointer, length) };
     with_page(|page| page.say(Entry::notice(&String::from_utf8_lossy(&bytes)), now));
+}
+
+// The requests made for the page. The script makes them, being what can,
+// and says here what happened; the record is the browser's own
+// (`platform_core::tools::network`).
+
+/// A request is being made: `who` wants it (0 the page being fetched, 1 an
+/// app, 2 a page posting to its server). What is asked is written at
+/// `asked` as JSON (`method`, `url`, `headers`, and `refused` with why if
+/// it will not be made), and its body at `body`. Gives the number to
+/// speak of it by.
+///
+/// # Safety
+/// Each pointer as for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_net_begin(
+    who: u32,
+    asked: *mut u8,
+    asked_length: usize,
+    body: *mut u8,
+    body_length: usize,
+    now: f64,
+) -> u32 {
+    let written = unsafe { taken(asked, asked_length) };
+    let body = unsafe { taken(body, body_length) };
+    let written: Value = serde_json::from_slice(&written).unwrap_or(Value::Null);
+    let text = |name: &str| written[name].as_str().unwrap_or_default();
+    let asked = Asked {
+        initiator: match who {
+            0 => Initiator::Navigation,
+            1 => Initiator::App,
+            _ => Initiator::Page,
+        },
+        method: text("method"),
+        url: text("url"),
+        headers: serde_json::from_value(written["headers"].clone()).unwrap_or_default(),
+        body: &body,
+    };
+    NETWORK.with(|network| {
+        let mut network = network.borrow_mut();
+        match written["refused"].as_str() {
+            Some(why) => {
+                network.refused(since(now), asked, why.to_owned());
+                0
+            }
+            None => network.begin(since(now), asked) as u32,
+        }
+    })
+}
+
+/// The head of an answer came: its status, and its headers as JSON.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_net_answered(
+    id: u32,
+    status: u32,
+    pointer: *mut u8,
+    length: usize,
+    now: f64,
+) {
+    let headers = unsafe { taken(pointer, length) };
+    let headers = serde_json::from_slice(&headers).unwrap_or_default();
+    NETWORK.with(|network| {
+        network
+            .borrow_mut()
+            .answered(since(now), u64::from(id), status as u16, headers);
+    });
+}
+
+/// More of an answer's body came.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_net_received(id: u32, pointer: *mut u8, length: usize) {
+    let bytes = unsafe { taken(pointer, length) };
+    NETWORK.with(|network| network.borrow_mut().received(u64::from(id), &bytes));
+}
+
+/// An answer is complete.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_net_finished(id: u32, now: f64) {
+    NETWORK.with(|network| network.borrow_mut().finished(since(now), u64::from(id)));
+}
+
+/// A request could not be made, or its answer broke off, and why.
+///
+/// # Safety
+/// As for [`cambrian_feed`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cambrian_net_failed(id: u32, pointer: *mut u8, length: usize, now: f64) {
+    let why = unsafe { taken(pointer, length) };
+    let why = String::from_utf8_lossy(&why).into_owned();
+    NETWORK.with(|network| network.borrow_mut().failed(since(now), u64::from(id), why));
+}
+
+/// A request for the tools: as a line of the list, or in `full`.
+fn listed(exchange: &Exchange, full: bool) -> Value {
+    let (progress, why) = match &exchange.progress {
+        Progress::Waiting => ("waiting", None),
+        Progress::Receiving => ("receiving", None),
+        Progress::Finished => ("finished", None),
+        Progress::Failed(why) => ("failed", Some(why)),
+        Progress::Refused(why) => ("refused", Some(why)),
+        Progress::Unobserved => ("unobserved", None),
+    };
+    let answer = exchange.answer.as_ref();
+    let mut told = json!({
+        "id": exchange.id,
+        "who": exchange.initiator.name(),
+        "method": exchange.method,
+        "name": exchange.name(),
+        "url": exchange.url,
+        "status": answer.map(|answer| answer.status),
+        "type": exchange.media_type(),
+        "progress": progress,
+        "why": why,
+        "error": exchange.is_error(),
+        "started": exchange.started.as_secs_f64(),
+        "took": exchange.took.map(|took| took.as_secs_f64()),
+        "received": exchange.received,
+    });
+    if full {
+        // A body is shown if it is text, as far as it was kept.
+        let shown = |bytes: &[u8], size: u64| match std::str::from_utf8(bytes) {
+            Ok(text) if bytes.len() as u64 == size => json!(text),
+            Ok(text) => json!(format!("{text}\n… ({size} bytes in all)")),
+            Err(_) => json!(format!("{size} bytes that are not text")),
+        };
+        told["asked"] = json!(exchange.request_headers);
+        told["sent"] = shown(&exchange.request_body, exchange.request_size);
+        told["answered"] = json!(answer.map(|answer| &answer.headers));
+        told["after"] = json!(answer.map(|answer| answer.after.as_secs_f64()));
+        told["body"] = shown(&exchange.body, exchange.received);
+        told["curl"] = json!(exchange.as_curl());
+    }
+    told
 }
 
 // An app's store. These are called where the app runs, since it reads its

@@ -90,14 +90,13 @@ class Running {
     let result;
     try {
       const to = new URL(request.url, this.url);
-      if (to.origin !== this.url.origin) {
-        throw new Error(`apps can only make requests to where they were loaded from (${this.url.origin})`);
-      }
+      const elsewhere = to.origin !== this.url.origin;
+      const refusal = elsewhere ? `apps can only make requests to where they were loaded from (${this.url.origin})` : undefined;
       const response = await page.request(to, {
         method: request.method.toUpperCase(),
         headers: request.headers,
         body: request.body ?? undefined,
-      }, 'the app');
+      }, 1, page.wasm, page.now, refusal);
       const body = new Uint8Array(await response.arrayBuffer());
       result = { tag: 'ok', val: { status: response.status, headers: [...response.headers], body } };
     } catch (error) {

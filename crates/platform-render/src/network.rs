@@ -7,151 +7,18 @@
 //! Whoever makes a request writes here, from whatever thread it is on; the
 //! developer tools read a copy to show.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
-/// The most requests kept; older ones are dropped.
-pub const MAX_EXCHANGES: usize = 1000;
-/// How much of a body is kept to look at.
-pub const MAX_PREVIEW: usize = 64 << 10;
-
-pub type ExchangeId = u64;
-pub type Headers = Vec<(String, String)>;
-
-/// Why a request was made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Initiator {
-    /// The browser asking what an address serves before choosing an engine.
-    Probe,
-    /// The browser downloading the app or document the tab shows.
-    Navigation,
-    /// An app, through the browser.
-    App,
-    /// A web page, inside its engine.
-    Page,
-}
-
-impl Initiator {
-    pub fn name(self) -> &'static str {
-        match self {
-            Initiator::Probe => "probe",
-            Initiator::Navigation => "navigation",
-            Initiator::App => "app",
-            Initiator::Page => "page",
-        }
-    }
-}
-
-/// How far a request has got.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Progress {
-    /// Sent, with no answer yet.
-    Waiting,
-    /// The answer's head has come and its body is arriving.
-    Receiving,
-    Finished,
-    /// It could not be made, or broke off. Says why.
-    Failed(String),
-    /// The browser refused to make it. Says why.
-    Refused(String),
-    /// Made inside an engine, which does not say what came back.
-    Unobserved,
-}
-
-/// The head of an answer.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Answer {
-    pub status: u16,
-    pub headers: Headers,
-    /// How long after the request was sent it came.
-    pub after: Duration,
-}
-
-/// One request and what came of it.
-#[derive(Debug, Clone)]
-pub struct Exchange {
-    pub id: ExchangeId,
-    pub initiator: Initiator,
-    pub method: String,
-    pub url: String,
-    /// What the engine says the request is for, for a page's requests.
-    pub purpose: Option<String>,
-    pub request_headers: Headers,
-    /// The start of the body sent, and its whole length.
-    pub request_body: Vec<u8>,
-    pub request_size: u64,
-    /// When it was sent, from when the log began.
-    pub started: Duration,
-    pub progress: Progress,
-    pub answer: Option<Answer>,
-    /// The start of the body received, and how much has come in all.
-    pub body: Vec<u8>,
-    pub received: u64,
-    /// How long it took from being sent, once it is over.
-    pub took: Option<Duration>,
-}
-
-impl Exchange {
-    /// The answer's media type, without parameters.
-    pub fn media_type(&self) -> Option<&str> {
-        let headers = &self.answer.as_ref()?.headers;
-        let (_, value) = headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))?;
-        Some(value.split(';').next().unwrap_or("").trim())
-    }
-
-    /// Whether it went wrong: not made, refused, or answered with an error.
-    pub fn is_error(&self) -> bool {
-        matches!(self.progress, Progress::Failed(_) | Progress::Refused(_))
-            || self
-                .answer
-                .as_ref()
-                .is_some_and(|answer| answer.status >= 400)
-    }
-
-    /// The last part of the address's path, with any query: what tells one
-    /// request from another in a list.
-    pub fn name(&self) -> &str {
-        let rest = self
-            .url
-            .split_once("://")
-            .map_or(self.url.as_str(), |(_, rest)| rest);
-        let path = rest.split('#').next().unwrap_or(rest);
-        let (before_query, _) = path.split_once('?').unwrap_or((path, ""));
-        match before_query.trim_end_matches('/').rfind('/') {
-            Some(slash) if slash + 1 < path.len() => &path[slash + 1..],
-            // Nothing after the host: show the host.
-            _ => path,
-        }
-    }
-
-    /// The request as a `curl` command that makes it again.
-    pub fn as_curl(&self) -> String {
-        let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-        let mut command = format!("curl -X {} {}", self.method, quote(&self.url));
-        for (name, value) in &self.request_headers {
-            command.push_str(&format!(" -H {}", quote(&format!("{name}: {value}"))));
-        }
-        if self.request_size > 0 {
-            match std::str::from_utf8(&self.request_body) {
-                Ok(body) if self.request_body.len() as u64 == self.request_size => {
-                    command.push_str(&format!(" --data-raw {}", quote(body)));
-                }
-                // Not text, or not all kept: it cannot be written out.
-                _ => command.push_str(" # the body is not shown"),
-            }
-        }
-        command
-    }
-}
+use platform_core::tools::network::Record;
+pub use platform_core::tools::network::{
+    Answer, Asked, Exchange, ExchangeId, Headers, Initiator, MAX_EXCHANGES, MAX_PREVIEW, Progress,
+};
 
 struct State {
-    exchanges: VecDeque<Exchange>,
-    next: ExchangeId,
+    record: Record,
     /// Whether going to another page keeps what is here.
     preserve: bool,
     began: Instant,
@@ -168,8 +35,7 @@ pub struct NetworkLog(Arc<Mutex<State>>);
 impl Default for NetworkLog {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(State {
-            exchanges: VecDeque::new(),
-            next: 0,
+            record: Record::new(),
             preserve: false,
             began: Instant::now(),
             began_at: std::time::SystemTime::now(),
@@ -182,15 +48,6 @@ impl PartialEq for NetworkLog {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
-}
-
-/// What is asked, for [`NetworkLog::begin`].
-pub struct Asked<'a> {
-    pub initiator: Initiator,
-    pub method: &'a str,
-    pub url: &'a str,
-    pub headers: Headers,
-    pub body: &'a [u8],
 }
 
 impl NetworkLog {
@@ -211,100 +68,45 @@ impl NetworkLog {
         }
     }
 
-    fn update(&self, id: ExchangeId, change: impl FnOnce(&mut Exchange, Duration)) {
-        self.change(|state| {
-            let now = state.began.elapsed();
-            if let Some(exchange) = state.exchanges.iter_mut().find(|entry| entry.id == id) {
-                let since = now.saturating_sub(exchange.started);
-                change(exchange, since);
-            }
-        });
-    }
-
-    fn add(&self, asked: Asked, progress: Progress, purpose: Option<String>) -> ExchangeId {
-        let mut id = 0;
-        self.change(|state| {
-            id = state.next;
-            state.next += 1;
-            if state.exchanges.len() >= MAX_EXCHANGES {
-                state.exchanges.pop_front();
-            }
-            let over = matches!(progress, Progress::Refused(_) | Progress::Failed(_));
-            state.exchanges.push_back(Exchange {
-                id,
-                initiator: asked.initiator,
-                method: asked.method.to_owned(),
-                url: asked.url.to_owned(),
-                purpose,
-                request_headers: asked.headers,
-                request_body: asked.body[..asked.body.len().min(MAX_PREVIEW)].to_vec(),
-                request_size: asked.body.len() as u64,
-                started: state.began.elapsed(),
-                progress,
-                answer: None,
-                body: Vec::new(),
-                received: 0,
-                took: over.then_some(Duration::ZERO),
-            });
-        });
-        id
-    }
-
-    /// A request is being sent.
+    /// A request is being made.
     pub fn begin(&self, asked: Asked) -> ExchangeId {
-        self.add(asked, Progress::Waiting, None)
+        let mut id = 0;
+        self.change(|state| id = state.record.begin(state.began.elapsed(), asked));
+        id
     }
 
     /// A request the browser would not make.
     pub fn refused(&self, asked: Asked, why: String) {
-        self.add(asked, Progress::Refused(why), None);
+        self.change(|state| state.record.refused(state.began.elapsed(), asked, why));
     }
 
     /// A request an engine made by itself, for `purpose`.
     pub fn observed(&self, asked: Asked, purpose: String) {
-        self.add(asked, Progress::Unobserved, Some(purpose));
+        self.change(|state| state.record.observed(state.began.elapsed(), asked, purpose));
     }
 
     /// The head of the answer came.
     pub fn answered(&self, id: ExchangeId, status: u16, headers: Headers) {
-        self.update(id, |exchange, after| {
-            exchange.progress = Progress::Receiving;
-            exchange.answer = Some(Answer {
-                status,
-                headers,
-                after,
-            });
+        self.change(|state| {
+            state
+                .record
+                .answered(state.began.elapsed(), id, status, headers)
         });
     }
 
     /// More of the answer's body came.
     pub fn received(&self, id: ExchangeId, bytes: &[u8]) {
-        self.update(id, |exchange, _| {
-            exchange.received += bytes.len() as u64;
-            let room = MAX_PREVIEW.saturating_sub(exchange.body.len());
-            exchange
-                .body
-                .extend_from_slice(&bytes[..bytes.len().min(room)]);
-        });
+        self.change(|state| state.record.received(id, bytes));
     }
 
     /// The answer is complete.
     pub fn finished(&self, id: ExchangeId) {
-        self.update(id, |exchange, took| {
-            exchange.progress = Progress::Finished;
-            exchange.took = Some(took);
-        });
+        self.change(|state| state.record.finished(state.began.elapsed(), id));
     }
 
     /// The request could not be made, or its answer broke off.
     pub fn failed(&self, id: ExchangeId, why: String) {
-        self.update(id, |exchange, took| {
-            // Something that ended well is not undone by a late complaint.
-            if exchange.progress != Progress::Finished {
-                exchange.progress = Progress::Failed(why);
-                exchange.took = Some(took);
-            }
-        });
+        self.change(|state| state.record.failed(state.began.elapsed(), id, why));
     }
 
     /// The tab is going to another page: starts afresh, unless told to keep
@@ -312,7 +114,7 @@ impl NetworkLog {
     pub fn navigated(&self) {
         self.change(|state| {
             if !state.preserve {
-                state.exchanges.clear();
+                state.record.clear();
                 state.began = Instant::now();
             }
         });
@@ -320,7 +122,7 @@ impl NetworkLog {
 
     pub fn clear(&self) {
         self.change(|state| {
-            state.exchanges.clear();
+            state.record.clear();
             state.began = Instant::now();
         });
     }
@@ -346,7 +148,7 @@ impl NetworkLog {
     }
 
     pub fn exchanges(&self) -> Vec<Exchange> {
-        self.state().exchanges.iter().cloned().collect()
+        self.state().record.exchanges().cloned().collect()
     }
 
     /// Told of every change from now on, in place of whoever watched before.

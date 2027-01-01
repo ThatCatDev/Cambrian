@@ -25,7 +25,10 @@ let core; // The compiled module, fetched once.
 /// alt-T, or at once if the address says `?tools`.
 export async function show(address, container) {
   core ??= WebAssembly.compileStreaming(fetch(new URL('cambrian.wasm', here)));
-  const page = new Page(await core, new URL(address, location.href), container);
+  // `?tools` is said to this page, not to the server.
+  const url = new URL(address, location.href);
+  url.searchParams.delete('tools');
+  const page = new Page(await core, url, container);
   const wanted = new URL(location.href).searchParams;
   if (wanted.has('tools')) page.tools(wanted.get('tools'));
   addEventListener('keydown', (event) => {
@@ -193,7 +196,7 @@ class Page {
       drawn = this.fresh();
     };
 
-    const response = await fetch(this.url, { headers: { accept: DOCUMENT_TYPES } });
+    const response = await this.request(this.url, { headers: { accept: DOCUMENT_TYPES } }, 0, wasm, now);
     if (!response.ok) throw new Error(`the server answered ${response.status}`);
     const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
     if (type === 'application/wasm') {
@@ -218,7 +221,7 @@ class Page {
     if (this.take(last) && last.app) {
       // The document is what shows until its app has built the page.
       const from = new URL(last.app, this.url);
-      const app = await this.request(from, {}, 'the page');
+      const app = await this.request(from, {}, 0);
       if (!app.ok) throw new Error(`the page's app could not be fetched: the server answered ${app.status}`);
       await this.start(new Uint8Array(await app.arrayBuffer()), from);
     }
@@ -263,9 +266,48 @@ class Page {
     return answered(this.wasm);
   }
 
-  /// Makes a request. `who` is who wanted it, for the tools.
-  request(to, options, who) {
-    return fetch(to, options);
+  /// Makes a request, and tells the core of it for the tools' record.
+  /// `who` is who wanted it: 0 the page being fetched, 1 an app, 2 a page
+  /// posting to its server. `refused`, if given, is why it is not made.
+  async request(to, options = {}, who = 0, wasm = this.wasm, now = this.now, refused) {
+    const headers = [...new Headers(options.headers)];
+    const asked = JSON.stringify({ method: options.method ?? 'GET', url: String(to), headers, refused });
+    const sent = typeof options.body === 'string' ? new TextEncoder().encode(options.body) : (options.body ?? new Uint8Array(0));
+    const text = (words) => written(wasm, new TextEncoder().encode(words));
+    const id = wasm.cambrian_net_begin(who, ...text(asked), ...written(wasm, sent), now());
+    this.changed();
+    if (refused) throw new Error(refused);
+    const failed = (error) => {
+      wasm.cambrian_net_failed(id, ...text(error.message ?? String(error)), now());
+      this.changed();
+    };
+    let response;
+    try {
+      response = await fetch(to, options);
+    } catch (error) {
+      failed(error);
+      throw error;
+    }
+    wasm.cambrian_net_answered(id, response.status, ...text(JSON.stringify([...response.headers])), now());
+    this.changed();
+    const finished = () => {
+      wasm.cambrian_net_finished(id, now());
+      this.changed();
+    };
+    if (!response.body) {
+      finished();
+      return response;
+    }
+    // The body passes through on its way to whoever asked.
+    const passing = new TransformStream({
+      transform: (piece, onward) => {
+        wasm.cambrian_net_received(id, ...written(wasm, piece));
+        onward.enqueue(piece);
+      },
+      flush: finished,
+    });
+    response.body.pipeTo(passing.writable).catch(failed);
+    return new Response(passing.readable, { status: response.status, statusText: response.statusText, headers: response.headers });
   }
 
   /// Applies what the core answered. False if the document is at fault.
@@ -350,7 +392,8 @@ class Page {
     this.wasm.cambrian_posted(...written(this.wasm, new TextEncoder().encode(body)), this.now());
     this.changed();
     this.posts = this.posts
-      .then(() => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body }))
+      .then(() => this.request(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body }, 2))
+      .then((response) => response.arrayBuffer())
       .catch(() => {});
     return true;
   }

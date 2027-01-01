@@ -4,6 +4,7 @@
 
 pub mod console;
 pub mod history;
+pub mod network;
 
 use crate::{EventKind, InteractionState, Mutation, NodeId, ROOT, Tree};
 
