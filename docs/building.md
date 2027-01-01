@@ -1,19 +1,52 @@
 # Building and running
 
-Everything needed to build Cambrian on macOS, run it, try the examples and run the tests. The short version is in the [README](../README.md#try-it).
+Everything needed to build Cambrian on Linux, macOS and Windows, run it, try the examples and run the tests. The short version is in the [README](../README.md#try-it).
 
-## Building (macOS)
+## Building
 
-Needs rustup (the toolchain is pinned in `rust-toolchain.toml`) and full Xcode in `/Applications` (it does not need to be the `xcode-select` default; `.cargo/config.toml` points builds at it).
+Every system needs [rustup](https://rustup.rs), which installs the toolchain pinned in `rust-toolchain.toml`, and `cmake` and `ninja` for the web engine. Besides those:
+
+| System | Install |
+| --- | --- |
+| Linux (x86-64) | On Ubuntu or Debian: `sudo apt install build-essential cmake ninja-build pkg-config libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev`, and `mesa-vulkan-drivers` unless the graphics card's own driver has Vulkan. |
+| macOS (Apple silicon) | Full Xcode in `/Applications`, and `brew install cmake ninja`. Xcode does not need to be the `xcode-select` default: `.cargo/config.toml` points builds at it. |
+| Windows (x86-64) | The C++ tools of Visual Studio or its Build Tools, which include `cmake` and `ninja`, and Git, whose Git Bash runs the scripts below. |
 
 ```sh
 engines/chromium/bundle.sh          # first build downloads Chromium (about 350 MB) to ~/.local/share/cef
 cargo run -p shell                  # or: cargo run -p shell -- <address>
 ```
 
-The engine's build also needs `cmake` and `ninja` (`brew install cmake ninja`). Chromium only runs from inside an app bundle, with a helper app for each kind of process it starts; `bundle.sh` builds the engine and lays that out as `engines/chromium/target/<profile>/browser-chromium.app`, where the shell looks for it (`BROWSER_ENGINE_BIN` names another). Run it again after changing the engine. `CEF_PATH` says where Chromium is downloaded to.
+`bundle.sh` builds the engine and lays Chromium's files out around it, without which Chromium does not start. Run it again after changing the engine. `CEF_PATH` names another directory to download Chromium to. The shell looks for the engine where `bundle.sh` leaves it, under `engines/chromium/target/<profile>/` (`BROWSER_ENGINE_BIN` names another):
 
-The browser shows its logo in the Dock even when run as a bare program, as `cargo run` does. A development build's is orange and says DEBUG, so it can be told from a release build's blue one when both are running.
+| System | The engine |
+| --- | --- |
+| Linux | `chromium/browser-chromium`, a program beside Chromium's files. |
+| macOS | `browser-chromium.app`, an app bundle with a helper app for each kind of process Chromium starts. |
+| Windows | `chromium/browser-chromium.exe`, which is Chromium's own launcher. It sets up Chromium's sandbox and then loads the engine, `browser-chromium.dll`. |
+
+The browser shows its logo even when run as a bare program, as `cargo run` does. A development build's is orange and says DEBUG, so it can be told from a release build's blue one when both are running.
+
+### Chromium's sandbox on Linux
+
+Chromium does not start where it cannot confine web pages. It needs unprivileged user namespaces, which Ubuntu 23.10 and later keep from programs they do not know: the engine then ends with "No usable sandbox". The released `.deb` package installs Chromium's helper, `chrome-sandbox`, for this. For a development build, either give that helper what it needs:
+
+```sh
+sudo chown root:root engines/chromium/target/debug/chromium/chrome-sandbox
+sudo chmod 4755 engines/chromium/target/debug/chromium/chrome-sandbox
+```
+
+`bundle.sh` lays the helper out afresh, so this has to be done again after it. Or allow user namespaces to every program until the next restart:
+
+```sh
+sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+Chromium does not run as root either.
+
+### Packages
+
+`packaging/package.sh` builds the browser for release and packs what people download, for the system it runs on, into `dist/`. [Releasing](releasing.md) says how the packages are published.
 
 rustup's `~/.cargo/bin` must come before any other Rust installation on your `PATH`. If Homebrew's `rustc` comes first it is used instead of the pinned toolchain, even when `~/.cargo/bin/cargo` is called by its full path.
 
@@ -33,7 +66,22 @@ That opens a document that links to the others: the counters (`counter-rs.wasm`,
 
 ## Shortcuts
 
-`cmd-t` new tab, `cmd-n` new window, `cmd-w` close tab, `cmd-shift-t` open the tab closed last, `cmd-1` to `cmd-8` a tab by its place and `cmd-9` the last, `ctrl-tab` / `ctrl-shift-tab` (or `cmd-shift-]` / `cmd-shift-[`) next and previous tab, `cmd-l` address bar, `cmd-r` reload, `cmd-.` (or `escape`) stop loading, `cmd-[` / `cmd-]` back and forward, `cmd-=` / `cmd--` / `cmd-0` zoom in, out and back to the usual size, `cmd-f` find, `cmd-g` / `cmd-shift-g` (or `enter` / `shift-enter` in the find bar) next and previous match, `cmd-d` bookmark the page, `cmd-y` history, `cmd-alt-b` bookmarks, `cmd-,` settings. A link pressed with `cmd` held (or, in a web page, with the middle button) opens in a tab behind.
+| To | Linux and Windows | macOS |
+| --- | --- | --- |
+| Open a tab, or a window | `ctrl-t`, `ctrl-n` | `cmd-t`, `cmd-n` |
+| Close the tab, or open the one closed last | `ctrl-w`, `ctrl-shift-t` | `cmd-w`, `cmd-shift-t` |
+| Go to a tab by its place, or to the last | `ctrl-1` to `ctrl-8`, `ctrl-9` | `cmd-1` to `cmd-8`, `cmd-9` |
+| Go to the next or previous tab | `ctrl-tab`, `ctrl-shift-tab` (or `ctrl-pagedown`, `ctrl-pageup`) | `ctrl-tab`, `ctrl-shift-tab` (or `cmd-shift-]`, `cmd-shift-[`) |
+| Edit the address | `ctrl-l` | `cmd-l` |
+| Reload, or stop loading | `ctrl-r` (or `f5`), `ctrl-.` (or `escape`) | `cmd-r`, `cmd-.` (or `escape`) |
+| Go back or forward | `alt-left`, `alt-right` | `cmd-[`, `cmd-]` |
+| Zoom in, out, or back to the usual size | `ctrl-=`, `ctrl--`, `ctrl-0` | `cmd-=`, `cmd--`, `cmd-0` |
+| Find, then the next or previous match | `ctrl-f`, `ctrl-g`, `ctrl-shift-g` | `cmd-f`, `cmd-g`, `cmd-shift-g` |
+| Bookmark the page | `ctrl-d` | `cmd-d` |
+| History, bookmarks, settings | `ctrl-h`, `ctrl-shift-o`, `ctrl-,` | `cmd-y`, `cmd-alt-b`, `cmd-,` |
+| Developer tools | `ctrl-shift-i` (or `f12`) | `cmd-alt-i` |
+
+In the find bar, `enter` and `shift-enter` go to the next and previous match too. A link pressed with `ctrl` held (`cmd` on macOS) or, in a web page, with the middle button, opens in a tab behind.
 
 ## Starting
 
@@ -66,8 +114,10 @@ cargo test -p platform-host -- --ignored   # the Go counter; needs TinyGo and wa
 (cd web && cargo test --workspace)   # what shows documents and live pages in other browsers
 ```
 
-GitHub runs all of these for every pull request (`.github/workflows/tests.yml` on Linux, `.github/workflows/macos.yml` on macOS).
+On Linux the engine's tests need a display; `xvfb-run` gives them one that nobody sees. Like Chromium, they do not run as root.
+
+GitHub runs all of these for every pull request: `.github/workflows/tests.yml` on Linux and Windows, `.github/workflows/macos.yml` on macOS. The Go counter's are run on macOS alone.
 
 The shell and renderer tests use a simulated GPUI window. The app host tests build and run real components, including one that tries to read files, open a socket, use all memory and loop forever.
 
-The sandbox tests run a probe program under each profile and check what it could still do (`~/.ssh`, files, connections, starting programs). The shell's tests start real `browser-app` processes: that they are confined, shared by origin and no further, keep nothing the browser had open, are refused requests to other origins (with a second local server that must never be contacted), and get their origin's store and nobody else's. The engine's tests check that Chromium's renderer processes are confined and exit with the engine, that views in one engine share what sites keep and close apart, and that the engine ends when the shell does.
+The sandbox tests run a probe program with and without the sandbox and check what it could still do (`~/.ssh`, files, connections, starting programs). The shell's tests start real `browser-app` processes: that they are confined, shared by origin and no further, keep nothing the browser had open, are refused requests to other origins (with a second local server that must never be contacted), and get their origin's store and nobody else's. The engine's tests check that Chromium's renderer processes are confined and exit with the engine, that views in one engine share what sites keep and close apart, and that the engine ends when the shell does.

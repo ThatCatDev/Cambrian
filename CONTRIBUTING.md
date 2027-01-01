@@ -4,7 +4,7 @@ How to work on Cambrian itself. To write pages *for* it, see [Your first three p
 
 ## Set up
 
-[Building and running](docs/building.md) has the full list. In short: rustup (the toolchain is pinned), full Xcode, and `cmake` and `ninja` for the web engine. macOS only so far.
+[Building and running](docs/building.md) has the full list. In short: rustup (the toolchain is pinned), `cmake` and `ninja` for the web engine, and your system's own tools: full Xcode on macOS, Visual Studio's C++ tools on Windows, a few libraries on Linux.
 
 ```sh
 engines/chromium/bundle.sh      # the web engine; the first run downloads Chromium
@@ -41,7 +41,9 @@ If you changed the Go examples:
 (cd examples/live-go && go vet ./... && go test ./...)
 ```
 
-Two workflows run these checks on every pull request and on every push to `master`. *Tests* (`.github/workflows/tests.yml`) runs on Linux. *macOS* (`.github/workflows/macos.yml`) runs the workspace's and the web engine's tests, and those that need TinyGo. It is a workflow of its own because GitHub is often short of macOS machines: a change does not have to wait for it, but look at its result before a release. Neither builds the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them.
+Two workflows run these checks on every pull request and on every push to `master`. *Tests* (`.github/workflows/tests.yml`) runs on Linux and Windows. *macOS* (`.github/workflows/macos.yml`) runs the workspace's and the web engine's tests, and those that need TinyGo. It is a workflow of its own because GitHub is often short of macOS machines: a change does not have to wait for it, but look at its result before a release. A third, *Packages* (`.github/workflows/package.yml`), packs the browser and starts the packages, on `master` and for a change to how they are made. None of them builds the example apps: another workflow (`.github/workflows/examples-image.yml`) does that on `master`, and only for a change to `examples`, `crates`, `wit` or `web`, so run `examples/build.sh` yourself if a change could break them.
+
+The browser runs on Linux, macOS and Windows, so a change has to work on all three. What differs between them is kept in few places: `crates/sandbox` (confining a process), `crates/local-socket` (connections between processes), `design::frame` and `design::keys` (window buttons and shortcuts), and `engines/chromium/bundle.sh`. Use those rather than asking for the system anew.
 
 Tests on a simulated window cannot see everything. Look at what you changed in a real window too, and say in the change what you looked at and what you could not.
 

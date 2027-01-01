@@ -286,7 +286,7 @@ What is promised:
 ## Finding what is wrong
 
 - `browser-doc check page.page` reads a document as the browser would and builds its page. It prints how many nodes the page has, or what is wrong, with the line quoted and a mark under the word; its exit status says which, so a build can run it over every page.
-- In the browser, the developer tools' Console (`cmd-alt-i`) shows the same fault for a document that cannot be shown.
+- In the browser, the developer tools' Console (`ctrl-shift-i`, or `cmd-alt-i` on macOS) shows the same fault for a document that cannot be shown.
 - For a live page, the Console's *Stream* button lists what passed between the page and its server: each change that came, in the document's words, beside the commit it made, and each event that was posted with the server's answer. If the connection is lost it says so, and when the page is being asked for again.
 - When an app takes over a page and builds it differently, the Console lists the nodes that differ.
 - In the Tree pane, a node given to an app says which app makes what is inside it.

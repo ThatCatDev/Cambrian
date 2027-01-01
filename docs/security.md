@@ -38,7 +38,15 @@ After that it can compute and talk to the shell. Everything else it needs, it as
 | To store a value | Asks the shell, which checks the size limit |
 | To keep compiled code | Hands it to the shell, which files it under the origin |
 
-This is macOS only so far. On other systems the process says so on standard error and runs unconfined.
+Each operating system confines the process in its own way:
+
+| System | How |
+| --- | --- |
+| Linux | The process gives up, for good, every system call but those for memory, threads and the connection it has (seccomp), and every right to the file system (Landlock). |
+| macOS | The process enters a sandbox profile that denies everything but reading the system's libraries. |
+| Windows | The browser starts the process in an app container that is granted nothing, so the user's files and the network do not admit it, and in a job that lets it start no other process and ends it with the browser. |
+
+A process that cannot be confined does not run: it says why on standard error and ends, and the tab says that the app stopped.
 
 ## Layers around an app
 
@@ -75,7 +83,6 @@ Because the interface is write-only and the browser does the work:
 These are stated in [Current limits](limits.md) and repeated here because they matter for trust:
 
 - `browser-chromium` itself is not sandboxed.
-- App process sandboxing exists on macOS only.
 - A process that an app broke out of could leave bad compiled code for its *own* origin's later processes.
 - A recording in a prerendered document tells the server the random numbers the app starts with. An app should derive secrets after start-up, not during it.
 - Permission prompts for web pages are not remembered between requests.
