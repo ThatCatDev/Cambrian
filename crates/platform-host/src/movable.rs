@@ -48,6 +48,10 @@ pub const SET: &str = "cambrian-set";
 pub const OPEN: &str = "cambrian-open";
 pub const PREPARE: &str = "cambrian-prepare";
 
+/// The most changing globals an app may have. A language's compiler makes
+/// one to three.
+const MAX_GLOBALS: usize = 64;
+
 const CUT_SHORT: &str = "it is cut short";
 
 const MEMORY: &str = "cambrian-memory";
@@ -148,6 +152,15 @@ pub fn movable(app: &[u8]) -> Result<(Vec<u8>, u32), String> {
             Payload::End(_) if depth > 0 => {
                 depth -= 1;
                 continue;
+            }
+            // A module may reach a component in this one from outside it.
+            // What that component makes of it is out of the mover's reach.
+            Payload::InstanceSection(reader) if depth > 0 => {
+                for instance in reader {
+                    if matches!(instance.map_err(bad)?, Instance::Instantiate { .. }) {
+                        return Err("a component in it has modules".into());
+                    }
+                }
             }
             _ if depth > 0 => continue,
             Payload::InstanceSection(reader) => {
@@ -306,12 +319,14 @@ fn open(module: &[u8]) -> Result<Held, String> {
     const EXPORT: u8 = 7;
     // The sections that have to come before the exports.
     let before = |id: u8| matches!(id, 1..=6 | 13);
+    let place = sections
+        .iter()
+        .rposition(|(id, _)| before(*id))
+        .map_or(0, |last| last + 1);
     let mut out = Module::new();
-    let mut waiting = true;
     for (at, (id, range)) in sections.iter().enumerate() {
-        if waiting && !sections[at..].iter().any(|(id, _)| before(*id)) {
+        if at == place {
             out.section(&exports);
-            waiting = false;
         }
         if *id != EXPORT {
             out.section(&RawSection {
@@ -320,7 +335,7 @@ fn open(module: &[u8]) -> Result<Held, String> {
             });
         }
     }
-    if waiting {
+    if place == sections.len() {
         out.section(&exports);
     }
     Ok(Held {
@@ -387,6 +402,10 @@ fn add_mover(
             imports.import(&name, MEMORY, EntityType::Memory(ty));
         }
         arguments.push((name, instance));
+    }
+    // Each is looked for among all of them, twice, while the app waits.
+    if globals.len() > MAX_GLOBALS {
+        return Err("it has too many globals".into());
     }
     let memory = memory.ok_or("it has no memory")?;
     let count = globals.len() as u32;
@@ -647,6 +666,20 @@ mod tests {
     /// A component of one module, which has a table, a memory of `pages`
     /// and a function that does what `body` adds to it.
     fn component(pages: u64, body: impl FnOnce(&mut Function)) -> Vec<u8> {
+        component_with(pages, 0, body).finish()
+    }
+
+    /// The same, with `count` changing globals, and not finished.
+    fn component_with(pages: u64, count: u32, body: impl FnOnce(&mut Function)) -> Component {
+        let mut globals = GlobalSection::new();
+        for _ in 0..count {
+            let ty = GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            };
+            globals.global(ty, &ConstExpr::i32_const(0));
+        }
         let mut types = TypeSection::new();
         types.ty().function([], []);
         let mut functions = FunctionSection::new();
@@ -678,6 +711,7 @@ mod tests {
             .section(&functions)
             .section(&tables)
             .section(&memories)
+            .section(&globals)
             .section(&ElementSection::new())
             .section(&code);
         let mut instances = InstanceSection::new();
@@ -686,7 +720,7 @@ mod tests {
         component
             .section(&ModuleSection(&module))
             .section(&instances);
-        component.finish()
+        component
     }
 
     #[test]
@@ -709,6 +743,30 @@ mod tests {
         assert_eq!(
             movable(&component(0, |_| {})).unwrap_err(),
             "its memory starts out empty"
+        );
+        let most = component_with(1, MAX_GLOBALS as u32, |_| {}).finish();
+        assert_eq!(movable(&most).unwrap().1, MAX_GLOBALS as u32);
+        let more = component_with(1, MAX_GLOBALS as u32 + 1, |_| {}).finish();
+        assert_eq!(movable(&more).unwrap_err(), "it has too many globals");
+
+        // A component in it that makes an instance of the app's own module.
+        let mut inner = Component::new();
+        let mut aliases = ComponentAliasSection::new();
+        aliases.alias(Alias::Outer {
+            kind: wasm_encoder::ComponentOuterAliasKind::CoreModule,
+            count: 1,
+            index: 0,
+        });
+        let mut instances = InstanceSection::new();
+        instances.instantiate::<Vec<(&str, ModuleArg)>, &str>(0, Vec::new());
+        inner.section(&aliases).section(&instances);
+        let mut outer = component_with(1, 0, |_| {});
+        outer.section(&wasm_encoder::NestedComponentSection(&inner));
+        let outer = outer.finish();
+        wasmparser::Validator::new().validate_all(&outer).unwrap();
+        assert_eq!(
+            movable(&outer).unwrap_err(),
+            "a component in it has modules"
         );
         assert!(movable(b"not an app").is_err());
         assert!(movable(&Module::new().finish()).is_err());

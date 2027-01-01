@@ -53,7 +53,7 @@ The app is held up for step 3 alone. That took 0.6 ms for an app with a small st
 Some apps stay on Winch's code until their next start, because they have state that is somewhere else:
 
 - an app that changes its tables of functions or drops its data segments while it runs;
-- one with two memories, with a memory that starts out empty, or that uses one module twice;
+- one with two memories, with a memory that starts out empty, with more than 64 global variables that change, or that uses one module twice or inside another component;
 - one that holds something open other than standard output and standard error, or that has closed one of those and not the other.
 
 Nothing that `examples/build.sh` builds is among them. The Performance pane says when an app was moved, or why it was not. An app that is being profiled is moved when the profile ends. An app that is being debugged never runs on Winch's code.

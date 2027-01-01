@@ -157,8 +157,9 @@ fn compiled_how(compiled: Compiled) -> &'static str {
 
 /// What came of the better code for an app that started on slower code, in
 /// words.
-fn better_how(better: Option<&Result<Moved, String>>) -> String {
+fn better_how(better: Option<&Result<Moved, String>>, stopped: bool) -> String {
     match better {
+        None if stopped => "from its next start: the app stopped before it was moved".into(),
         None => "being made; the app is moved to it when it is ready".into(),
         Some(Ok(moved)) => format!(
             "moved to the thorough compiler's {} after the app arrived; that held it up for {}, with {} of memory",
@@ -351,7 +352,7 @@ impl DevTools {
                     theme,
                 ))
                 .when(startup.compiled == Compiled::Quickly, |column| {
-                    let how = better_how(measures.better.as_ref());
+                    let how = better_how(measures.better.as_ref(), app.stopped().is_some());
                     column.child(fact("better code", how, theme))
                 })
                 .child(fact(
@@ -744,18 +745,19 @@ mod tests {
 
     #[test]
     fn says_what_came_of_the_better_code() {
-        assert!(better_how(None).starts_with("being made"));
+        assert!(better_how(None, false).starts_with("being made"));
+        assert!(better_how(None, true).contains("stopped before"));
         let moved = Moved {
             after: 2_500_000,
             micros: 510,
             bytes: 2 << 20,
         };
         assert_eq!(
-            better_how(Some(&Ok(moved))),
+            better_how(Some(&Ok(moved)), true),
             "moved to the thorough compiler's 2.50 s after the app arrived; that held it up for 510 µs, with 2.0 MiB of memory"
         );
         assert_eq!(
-            better_how(Some(&Err("it changes its tables".into()))),
+            better_how(Some(&Err("it changes its tables".into())), false),
             "from its next start, and not before: it changes its tables"
         );
     }

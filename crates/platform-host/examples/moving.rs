@@ -175,6 +175,10 @@ fn main() {
     app.press(app.button("Light"));
     app.press(app.button("Check"));
     let says = app.find(|node| node.text.starts_with("sum "));
+    assert!(
+        changed.is_some() || matches!(mode.as_str(), "stay" | "wait"),
+        "the presses were over before the better code came: ask for more"
+    );
     let (changed, at_press) = changed.unwrap_or((0.0, 0));
     println!(
         "{{\"mode\":\"{mode}\",\"kib\":{kib},\"first\":{first:.0},\"changed\":{changed:.0},\

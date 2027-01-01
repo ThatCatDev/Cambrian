@@ -22,7 +22,7 @@
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
 use wasmtime::Engine;
@@ -170,24 +170,38 @@ pub(crate) fn component(
     };
     if COMPILED.get().is_some() || better.is_some() {
         let app = app.into_owned();
-        let compile = move || {
-            match Component::from_binary(&compilers.best, &app) {
-                Ok(component) => {
-                    if let Some((globals, better)) = better {
-                        better(Ok((component.clone(), globals)));
-                    }
-                    keep(key, &component);
+        // Shared, so that it can still be answered if there is no thread.
+        let better = Arc::new(Mutex::new(better));
+        let answer = {
+            let better = better.clone();
+            move |made: Result<Component, String>| {
+                let waiting = better.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some((globals, better)) = waiting {
+                    better(made.map(|component| (component, globals)));
                 }
+            }
+        };
+        let unable = answer.clone();
+        let compile = move || match Component::from_binary(&compilers.best, &app) {
+            Ok(component) => {
+                answer(Ok(component.clone()));
+                keep(key, &component);
+            }
+            Err(error) => {
+                answer(Err(format!(
+                    "the thorough compiler cannot take it: {error}"
+                )));
                 // Nothing to keep, said so that nobody waits for it.
-                Err(_) => nothing_to_keep(key),
+                nothing_to_keep(key);
             }
         };
         // Without the thread nothing is kept, and the next visit compiles again.
-        drop(
-            std::thread::Builder::new()
-                .name("app-compile".into())
-                .spawn(compile),
-        );
+        let compiling = std::thread::Builder::new()
+            .name("app-compile".into())
+            .spawn(compile);
+        if compiling.is_err() {
+            unable(Err("there was no thread to compile it on".into()));
+        }
     }
     Ok((&compilers.fast, quick, Compiled::Quickly))
 }

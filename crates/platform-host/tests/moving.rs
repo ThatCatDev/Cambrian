@@ -8,7 +8,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use platform_host::code::{self, Compiled};
-use platform_host::{AppHandle, AppHost, AppUpdate, Event, NodeId, ROOT, Request, Response, Tree};
+use platform_host::{
+    AppHandle, AppHost, AppUpdate, Event, NodeId, ROOT, Request, Response, Starting, Tree,
+};
 
 fn build(directory: &str, artifact: &str) -> Vec<u8> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -64,10 +66,14 @@ impl Running {
     }
 
     fn start_at(bytes: Vec<u8>, url: &str) -> Self {
+        Self::start_as(bytes, url, Starting::default())
+    }
+
+    fn start_as(bytes: Vec<u8>, url: &str, starting: Starting) -> Self {
         code::start_quickly_from(0);
         let (sender, seen) = channel();
         Self {
-            app: platform_host::start(bytes, url.into(), Listen(sender)),
+            app: platform_host::start_as(bytes, url.into(), Listen(sender), starting),
             seen,
             tree: Tree::new(),
             asked: Vec::new(),
@@ -176,13 +182,19 @@ fn a_moved_app_that_crashes_is_stopped() {
 fn an_app_that_prints_still_prints_once_moved() {
     let mut app = Running::start(build("examples/console-rs", "console_rs.wasm"));
     assert!(app.until(|app| app.tree.len() > 1));
+    let printed = |press: u32| {
+        move |app: &Running| {
+            ["output", "error"].iter().all(|stream| {
+                let line = format!("printed to standard {stream}, press {press}");
+                app.said.contains(&line)
+            })
+        }
+    };
     app.press("Print");
-    assert!(app.until(|app| !app.said.is_empty()));
-    let moved = app.until(|app| app.moved);
-    let before = app.said.len();
+    assert!(app.until(printed(1)), "{:?}", app.said);
+    assert!(app.until(|app| app.moved));
     app.press("Print");
-    assert!(app.until(|app| app.said.len() > before), "{:?}", app.said);
-    assert!(moved, "an app that has printed should still be moved");
+    assert!(app.until(printed(2)), "{:?}", app.said);
 }
 
 /// Run with `--ignored`; needs TinyGo and wasm-tools.
@@ -243,8 +255,13 @@ fn the_next_start_is_on_the_code_the_app_was_moved_to() {
 
 #[test]
 fn a_profiled_app_is_moved_once_the_profile_is_done() {
-    let mut counter = Running::start(build("examples/counter-rs", "counter_rs.wasm"));
-    counter.app.profile(true);
+    let counter = build("examples/counter-rs", "counter_rs.wasm");
+    // From its start, so that it cannot be moved before.
+    let starting = Starting {
+        profile: true,
+        ..Starting::default()
+    };
+    let mut counter = Running::start_as(counter, "http://localhost/app.wasm", starting);
     assert!(counter.until(|app| app.tree.len() > 1));
     counter.press("Add one");
     assert!(counter.until(|app| app.shows("1")));
@@ -263,9 +280,9 @@ fn a_profiled_app_is_moved_once_the_profile_is_done() {
 #[test]
 fn an_app_closed_before_its_better_code_comes_is_let_go_at_once() {
     let bytes = build("examples/console-rs", "console_rs.wasm");
-    let mut app = Running::start(bytes);
-    assert!(app.until(|app| app.tree.len() > 1));
-    let Running { app, seen, .. } = app;
+    let Running { app, seen, .. } = Running::start(bytes);
+    // Before even the quick compiler is done, so the word that it is
+    // closed is in the app's queue ahead of any better code.
     drop(app);
     // Its host goes when the app's thread does.
     let ended = loop {

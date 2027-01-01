@@ -791,13 +791,49 @@ pub(crate) struct State {
     /// How many ticks of the clock an app being debugged has run for in
     /// the call it is in.
     pub(crate) debug_ticks: u64,
-    /// The output streams the app has opened, in order, and how many it
-    /// has closed again: what it takes to open them for it elsewhere.
-    streams: Vec<u32>,
-    streams_closed: usize,
+    /// The output streams the app has opened, and what it takes to open
+    /// them for it elsewhere.
+    streams: Streams,
     /// How many handles to anything else it was given. They mean nothing
     /// elsewhere, so an app that was given one is not moved.
     handles: usize,
+}
+
+/// The output streams an app has opened. It knows each by a number, which
+/// are given out in order as long as none has been given back.
+#[derive(Default)]
+struct Streams {
+    /// Which they were, in order. Not written down past the first one that
+    /// is closed or past [`Streams::MOST`]: the numbers then cannot be told.
+    order: Vec<u32>,
+    opened: u64,
+    closed: u64,
+}
+
+impl Streams {
+    const MOST: usize = 64;
+
+    fn opened(&mut self, stream: u32) {
+        self.opened += 1;
+        if self.closed == 0 && self.order.len() < Self::MOST {
+            self.order.push(stream);
+        }
+    }
+
+    /// What has to be opened in a copy of the app, which has opened
+    /// `copy`, for the app's numbers to mean the same there.
+    fn missing(&self, copy: &Self) -> Result<Vec<u32>, &'static str> {
+        if self.closed == self.opened {
+            return Ok(Vec::new());
+        }
+        if self.closed > 0 || self.opened != self.order.len() as u64 {
+            return Err("it has closed some of its output streams, or opened very many");
+        }
+        match self.order.strip_prefix(&copy.order[..]) {
+            Some(missing) if copy.closed == 0 => Ok(missing.to_vec()),
+            _ => Err("its copy opened other output streams"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -832,8 +868,7 @@ impl State {
             given: Step::new(Heard::Start),
             replaying: None,
             debug_ticks: 0,
-            streams: Vec::new(),
-            streams_closed: 0,
+            streams: Streams::default(),
             handles: 0,
         }
     }
@@ -986,22 +1021,18 @@ impl Standby {
     /// are put back.
     fn take(&mut self, from: &mut RunningApp) -> wasmtime::Result<usize> {
         use crate::movable::{GET, OPEN, READ, SET, WRITE};
-        // The streams it holds, by the numbers it knows them by. Those
-        // are given out in order as long as none has been given back.
         let (theirs, ours) = (from.store.data(), self.store.data());
         if theirs.handles > 0 {
             wasmtime::bail!("it holds more than its output streams");
         }
-        let held = match theirs.streams_closed {
-            closed if closed == theirs.streams.len() => &[][..],
-            0 => &theirs.streams[..],
-            _ => wasmtime::bail!("some of its streams are closed and some are not"),
-        };
-        let missing = match held.strip_prefix(&ours.streams[..]) {
-            _ if held.is_empty() => Vec::new(),
-            Some(missing) if ours.streams_closed == 0 => missing.to_vec(),
-            _ => wasmtime::bail!("its copy opened other streams"),
-        };
+        // Memory only grows, and an app can see how much it has.
+        if ours.limits.memory > theirs.limits.memory {
+            wasmtime::bail!("its copy started with more memory");
+        }
+        let missing = theirs
+            .streams
+            .missing(&ours.streams)
+            .map_err(wasmtime::Error::msg)?;
         from.store.set_fuel(FUEL_PER_CALL)?;
         self.store.set_fuel(FUEL_PER_CALL)?;
         from.store.data_mut().call_began = Instant::now();
@@ -1473,7 +1504,7 @@ fn add_output(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
             linker
                 .instance(&name)?
                 .func_wrap(function, move |mut store: Store<'_>, ()| {
-                    store.data_mut().streams.push(stream);
+                    store.data_mut().streams.opened(stream);
                     Ok((Resource::<Stream>::new_own(stream),))
                 })?;
         }
@@ -1483,7 +1514,7 @@ fn add_output(linker: &mut Linker<State>, component: &Component) -> wasmtime::Re
         "output-stream",
         ResourceType::host::<Stream>(),
         |mut store, _| {
-            store.data_mut().streams_closed += 1;
+            store.data_mut().streams.closed += 1;
             Ok(())
         },
     )?;
@@ -1881,6 +1912,37 @@ impl storage::Host for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streams_are_opened_again_only_where_their_numbers_come_out_the_same() {
+        let opened = |order: &[u32], closed| {
+            let mut streams = Streams::default();
+            order.iter().for_each(|stream| streams.opened(*stream));
+            streams.closed = closed;
+            streams
+        };
+        let none = Streams::default();
+        assert_eq!(opened(&[0, 1], 0).missing(&none), Ok(vec![0, 1]));
+        assert_eq!(opened(&[0, 1], 0).missing(&opened(&[0], 0)), Ok(vec![1]));
+        // All closed: no number is in use.
+        assert_eq!(opened(&[0, 1], 2).missing(&none), Ok(vec![]));
+        assert!(opened(&[0, 1], 1).missing(&none).is_err());
+        assert!(opened(&[0], 0).missing(&opened(&[1], 0)).is_err());
+        assert!(opened(&[0], 0).missing(&opened(&[0], 1)).is_err());
+
+        // One that opens and closes them for ever is not kept a list of.
+        let mut busy = Streams::default();
+        for _ in 0..10_000 {
+            busy.opened(0);
+            busy.closed += 1;
+        }
+        assert_eq!(busy.order.len(), 1);
+        busy.opened(0);
+        assert!(busy.missing(&none).is_err());
+        let many = opened(&[0; 10_000], 0);
+        assert_eq!(many.order.len(), Streams::MOST);
+        assert!(many.missing(&none).is_err());
+    }
 
     #[test]
     fn a_large_app_is_warned_of_and_not_refused() {
