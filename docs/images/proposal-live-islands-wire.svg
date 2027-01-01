@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 470" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="13">
+  <title>What crosses the network for a live page with an island, and what stays on the user's machine</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1f2328"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#17692e"/></marker>
+  </defs>
+  <rect width="860" height="470" fill="#ffffff"/>
+  <text x="24" y="30" font-size="15" font-weight="700" fill="#1f2328">What crosses the network, and what stays on the machine</text>
+  <text x="24" y="50" fill="#6b7076">The server says what the page is. Everything that happens every frame happens in the browser.</text>
+
+  <!-- server -->
+  <text x="24" y="84" font-weight="700" fill="#1f2328">The server</text>
+  <rect x="24" y="96" width="190" height="300" rx="12" fill="#1f2328"/>
+  <text x="44" y="128" fill="#ffffff" font-weight="700">Holds the state</text>
+  <text x="44" y="150" fill="#c9cdd3">the issues, the totals,</text>
+  <text x="44" y="168" fill="#c9cdd3">who is looking at what</text>
+  <text x="44" y="210" fill="#ffffff" font-weight="700">Sends what changed</text>
+  <text x="44" y="232" fill="#c9cdd3">when it changes, and</text>
+  <text x="44" y="250" fill="#c9cdd3">not before</text>
+  <text x="44" y="292" fill="#ffffff" font-weight="700">Never hears of</text>
+  <text x="44" y="314" fill="#c9cdd3">a frame, a hover,</text>
+  <text x="44" y="332" fill="#c9cdd3">or a drag inside an app</text>
+
+  <!-- the network -->
+  <text x="330" y="84" text-anchor="middle" font-weight="700" fill="#1f2328">The network</text>
+  <line x1="222" y1="128" x2="438" y2="128" stroke="#1f2328" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="330" y="120" text-anchor="middle" fill="#1f2328">the page, then its changes</text>
+  <text x="330" y="146" text-anchor="middle" fill="#6b7076" font-size="11">set · append · replace · remove</text>
+
+  <line x1="438" y1="196" x2="222" y2="196" stroke="#1f2328" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="330" y="188" text-anchor="middle" fill="#1f2328">presses on the page's own nodes</text>
+  <text x="330" y="214" text-anchor="middle" fill="#6b7076" font-size="11">one POST each, as today</text>
+
+  <line x1="222" y1="264" x2="438" y2="264" stroke="#17692e" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="330" y="256" text-anchor="middle" fill="#17692e">the app, once, by its address</text>
+  <text x="330" y="282" text-anchor="middle" fill="#6b7076" font-size="11">kept compiled for next time</text>
+
+  <line x1="222" y1="332" x2="438" y2="332" stroke="#17692e" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="330" y="324" text-anchor="middle" fill="#17692e">data for the app: tell</text>
+  <text x="330" y="350" text-anchor="middle" fill="#6b7076" font-size="11">when the data changes</text>
+
+  <!-- browser -->
+  <text x="446" y="84" font-weight="700" fill="#1f2328">The browser, on the user's machine</text>
+  <rect x="446" y="96" width="390" height="300" rx="12" fill="#f6f7f9" stroke="#c9c9c2"/>
+
+  <rect x="466" y="112" width="350" height="112" rx="10" fill="#ffffff" stroke="#c9c9c2"/>
+  <text x="482" y="136" font-weight="700" fill="#1f2328">The page's own nodes</text>
+  <text x="482" y="158" fill="#1f2328">No code. A change may say how to ease:</text>
+  <text x="482" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#3b5fb0">set bar width=320 transition=300</text>
+  <text x="482" y="206" fill="#6b7076">The browser draws every frame in between.</text>
+
+  <rect x="466" y="240" width="350" height="140" rx="10" fill="#eaf4ec" stroke="#17692e" stroke-width="1.5"/>
+  <text x="482" y="264" font-weight="700" fill="#17692e">An island: chart.wasm</text>
+  <text x="482" y="286" fill="#1f2328">Takes the data it is told, and draws.</text>
+  <text x="482" y="308" fill="#1f2328">Asks for a frame when it wants to move.</text>
+  <!-- loop -->
+  <path d="M 700 340 a 26 18 0 1 1 18 14" fill="none" stroke="#17692e" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="482" y="346" fill="#17692e" font-weight="700">frames: browser → app → drawing</text>
+  <text x="482" y="366" fill="#6b7076" font-size="11">sixty a second, and none of it leaves here</text>
+
+  <rect x="24" y="416" width="812" height="36" rx="8" fill="#fff8e6" stroke="#e0a63e"/>
+  <text x="430" y="439" text-anchor="middle" fill="#1f2328" font-weight="700">No frame crosses the network, in either direction. The stream has no frame message, and gets none.</text>
+</svg>
