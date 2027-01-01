@@ -3124,6 +3124,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
+name = "local-socket"
+version = "0.0.1"
+dependencies = [
+ "socket2",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4103,6 +4110,7 @@ dependencies = [
  "engine-ipc",
  "getrandom 0.4.4",
  "gimli 0.33.0",
+ "local-socket",
  "platform-core",
  "postcard",
  "rustc-demangle",
@@ -4907,6 +4915,10 @@ dependencies = [
 [[package]]
 name = "sandbox"
 version = "0.0.1"
+dependencies = [
+ "libc",
+ "seccompiler",
+]
 
 [[package]]
 name = "schemars"
@@ -4945,6 +4957,15 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "self_cell"
@@ -5107,10 +5128,12 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "local-socket",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "platform-host",
  "platform-render",
+ "sandbox",
  "smallvec",
  "surface-share",
  "ureq",

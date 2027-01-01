@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/shell",
     "crates/engine-ipc",
+    "crates/local-socket",
     "crates/surface-share",
     "crates/platform-core",
     "crates/platform-host",
@@ -28,6 +29,7 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 engine-ipc = { path = "crates/engine-ipc" }
+local-socket = { path = "crates/local-socket" }
 platform-core = { path = "crates/platform-core" }
 platform-host = { path = "crates/platform-host" }
 platform-render = { path = "crates/platform-render" }

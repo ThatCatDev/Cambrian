@@ -611,12 +611,9 @@ pub fn main(arguments: &[&str]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match sandbox::enter(sandbox::Profile::App) {
-        Ok(()) | Err(sandbox::Error::Unsupported) => {}
-        Err(error) => {
-            eprintln!("browser-app: {error}");
-            return ExitCode::FAILURE;
-        }
+    if let Err(error) = sandbox::enter() {
+        eprintln!("browser-app: {error}");
+        return ExitCode::FAILURE;
     }
     let mut out = std::io::stdout().lock();
     match run(bytes, &script, &options, &mut out) {

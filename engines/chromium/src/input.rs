@@ -105,7 +105,12 @@ pub enum Edit {
     Redo,
 }
 
+/// The command a key gives, on a Mac. Elsewhere Chromium itself edits when
+/// it gets the key with control held, after the page has had its say.
 pub fn edit_command(key: &Key, modifiers: Modifiers) -> Option<Edit> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let Key::Character(character) = key else {
         return None;
     };
@@ -136,22 +141,64 @@ fn flags(modifiers: Modifiers) -> u32 {
 }
 
 /// A named key's Windows virtual key code, which Chromium uses on every
-/// system, its code on a Mac keyboard, and the character it types, if any.
+/// system, its code on a keyboard of this system, and the character it
+/// types, if any.
 fn named(key: NamedKey) -> (i32, i32, u16) {
-    match key {
-        NamedKey::Enter => (0x0D, 36, 0x0D),
-        NamedKey::Tab => (0x09, 48, 0x09),
-        NamedKey::Backspace => (0x08, 51, 0x08),
-        NamedKey::Delete => (0x2E, 117, 0x7F),
-        NamedKey::Escape => (0x1B, 53, 0x1B),
-        NamedKey::ArrowLeft => (0x25, 123, 0),
-        NamedKey::ArrowUp => (0x26, 126, 0),
-        NamedKey::ArrowRight => (0x27, 124, 0),
-        NamedKey::ArrowDown => (0x28, 125, 0),
-        NamedKey::Home => (0x24, 115, 0),
-        NamedKey::End => (0x23, 119, 0),
-        NamedKey::PageUp => (0x21, 116, 0),
-        NamedKey::PageDown => (0x22, 121, 0),
+    // Codes on a Mac, in X11 (which Wayland shares), and the PC scan code.
+    let (code, mac, x11, scan, character) = match key {
+        NamedKey::Enter => (0x0D, 36, 36, 0x1C, 0x0D),
+        NamedKey::Tab => (0x09, 48, 23, 0x0F, 0x09),
+        NamedKey::Backspace => (0x08, 51, 22, 0x0E, 0x08),
+        NamedKey::Delete => (0x2E, 117, 119, 0xE053, 0x7F),
+        NamedKey::Escape => (0x1B, 53, 9, 0x01, 0x1B),
+        NamedKey::ArrowLeft => (0x25, 123, 113, 0xE04B, 0),
+        NamedKey::ArrowUp => (0x26, 126, 111, 0xE048, 0),
+        NamedKey::ArrowRight => (0x27, 124, 114, 0xE04D, 0),
+        NamedKey::ArrowDown => (0x28, 125, 116, 0xE050, 0),
+        NamedKey::Home => (0x24, 115, 110, 0xE047, 0),
+        NamedKey::End => (0x23, 119, 115, 0xE04F, 0),
+        NamedKey::PageUp => (0x21, 116, 112, 0xE049, 0),
+        NamedKey::PageDown => (0x22, 121, 117, 0xE051, 0),
+    };
+    let native = if cfg!(target_os = "macos") {
+        mac
+    } else if cfg!(windows) {
+        key_message(scan)
+    } else {
+        x11
+    };
+    (code, native, character)
+}
+
+/// A PC scan code as a key message on Windows carries it: pressed once, the
+/// code, and whether the key is one of the extended ones.
+fn key_message(scan: i32) -> i32 {
+    1 | (scan & 0xFF) << 16 | i32::from(scan > 0xFF) << 24
+}
+
+/// The code of the key that types `character` on a keyboard of this system
+/// laid out as in the United States, or 0. The page is told of it as the
+/// place of the key; what the key types is said separately.
+fn place_of(character: char) -> i32 {
+    // The rows of the keyboard, each with the scan code of its first key.
+    const ROWS: [(i32, &str, &str); 5] = [
+        (0x02, "1234567890-=", "!@#$%^&*()_+"),
+        (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (0x1E, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+        (0x2B, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
+        (0x39, " ", " "),
+    ];
+    let scan = ROWS.iter().find_map(|(first, plain, shifted)| {
+        let along = |row: &str| row.chars().position(|typed| typed == character);
+        Some(first + along(plain).or_else(|| along(shifted))? as i32)
+    });
+    match scan {
+        // A Mac numbers its keys another way, and Chromium does without.
+        _ if cfg!(target_os = "macos") => 0,
+        None => 0,
+        Some(scan) if cfg!(windows) => key_message(scan),
+        // X11 numbers these keys as a PC does, from eight.
+        Some(scan) => scan + 8,
     }
 }
 
@@ -195,14 +242,14 @@ pub fn key_events(key: &Key, down: bool, modifiers: Modifiers) -> Vec<KeyEvent> 
         }
         Key::Character(text) => {
             let first = text.chars().next().unwrap_or_default();
-            let code = key_code_of(first);
-            let mut events = vec![event(kind, code, 0, first as u16)];
+            let (code, place) = (key_code_of(first), place_of(first));
+            let mut events = vec![event(kind, code, place, first as u16)];
             // With command or control held it is a shortcut, not text.
             if down && !modifiers.meta && !modifiers.control {
                 let mut units = [0; 2];
                 for text in text.chars() {
                     for unit in text.encode_utf16(&mut units) {
-                        events.push(event(KeyEventType::CHAR, *unit as i32, 0, *unit));
+                        events.push(event(KeyEventType::CHAR, *unit as i32, place, *unit));
                     }
                 }
             }

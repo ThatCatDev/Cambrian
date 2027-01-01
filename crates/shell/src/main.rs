@@ -3249,7 +3249,12 @@ fn engine_key(keystroke: &Keystroke) -> Option<engine_ipc::Key> {
         "end" => NamedKey::End,
         "pageup" => NamedKey::PageUp,
         "pagedown" => NamedKey::PageDown,
-        _ => return keystroke.key_char.clone().map(Key::Character),
+        // With control held a key types nothing, and is known by its name.
+        letter => {
+            let typed = keystroke.key_char.clone();
+            let named = || (letter.chars().count() == 1).then(|| letter.to_owned());
+            return typed.or_else(named).map(Key::Character);
+        }
     };
     Some(Key::Named(named))
 }

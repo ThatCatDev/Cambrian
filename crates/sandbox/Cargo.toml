@@ -1,10 +1,12 @@
 [package]
 name = "sandbox"
-description = "Confines content processes with the operating system's sandbox."
+description = "Confines app processes with the operating system's sandbox."
 edition = "2024"
 version = "0.0.1"
 license = "Apache-2.0"
 publish = false
 
-# No dependencies: this crate is compiled into both workspaces.
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.180"
+# Turns a list of allowed system calls into a program for the kernel.
+seccompiler = "0.5"

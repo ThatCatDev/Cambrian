@@ -3,14 +3,13 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use local_socket::Stream;
 use platform_host::document::MAX_ISLANDS;
 use platform_host::ipc::{
     FromApp, InstanceId, Program, ToApp, decode_request, decode_update, encode_response,
@@ -83,29 +82,13 @@ struct Process {
     link: Arc<Link>,
 }
 
-/// Whether the kernel is confining a process, where it can be asked.
-#[cfg(target_os = "macos")]
-fn is_sandboxed(process_id: u32) -> Option<bool> {
-    unsafe extern "C" {
-        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
-    }
-    // SAFETY: with no operation named, the call only reads whether the
-    // process has a sandbox.
-    Some(unsafe { sandbox_check(process_id as i32, std::ptr::null(), 0) == 1 })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn is_sandboxed(_: u32) -> Option<bool> {
-    None
-}
-
 /// The browser's end of the connection to one app process.
 struct Link {
     /// The origin the process serves, as the browser recorded it.
     origin: String,
     /// Where the origin's compiled apps are kept, if anywhere.
     code: Option<PathBuf>,
-    socket: Mutex<UnixStream>,
+    socket: Mutex<Stream>,
     /// What the browser holds for each app or document in the process.
     apps: Mutex<HashMap<InstanceId, Shown>>,
     /// Cleared when the process is found to have gone.
@@ -337,7 +320,7 @@ impl RunningApp {
                 let process_id = lock(&child).id();
                 Confinement {
                     process_id,
-                    sandboxed: is_sandboxed(process_id),
+                    sandboxed: sandbox::is_confined(process_id),
                     pages: lock(&held.apps).len(),
                     requests_waiting: held.requests_in_flight.load(Ordering::Relaxed),
                     requests_allowed: MAX_REQUESTS_IN_FLIGHT,
@@ -403,9 +386,9 @@ impl Process {
         code: Option<PathBuf>,
         faults: Faults,
     ) -> io::Result<Self> {
-        let (ours, theirs) = UnixStream::pair()?;
+        let (ours, theirs) = Stream::pair()?;
         let child = Command::new(app_binary())
-            .stdin(Stdio::from(OwnedFd::from(theirs)))
+            .stdin(local_socket::stream_as_stdin(theirs)?)
             .spawn()?;
         let process = Self {
             child: Arc::new(Mutex::new(child)),
@@ -668,7 +651,7 @@ impl Link {
     /// Handles what the process sends until it goes. Everything read here
     /// comes from a process that runs code from the web: it is decoded
     /// strictly, and a process is taken at its word about nothing.
-    fn serve(self: Arc<Self>, mut reader: UnixStream) {
+    fn serve(self: Arc<Self>, mut reader: Stream) {
         // The beginning of a payload too long for one message. The process
         // is not trusted to stop: past the most that is ever kept, the
         // pieces and the message they belong to are dropped.
@@ -953,12 +936,6 @@ mod tests {
                 return update;
             }
         }
-    }
-
-    /// Whether the kernel is confining the process.
-    #[cfg(target_os = "macos")]
-    fn is_sandboxed(process_id: u32) -> bool {
-        super::is_sandboxed(process_id) == Some(true)
     }
 
     /// Builds an app crate (path relative to the repository) for WebAssembly.
@@ -1789,18 +1766,15 @@ mod tests {
         assert_eq!(first.process_id(), same_origin.process_id());
         assert_ne!(first.process_id(), other_origin.process_id());
         assert_eq!(processes.process_count(), 2);
-        #[cfg(target_os = "macos")]
-        {
-            assert!(is_sandboxed(first.process_id()));
-            assert!(is_sandboxed(other_origin.process_id()));
-            assert!(!is_sandboxed(std::process::id()));
-        }
+        let confined = |process| sandbox::is_confined(process) == Some(true);
+        assert!(confined(first.process_id()));
+        assert!(confined(other_origin.process_id()));
+        assert!(!confined(std::process::id()));
         // What the developer tools are told of where each runs.
         let held = (first.origin_tools().confinement)();
         assert_eq!(first.origin_tools().origin, "https://one.example");
         assert_eq!((held.process_id, held.pages), (first.process_id(), 2));
         assert_eq!((held.requests_waiting, held.requests_allowed), (0, 32));
-        #[cfg(target_os = "macos")]
         assert_eq!(held.sandboxed, Some(true));
         let other = (other_origin.origin_tools().confinement)();
         assert_eq!(

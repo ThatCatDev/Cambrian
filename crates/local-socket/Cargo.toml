@@ -1,0 +1,11 @@
+[package]
+name = "local-socket"
+description = "Connections between the browser's own processes, on every system."
+edition = "2024"
+version = "0.0.1"
+license = "Apache-2.0"
+publish = false
+
+# Almost nothing: this crate is compiled into both workspaces.
+[target.'cfg(windows)'.dependencies]
+socket2 = { version = "0.6", features = ["all"] }

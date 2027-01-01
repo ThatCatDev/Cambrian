@@ -1,12 +1,11 @@
 //! Drives the real app process over its socket, as the browser does.
 
 use std::io::Read as _;
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use local_socket::Stream;
 use platform_host::ipc::{FromApp, InstanceId, ToApp, decode_update, read_message, write_message};
 use platform_host::{AppUpdate, Event, Mutation, NodeId, ROOT, Tree, Voice};
 
@@ -39,7 +38,7 @@ fn hostile() -> Vec<u8> {
 
 struct AppProcess {
     child: Child,
-    socket: UnixStream,
+    socket: Stream,
     /// What apps asked the browser to keep, in order.
     stored: Vec<(String, String)>,
     /// What the process compiled and gave the browser to keep.
@@ -48,11 +47,11 @@ struct AppProcess {
 
 impl AppProcess {
     fn spawn() -> Self {
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         ours.set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_browser-app"))
-            .stdin(Stdio::from(OwnedFd::from(theirs)))
+            .stdin(local_socket::stream_as_stdin(theirs).unwrap())
             .spawn()
             .expect("the app process should start");
         Self {

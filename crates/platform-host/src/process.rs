@@ -8,10 +8,10 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::fd::FromRawFd as _;
-use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+
+use local_socket::Stream;
 
 use crate::document::{Reader, Start};
 use crate::ipc::{
@@ -28,26 +28,16 @@ use platform_core::island::keep_event;
 pub fn run() -> ExitCode {
     // Whatever else the browser had open is none of this process's business.
     sandbox::close_inherited_descriptors();
-    // SAFETY: the browser starts this process with a socket as descriptor 0,
-    // and nothing else in the process uses standard input.
-    let socket = unsafe { UnixStream::from_raw_fd(0) };
-    if socket.peer_addr().is_err() {
+    // SAFETY: nothing else in the process uses standard input.
+    let Ok(socket) = (unsafe { local_socket::stream_from_stdin() }) else {
         eprintln!("browser-app is started by the browser, with a socket as standard input");
         return ExitCode::FAILURE;
-    }
+    };
 
     // Before anything from the browser, and so anything from a site, is read.
-    match sandbox::enter(sandbox::Profile::App) {
-        Ok(()) => {}
-        Err(sandbox::Error::Unsupported) => {
-            eprintln!(
-                "browser-app: no sandbox on this platform; apps are confined by WebAssembly only"
-            );
-        }
-        Err(error) => {
-            eprintln!("browser-app: {error}");
-            return ExitCode::FAILURE;
-        }
+    if let Err(error) = sandbox::enter() {
+        eprintln!("browser-app: {error}");
+        return ExitCode::FAILURE;
     }
 
     match serve(socket) {
@@ -65,7 +55,7 @@ pub fn run() -> ExitCode {
 #[derive(Clone)]
 struct Host {
     instance: InstanceId,
-    browser: Arc<Mutex<UnixStream>>,
+    browser: Arc<Mutex<Stream>>,
     storage: Arc<Mutex<Storage>>,
     /// Set by the developer tools: the store takes nothing more.
     full: Arc<std::sync::atomic::AtomicBool>,
@@ -480,7 +470,7 @@ impl AppHost for TakingOver {
     }
 }
 
-fn serve(socket: UnixStream) -> io::Result<()> {
+fn serve(socket: Stream) -> io::Result<()> {
     let mut reader = socket.try_clone()?;
     let browser = Arc::new(Mutex::new(socket));
     let storage = Arc::new(Mutex::new(Storage::default()));
@@ -768,12 +758,9 @@ pub fn replay(app: &str, session: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match sandbox::enter(sandbox::Profile::App) {
-        Ok(()) | Err(sandbox::Error::Unsupported) => {}
-        Err(error) => {
-            eprintln!("browser-app: {error}");
-            return ExitCode::FAILURE;
-        }
+    if let Err(error) = sandbox::enter() {
+        eprintln!("browser-app: {error}");
+        return ExitCode::FAILURE;
     }
     let session = match crate::replay::Session::from_file(&saved) {
         Ok(session) => session,

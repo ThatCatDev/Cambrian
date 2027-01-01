@@ -23,6 +23,7 @@ path = "src/bin/helper.rs"
 [dependencies]
 cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
 engine-ipc = { path = "../../crates/engine-ipc" }
+local-socket = { path = "../../crates/local-socket" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 surface-share = { path = "../../crates/surface-share" }
@@ -31,4 +32,5 @@ objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSRe
 objc2-foundation = "0.3"
 
 [dev-dependencies]
+sandbox = { path = "../../crates/sandbox" }
 surface-share = { path = "../../crates/surface-share" }

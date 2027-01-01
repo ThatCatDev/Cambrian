@@ -6,6 +6,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+local-socket.workspace = true
 wasmtime = { version = "=52.0.1", default-features = false, features = ["addr2line", "debug", "component-model", "cranelift", "winch", "parallel-compilation", "profiling", "runtime", "std"] }
 getrandom = "0.4"
 sha2 = "0.10"

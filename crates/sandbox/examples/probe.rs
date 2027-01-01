@@ -1,4 +1,4 @@
-//! Enters a sandbox profile, then tries things a content process must not be
+//! Enters the sandbox, then tries things an app process must not be
 //! able to do and prints how each went, one `name: allowed|denied` per line.
 //! Used by the crate's tests; `probe none` shows the same attempts unconfined.
 
@@ -11,20 +11,13 @@ fn main() {
     let home = std::env::var("HOME").expect("HOME is set");
     let scratch = std::env::var("PROBE_SCRATCH").expect("PROBE_SCRATCH is set");
     let port = std::env::var("PROBE_PORT").expect("PROBE_PORT is set");
-    // Opened before confinement, as a content process's link to the browser is.
+    // Opened before confinement, as an app process's link to the browser is.
     let (mut ours, mut theirs) = UnixStream::pair().expect("a socket pair");
 
     match std::env::args().nth(1).as_deref() {
-        Some("app") => sandbox::enter(sandbox::Profile::App).expect("entering the sandbox"),
-        Some("page") => {
-            let profile = sandbox::Profile::Page {
-                engine_service: "org.example.engine.1".into(),
-                user_fonts: Some(format!("{scratch}/fonts").into()),
-            };
-            sandbox::enter(profile).expect("entering the sandbox");
-        }
+        Some("confined") => sandbox::enter().expect("entering the sandbox"),
         Some("none") => {}
-        other => panic!("unknown profile {other:?}"),
+        other => panic!("unknown argument {other:?}"),
     }
 
     let report = |name: &str, allowed: bool| {
@@ -53,15 +46,6 @@ fn main() {
     report(
         "run-program",
         Command::new("/usr/bin/true").status().is_ok(),
-    );
-
-    report(
-        "read-fonts",
-        std::fs::read(format!("{scratch}/fonts/a-font")).is_ok(),
-    );
-    report(
-        "read-system-fonts",
-        std::fs::read_dir("/System/Library/Fonts").is_ok(),
     );
 
     // What must keep working.

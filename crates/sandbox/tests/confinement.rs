@@ -1,5 +1,4 @@
-//! Runs the probe example under each profile and checks what it could do.
-#![cfg(target_os = "macos")]
+//! Runs the probe example under the sandbox and checks what it could do.
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
@@ -34,8 +33,6 @@ fn probe(profile: &str) -> BTreeMap<String, bool> {
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::write(scratch.join("secret"), "secret").unwrap();
-    std::fs::create_dir_all(scratch.join("fonts")).unwrap();
-    std::fs::write(scratch.join("fonts/a-font"), "font").unwrap();
     let in_tmp = format!("/tmp/sandbox-probe-{profile}-{}", std::process::id());
     let _ = std::fs::remove_file(&in_tmp);
     // Something real to connect to, so a refusal is the sandbox's.
@@ -94,57 +91,12 @@ fn without_a_sandbox_the_probe_can_do_everything() {
 }
 
 #[test]
-fn the_app_profile_leaves_only_computing_and_the_existing_socket() {
-    let results = probe("app");
+fn the_sandbox_leaves_only_computing_and_the_existing_socket() {
+    let results = probe("confined");
     for name in FORBIDDEN {
         assert!(!results[name], "{name} should be denied: {results:?}");
     }
     for name in NEEDED {
         assert!(results[name], "{name} should still work: {results:?}");
     }
-    // An app process draws nothing itself, so it has no use for fonts.
-    assert!(
-        !results["read-fonts"] && !results["read-system-fonts"],
-        "{results:?}"
-    );
-}
-
-#[test]
-fn the_page_profile_adds_only_fonts() {
-    let results = probe("page");
-    for name in FORBIDDEN {
-        assert!(!results[name], "{name} should be denied: {results:?}");
-    }
-    for name in NEEDED.iter().chain(&["read-fonts", "read-system-fonts"]) {
-        assert!(results[*name], "{name} should still work: {results:?}");
-    }
-}
-
-#[test]
-fn names_that_could_change_the_profile_are_refused() {
-    // Refused before the profile is built, so the test itself stays free.
-    for name in ["", "a\")) (allow default) ((\"", "a b", "a/b", "a\nb"] {
-        let profile = sandbox::Profile::Page {
-            engine_service: name.into(),
-            user_fonts: None,
-        };
-        assert!(
-            matches!(sandbox::enter(profile), Err(sandbox::Error::BadName(_))),
-            "{name:?}"
-        );
-    }
-    for fonts in ["relative/fonts", "/a/../b", "/a\"b", "/a(b)"] {
-        let profile = sandbox::Profile::Page {
-            engine_service: "org.example.engine".into(),
-            user_fonts: Some(fonts.into()),
-        };
-        assert!(
-            matches!(sandbox::enter(profile), Err(sandbox::Error::BadName(_))),
-            "{fonts:?}"
-        );
-    }
-    assert!(
-        std::fs::read_dir(std::env::var("HOME").unwrap()).is_ok(),
-        "this process is not confined"
-    );
 }

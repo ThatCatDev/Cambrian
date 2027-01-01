@@ -3,10 +3,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -15,6 +13,7 @@ use std::time::{Duration, Instant};
 use engine_ipc::{
     FromEngine, LoadStatus, MouseButton, OpenView, ToEngine, read_message, write_message,
 };
+use local_socket::{Listener, Stream};
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 300;
@@ -26,6 +25,10 @@ const INDEX: &str = r#"<!doctype html><title>Probe index</title>
 <a href="/second">go</a><div></div>"#;
 const SECOND: &str = r#"<!doctype html><title>Probe second</title>
 <style>body{margin:0;background:#0f0}</style>"#;
+
+/// A field that puts what it holds in the page's title.
+const EDITS: &str = r#"<!doctype html><title>text:</title><textarea autofocus
+oninput="document.title = 'text:' + this.value"></textarea>"#;
 
 /// What the engine has reported so far.
 #[derive(Debug, Default)]
@@ -122,7 +125,7 @@ struct Process {
     socket: PathBuf,
     profile: PathBuf,
     /// The engine ends when this closes.
-    lifeline: Mutex<Option<UnixStream>>,
+    lifeline: Mutex<Option<Stream>>,
 }
 
 impl Process {
@@ -135,15 +138,15 @@ impl Process {
         );
         let socket = std::env::temp_dir().join(format!("{name}.sock"));
         let profile = std::env::temp_dir().join(name);
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = Listener::bind(&socket).unwrap();
         let child = Command::new(engine_program())
             .arg(format!("--profile={}", profile.display()))
             .arg("--ephemeral")
             .arg(format!("--downloads={}", profile.join("saved").display()))
-            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .stdin(local_socket::listener_as_stdin(listener).unwrap())
             .spawn()
             .unwrap();
-        let lifeline = UnixStream::connect(&socket).unwrap();
+        let lifeline = Stream::connect(&socket).unwrap();
         Arc::new(Self {
             child: Mutex::new(child),
             socket,
@@ -189,7 +192,7 @@ impl Drop for Process {
 /// A view in an engine process.
 struct Engine {
     process: Arc<Process>,
-    socket: UnixStream,
+    socket: Stream,
     messages: Receiver<(FromEngine, Vec<u8>)>,
     state: State,
 }
@@ -202,7 +205,7 @@ impl Engine {
 
     /// Another view in a running engine process.
     fn open(process: &Arc<Process>, surface_service: Option<&str>) -> Self {
-        let mut ours = UnixStream::connect(&process.socket).unwrap();
+        let mut ours = Stream::connect(&process.socket).unwrap();
         let open = OpenView {
             surface_service: surface_service.map(str::to_owned),
         };
@@ -320,10 +323,14 @@ impl Engine {
     }
 }
 
-/// The engine inside its app bundle, which `bundle.sh` assembles: Chromium
-/// will not start from the bare program Cargo builds.
+/// The engine, as Chromium needs it laid out. On a Mac that is an app
+/// bundle, which `bundle.sh` assembles. Elsewhere Chromium's files go beside
+/// the program, which Cargo's build has done.
 fn engine_program() -> std::path::PathBuf {
     let built = std::path::Path::new(env!("CARGO_BIN_EXE_browser-chromium"));
+    if !cfg!(target_os = "macos") {
+        return built.to_path_buf();
+    }
     let bundled = built
         .with_file_name("browser-chromium.app")
         .join("Contents/MacOS/browser-chromium");
@@ -381,6 +388,7 @@ fn respond(mut stream: TcpStream) {
         Some("/links-to-app") => LINKS_TO_APP,
         Some("/basics") => BASICS,
         Some("/file.bin") => FILE,
+        Some("/edits") => EDITS,
         _ => "",
     };
     let status = if body.is_empty() {
@@ -903,6 +911,70 @@ fn does_what_pages_expect_of_a_browser() {
 }
 
 #[test]
+fn edits_with_the_systems_own_shortcuts() {
+    let base = serve_pages();
+    let mut engine = Engine::spawn(None);
+    engine.wait_until("the engine to be ready", |state| state.ready);
+    engine.send(ToEngine::Resize {
+        width: WIDTH,
+        height: HEIGHT,
+        scale: 1.0,
+    });
+    engine.send(ToEngine::Navigate {
+        url: format!("{base}/edits"),
+    });
+    engine.wait_until("the page to load", |state| {
+        state.top_left.is_some()
+            && state.title.as_deref() == Some("text:")
+            && state.load_status == Some(LoadStatus::Complete)
+    });
+    // Into the field, as somebody about to type would press it.
+    for down in [true, false] {
+        engine.send(ToEngine::MouseButton {
+            x: 30.0,
+            y: 20.0,
+            button: MouseButton::Primary,
+            down,
+        });
+    }
+    let typed = engine_ipc::Modifiers::default();
+    let command = engine_ipc::Modifiers {
+        meta: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..typed
+    };
+    let press = |engine: &mut Engine, key: &str, modifiers| {
+        for down in [true, false] {
+            let key = engine_ipc::Key::Character(key.into());
+            engine.send(ToEngine::Key {
+                key,
+                modifiers,
+                down,
+            });
+        }
+    };
+    let holds = |engine: &mut Engine, text: &str| {
+        let title = format!("text:{text}");
+        engine.wait_until(&title, |state| state.title.as_deref() == Some(&title));
+    };
+    press(&mut engine, "h", typed);
+    press(&mut engine, "i", typed);
+    holds(&mut engine, "hi");
+    press(&mut engine, "a", command);
+    press(&mut engine, "x", command);
+    holds(&mut engine, "");
+    press(&mut engine, "v", command);
+    press(&mut engine, "v", command);
+    holds(&mut engine, "hihi");
+    press(&mut engine, "z", command);
+    holds(&mut engine, "hi");
+    // Letters that no key of a plain keyboard types.
+    press(&mut engine, "é", typed);
+    press(&mut engine, "日", typed);
+    holds(&mut engine, "hié日");
+}
+
+#[test]
 fn says_when_a_page_cannot_be_loaded() {
     let mut engine = Engine::spawn(None);
     engine.wait_until("the engine to be ready", |state| state.ready);
@@ -936,7 +1008,8 @@ fn asks_the_shell_before_granting_a_permission() {
         });
         let (id, feature) = engine.state.permission_requests[0];
         assert_eq!(feature, engine_ipc::Permission::Notifications);
-        // The page is still waiting.
+        // The page is still waiting. Its title may arrive after its request.
+        engine.wait_until("the page's title", |state| state.title.is_some());
         assert_eq!(engine.state.title.as_deref(), Some("Probe asking"));
 
         engine.send(ToEngine::PermissionResponse { id, allow });
@@ -1014,7 +1087,8 @@ fn reports_a_link_that_leads_to_an_app() {
     assert_eq!(engine.state.history, Some((0, 1, linking)));
 }
 
-/// The processes `parent` has started.
+/// The processes `parent` has started, and those they have: on Linux a
+/// renderer is started by a helper of Chromium's.
 fn children_of(parent: u32) -> Vec<u32> {
     let output = Command::new("/usr/bin/pgrep")
         .args(["-P", &parent.to_string()])
@@ -1024,6 +1098,7 @@ fn children_of(parent: u32) -> Vec<u32> {
     listed
         .lines()
         .filter_map(|line| line.trim().parse().ok())
+        .flat_map(|child| [vec![child], children_of(child)].concat())
         .collect()
 }
 
@@ -1034,19 +1109,7 @@ fn is_running(process: u32) -> bool {
     status.is_ok_and(|output| output.status.success())
 }
 
-/// Whether the kernel is confining the process.
-#[cfg(target_os = "macos")]
-fn is_sandboxed(process: u32) -> bool {
-    unsafe extern "C" {
-        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
-    }
-    // SAFETY: with no operation named, the call only reads whether the
-    // process has a sandbox.
-    unsafe { sandbox_check(process as i32, std::ptr::null(), 0) == 1 }
-}
-
 #[test]
-#[cfg(target_os = "macos")]
 fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
     let base = serve_pages();
     let mut engine = Engine::spawn(None);
@@ -1074,24 +1137,41 @@ fn runs_pages_in_a_confined_process_that_ends_with_the_engine() {
             .expect("ps should run");
         String::from_utf8_lossy(&listed.stdout).into_owned()
     };
-    let renderers: Vec<u32> = content
-        .iter()
-        .copied()
-        .filter(|process| command_line(*process).contains("--type=renderer"))
-        .collect();
+    // On Linux a renderer is a copy of Chromium's helper and keeps its
+    // command line: it is what the confined helper has started and has
+    // started nothing itself.
+    let renderers: Vec<u32> = if cfg!(target_os = "linux") {
+        let helper = content
+            .iter()
+            .copied()
+            .find(|process| {
+                let line = command_line(*process);
+                line.contains("--type=zygote") && !line.contains("--no-zygote-sandbox")
+            })
+            .expect("the confined helper");
+        let started = children_of(helper).into_iter();
+        started
+            .filter(|process| children_of(*process).is_empty())
+            .collect()
+    } else {
+        let started = content.iter().copied();
+        started
+            .filter(|process| command_line(*process).contains("--type=renderer"))
+            .collect()
+    };
     assert!(
         !renderers.is_empty(),
         "the page should have a process of its own"
     );
     for process in &renderers {
         assert!(
-            is_sandboxed(*process),
+            sandbox::is_confined(*process) == Some(true),
             "renderer process {process} is not confined"
         );
     }
 
     // The engine itself holds the network and the screen, and is not.
-    assert!(!is_sandboxed(engine_process));
+    assert!(sandbox::is_confined(engine_process) == Some(false));
 
     // Killed outright, as the shell does when a tab closes, the engine takes
     // its content processes with it.

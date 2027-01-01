@@ -36,8 +36,6 @@ mod mac;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Read as _;
-use std::os::fd::FromRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{LazyLock, Mutex};
 
 use cef::{args::Args, *};
@@ -45,6 +43,7 @@ use engine_ipc::{
     DownloadState, Edit, FromEngine, LoadStatus, OpenView, Permission, ToEngine, read_message,
     write_message,
 };
+use local_socket::Stream;
 
 /// Media types the app platform shows and this engine cannot.
 const PLATFORM_MEDIA_TYPES: [&str; 3] = [
@@ -57,7 +56,7 @@ const PLATFORM_MEDIA_TYPES: [&str; 3] = [
 type ViewId = u64;
 
 /// Each view's connection to the shell, for writing.
-static SHELL: LazyLock<Mutex<HashMap<ViewId, UnixStream>>> =
+static SHELL: LazyLock<Mutex<HashMap<ViewId, Stream>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Sends a message to the shell about a view. A failure means the view's
@@ -734,7 +733,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: *mut u8,
+            _cursor: CursorHandle,
             type_: CursorType,
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {
@@ -1630,7 +1629,7 @@ fn obey(view: ViewId, command: ToEngine) {
 
 /// Serves one connection from the shell: a view, from its opening message
 /// until the shell lets go of it.
-fn serve(mut connection: UnixStream, view: ViewId) {
+fn serve(mut connection: Stream, view: ViewId) {
     let Ok((OpenView { surface_service }, _)) = read_message::<OpenView>(&mut connection) else {
         return;
     };
@@ -1701,12 +1700,10 @@ fn main() -> std::process::ExitCode {
     let Some(profile) = argument("profile") else {
         return fail("started without --profile=<directory>");
     };
-    // SAFETY: The shell passes its listening socket as file descriptor 0 and
-    // nothing else in this process uses standard input.
-    let listener = unsafe { UnixListener::from_raw_fd(0) };
-    if listener.local_addr().is_err() {
+    // SAFETY: nothing else in this process uses standard input.
+    let Ok(listener) = (unsafe { local_socket::listener_from_stdin() }) else {
         return fail("standard input is not the shell's listening socket");
-    }
+    };
 
     let settings = Settings {
         windowless_rendering_enabled: 1,
@@ -1755,7 +1752,7 @@ fn main() -> std::process::ExitCode {
 }
 
 /// Waits for the shell to go, then ends the engine.
-fn outlive(mut lifeline: UnixStream) {
+fn outlive(mut lifeline: Stream) {
     let mut waiting = [0; 64];
     while matches!(lifeline.read(&mut waiting), Ok(read) if read > 0) {}
     let mut end = End::new(());

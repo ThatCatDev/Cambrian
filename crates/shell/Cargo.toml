@@ -22,6 +22,8 @@ name = "browser-doc"
 path = "src/bin/browser-doc.rs"
 
 [dependencies]
+local-socket.workspace = true
+sandbox.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 engine-ipc.workspace = true
