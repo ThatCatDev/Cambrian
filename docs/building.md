@@ -66,7 +66,7 @@ cargo test -p platform-host -- --ignored   # the Go counter; needs TinyGo and wa
 (cd web && cargo test --workspace)   # what shows documents and live pages in other browsers
 ```
 
-GitHub runs all of these for every pull request (`.github/workflows/tests.yml`).
+GitHub runs all of these for every pull request (`.github/workflows/tests.yml` on Linux, `.github/workflows/macos.yml` on macOS).
 
 The shell and renderer tests use a simulated GPUI window. The app host tests build and run real components, including one that tries to read files, open a socket, use all memory and loop forever.
 
