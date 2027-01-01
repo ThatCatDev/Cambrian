@@ -1662,6 +1662,10 @@ fn fail(why: &str) -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
+/// What the engine calls itself in its User-Agent, in place of Chromium's
+/// `Chrome/…` alone.
+const USER_AGENT_PRODUCT: &str = "Chrome/158.0.0.0 Cambrian/0.1";
+
 fn main() -> std::process::ExitCode {
     let args = Args::new();
 
@@ -1707,6 +1711,11 @@ fn main() -> std::process::ExitCode {
     let settings = Settings {
         windowless_rendering_enabled: 1,
         root_cache_path: profile.as_str().into(),
+        // Chromium's own name and version stay, for the sites that go by
+        // them, and Cambrian's follows: a server with pages for the app
+        // platform can tell this browser from one that needs them shown
+        // as web pages.
+        user_agent_product: USER_AGENT_PRODUCT.into(),
         ..Default::default()
     };
     if initialize(

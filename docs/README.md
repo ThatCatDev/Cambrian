@@ -18,6 +18,7 @@ The top-level `README.md` is the short introduction. These pages are the rest: t
 | [Developer tools](developer-tools.md) | Every pane, the options that go with them, the debugging port and LLDB. |
 | [Building and running](building.md) | What to install, the examples, shortcuts, the design system's gallery, the tests. |
 | [Current limits](limits.md) | What is not there yet. |
+| [In other browsers](other-browsers.md) | Showing a document in a browser that is not Cambrian: the reader as WebAssembly, and what differs. |
 | [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, and what it keeps on disk. |
 
 ## The idea in one picture

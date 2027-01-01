@@ -1,0 +1,29 @@
+/* How Cambrian's nodes stand as HTML elements: see cambrian.js. */
+html, body { margin: 0; height: 100%; }
+.cambrian-page { height: 100%; display: flex; flex-direction: column; }
+.cambrian-root {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #000; background: #fff;
+}
+.cambrian-root [data-n] {
+  box-sizing: border-box; position: relative;
+  border: 0 solid transparent; margin: 0; padding: 0;
+}
+.cambrian-box, .cambrian-scroll { display: flex; }
+.cambrian-scroll { overflow-y: auto; }
+/* What is in a scroller that lays out downwards keeps its own height. */
+.cambrian-down > [data-n] { flex-shrink: 0; }
+.cambrian-text { display: block; overflow-wrap: anywhere; }
+.cambrian-textinput { font: inherit; color: inherit; background: transparent; outline: none; min-width: 0; }
+.cambrian-surface { display: block; min-width: 0; min-height: 0; }
+.cambrian-root [data-link] { cursor: pointer; }
+.cambrian-root [role="button"] { user-select: none; }
+.cambrian-notice {
+  font: 13px/1.4 system-ui, sans-serif; color: #5c4400; background: #fff4ce;
+  border-bottom: 1px solid #e6d28a; padding: 8px 16px;
+}
+@keyframes cambrian-appear { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .cambrian-root [data-n] { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}

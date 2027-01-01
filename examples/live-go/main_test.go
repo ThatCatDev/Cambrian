@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +137,45 @@ func TestTwoWindowsShareSomeOfThePageAndNotTheRest(t *testing.T) {
 	head, err := http.Head(site.URL + "/live/room.page")
 	if err != nil || head.Header.Get("Content-Type") != "text/vnd.browser.document" {
 		t.Fatalf("head: %v %v", head, err)
+	}
+}
+
+// A browser that is not Cambrian, going to a document, is given a web page
+// that shows it; Cambrian, and that page's own script, get the document.
+func TestOtherBrowsersAreGivenAPage(t *testing.T) {
+	files := t.TempDir()
+	if err := os.WriteFile(filepath.Join(files, "a.page"), []byte("document 1\n\"Hello\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	site := httptest.NewServer(server(files))
+	defer site.Close()
+
+	typeFor := func(headers map[string]string) string {
+		request, _ := http.NewRequest(http.MethodGet, site.URL+"/a.page", nil)
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		return response.Header.Get("Content-Type")
+	}
+
+	const document = "text/vnd.browser.document"
+	if got := typeFor(nil); got != document {
+		t.Errorf("Cambrian's own request got %q", got)
+	}
+	going := map[string]string{"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0 Chrome/158.0.0.0 Safari/537.36"}
+	if got := typeFor(going); !strings.HasPrefix(got, "text/html") {
+		t.Errorf("another browser going to the page got %q", got)
+	}
+	going["User-Agent"] = "Mozilla/5.0 Chrome/158.0.0.0 Cambrian/0.1 Safari/537.36"
+	if got := typeFor(going); got != document {
+		t.Errorf("Cambrian's web engine got %q", got)
+	}
+	if got := typeFor(map[string]string{"Sec-Fetch-Dest": "empty"}); got != document {
+		t.Errorf("the page's script got %q", got)
 	}
 }

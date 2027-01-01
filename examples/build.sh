@@ -63,6 +63,9 @@ for app in counter-rs sketch-rs; do
         render "dist/$app.wasm" "${EXAMPLES_URL:-http://localhost:8000}/$app.pagec" "dist/$app.pagec"
 done
 
+# What shows these pages in a browser that is not Cambrian.
+../web/build.sh "$PWD/dist/_cambrian" >/dev/null
+
 if command -v tinygo >/dev/null && command -v wasm-tools >/dev/null; then
     counter-go/build.sh "$PWD/dist/counter-go.wasm"
 else

@@ -1,0 +1,25 @@
+[package]
+name = "cambrian-web"
+description = "Cambrian's document reader built as WebAssembly, for showing its pages in other browsers."
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+
+# Built by itself, for wasm32-unknown-unknown: see web/build.sh.
+[workspace]

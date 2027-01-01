@@ -14,7 +14,7 @@ They are also served, already built, at `examples.cambrian.floretos.com`, so the
 ./target/debug/browser https://examples.cambrian.floretos.com/index.page
 ```
 
-That server is the Go one (`examples/live-go`) in a container, built by `examples/Dockerfile` and the *Examples image* workflow whenever the examples change. Its live pages are shared by everyone who opens them and start afresh when it restarts. Another browser will not show these pages; it downloads them as files.
+That server is the Go one (`examples/live-go`) in a container, built by `examples/Dockerfile` and the *Examples image* workflow whenever the examples change. Its live pages are shared by everyone who opens them and start afresh when it restarts. Another browser is given the documents and live pages as web pages ([In other browsers](../docs/other-browsers.md)); the apps run only in Cambrian.
 
 The Go counter is built only if [TinyGo](https://tinygo.org) and `wasm-tools` are installed. Adding `?slow` to an address makes the server send the file a little at a time, to show a page appearing as it arrives.
 
