@@ -706,6 +706,10 @@ wrap_render_handler! {
     }
 }
 
+/// What a cursor is to the system. The bindings name it everywhere but here.
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
+
 wrap_display_handler! {
     struct Display {
         view: ViewId,

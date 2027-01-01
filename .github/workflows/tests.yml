@@ -24,6 +24,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Writing it takes a large part of a build, most of all on Windows, and
+  # nobody debugs here.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   lint:
@@ -105,6 +108,17 @@ jobs:
       - run: xvfb-run -a cargo test --locked --no-fail-fast
         working-directory: engines/chromium
 
+  windows-clippy:
+    name: Clippy on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   windows-workspace:
     name: Workspace tests on Windows
     runs-on: windows-latest
@@ -112,10 +126,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The tests run even when clippy has found something.
-      - if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --no-fail-fast
+        with:
+          cache-on-failure: true
+      - run: cargo test --workspace --locked --no-fail-fast
 
   windows-engine:
     name: Web engine tests on Windows
@@ -131,6 +144,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engines/chromium
+          cache-on-failure: true
       - uses: actions/cache@v4
         with:
           path: ${{ env.CEF_PATH }}

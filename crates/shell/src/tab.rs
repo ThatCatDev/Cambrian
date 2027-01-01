@@ -529,7 +529,8 @@ impl Tab {
                 }
             }
             FromEngine::Frame { width, height } => {
-                self.look_at_colour(width, height, |x| pixel_at(&payload, width, x, 2));
+                let (across, down) = (width as usize, height as usize);
+                self.look_at_colour(across, down, |x| pixel_at(&payload, across, x, 2));
                 if let Some(frame) = render_image(width, height, payload) {
                     replace_image(&mut self.frame, Some(frame), window, cx);
                 }
@@ -669,9 +670,9 @@ impl Tab {
     /// times a second at most. Returns whether the colour changed.
     fn look_at_colour(
         &mut self,
-        width: u32,
-        height: u32,
-        pixel: impl Fn(u32) -> Option<[u8; 4]>,
+        width: usize,
+        height: usize,
+        pixel: impl Fn(usize) -> Option<[u8; 4]>,
     ) -> bool {
         let now = std::time::Instant::now();
         let due = self
@@ -739,8 +740,8 @@ impl Tab {
 }
 
 /// A pixel of a frame of four-byte pixels, or `None` if it has none there.
-fn pixel_at(pixels: &[u8], width: u32, x: u32, y: u32) -> Option<[u8; 4]> {
-    let start = (y as usize * width as usize + x as usize) * 4;
+fn pixel_at(pixels: &[u8], width: usize, x: usize, y: usize) -> Option<[u8; 4]> {
+    let start = (y * width + x) * 4;
     pixels.get(start..start + 4)?.try_into().ok()
 }
 
@@ -821,7 +822,7 @@ mod tests {
     fn a_pages_colour_is_taken_from_a_frame_of_pixels() {
         let (width, height) = (20, 10);
         let pink = [200, 190, 240, 255];
-        let frame = pink.repeat((width * height) as usize);
+        let frame = pink.repeat(width * height);
         let mut tab = tab_at("https://example.org/");
         let look = |tab: &mut Tab, frame: &[u8]| {
             tab.look_at_colour(width, height, |x| pixel_at(frame, width, x, 2))

@@ -38,9 +38,14 @@ class Pages(http.server.BaseHTTPRequestHandler):
         body = DOCUMENT if document else PAGE
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        # The browser asks what kind of page it is before it asks for it.
+        if self.command == "HEAD":
+            return
         self.wfile.write(body)
         if document:
             document_sent.set()
+
+    do_HEAD = do_GET
 
     def log_message(self, *_):
         pass
