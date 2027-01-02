@@ -71,6 +71,7 @@ Main files in `crates/shell/src`:
 | `tab.rs` | One tab: its engine connection, what it shows, its state. |
 | `history.rs` | Back and forward across both engines. |
 | `engine.rs` | Starting `browser-chromium` and connecting views to it. |
+| `flags.rs` | What is being tried out, listed at `cambrian://flags`. |
 | `fetch.rs` | Asking a server what a URL is, and downloading apps and documents. |
 | `unpack.rs` | Unpacking answers sent with Brotli or gzip, and counting what crossed the network. |
 | `app_process.rs` | Starting `browser-app` processes, one per origin, and talking to them. |

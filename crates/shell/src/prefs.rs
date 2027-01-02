@@ -2,11 +2,14 @@
 //! large each site is shown, and the pages marked to come back to.
 //!
 //! All of it is in one file, a thing to a line with tabs between its
-//! parts: `home`, `search`, `zoom` with a site and a size, and `bookmark`
-//! with an address and a title. It is written whole when something changes.
+//! parts: `home`, `search`, `zoom` with a site and a size, `bookmark` with
+//! an address and a title, and `flag` with the name of something being
+//! tried out and `on` or `off`. It is written whole when something changes.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use crate::flags;
 
 /// Who can be asked to search: a name, and the address that what is
 /// searched for is added to.
@@ -33,8 +36,10 @@ pub struct Prefs {
     searcher: usize,
     zoom: BTreeMap<String, f32>,
     bookmarks: Vec<Bookmark>,
-    /// Whether the bar lets what is behind the window show through.
-    glass: bool,
+    /// The flags chosen otherwise than they usually are, and how.
+    flags: BTreeMap<&'static str, bool>,
+    /// The flags the command line set for this run. They are not kept.
+    flags_for_now: BTreeMap<&'static str, bool>,
 }
 
 impl Default for Prefs {
@@ -45,7 +50,8 @@ impl Default for Prefs {
             searcher: 0,
             zoom: BTreeMap::new(),
             bookmarks: Vec::new(),
-            glass: false,
+            flags: BTreeMap::new(),
+            flags_for_now: BTreeMap::new(),
         }
     }
 }
@@ -76,7 +82,14 @@ impl Prefs {
                 (Some("home"), Some(url), _) if !url.trim().is_empty() => {
                     prefs.home = url.trim().to_owned();
                 }
-                (Some("glass"), Some(on), _) => prefs.glass = on == "on",
+                // How the see-through bar was kept before there were flags.
+                (Some("glass"), Some("on"), _) => prefs.choose(flags::SEE_THROUGH_BAR, true),
+                (Some("flag"), Some(name), Some(setting @ ("on" | "off"))) => {
+                    // One that is no longer tried out is forgotten.
+                    if let Some(flag) = flags::named(name) {
+                        prefs.choose(flag.name, setting == "on");
+                    }
+                }
                 (Some("search"), Some(name), _) => {
                     let named = SEARCHERS.iter().position(|(known, _)| *known == name);
                     prefs.searcher = named.unwrap_or(0);
@@ -107,8 +120,9 @@ impl Prefs {
             "home\t{}\nsearch\t{}\n",
             self.home, SEARCHERS[self.searcher].0
         );
-        if self.glass {
-            text.push_str("glass\ton\n");
+        for (name, on) in &self.flags {
+            let setting = if *on { "on" } else { "off" };
+            text.push_str(&format!("flag\t{name}\t{setting}\n"));
         }
         for (site, size) in &self.zoom {
             text.push_str(&format!("zoom\t{site}\t{size}\n"));
@@ -145,15 +159,65 @@ impl Prefs {
         }
     }
 
+    /// Whether the flag called `name` is on: as the command line set it for
+    /// this run, or as it was chosen, or as it usually is. One that is not
+    /// in [`FLAGS`] is off.
+    pub fn flag(&self, name: &str) -> bool {
+        let chosen = self.flags_for_now.get(name).or(self.flags.get(name));
+        let usual = || flags::named(name).is_some_and(|flag| flag.usual);
+        chosen.copied().unwrap_or_else(usual)
+    }
+
+    /// Whether the flag called `name` was chosen otherwise than it usually
+    /// is, or set by the command line.
+    pub fn flag_is_changed(&self, name: &str) -> bool {
+        self.flags.contains_key(name) || self.flags_for_now.contains_key(name)
+    }
+
+    /// Switches the flag called `name`, and keeps the choice. Choosing by
+    /// hand also ends what the command line said of it.
+    pub fn set_flag(&mut self, name: &str, on: bool) {
+        let Some(flag) = flags::named(name) else {
+            return;
+        };
+        let was = self.flags.get(flag.name).copied();
+        self.flags_for_now.remove(flag.name);
+        self.choose(flag.name, on);
+        if was != self.flags.get(flag.name).copied() {
+            self.save();
+        }
+    }
+
+    /// Switches a flag for this run only, as the command line asks.
+    pub fn set_flag_for_now(&mut self, name: &'static str, on: bool) {
+        self.flags_for_now.insert(name, on);
+    }
+
+    /// Puts every flag back to how it usually is.
+    pub fn reset_flags(&mut self) {
+        self.flags_for_now.clear();
+        if !self.flags.is_empty() {
+            self.flags.clear();
+            self.save();
+        }
+    }
+
+    /// Only a choice that differs from the usual is kept, so that a flag
+    /// that becomes usual reaches everyone who did not choose.
+    fn choose(&mut self, name: &'static str, on: bool) {
+        match flags::named(name) {
+            Some(flag) if flag.usual != on => self.flags.insert(name, on),
+            _ => self.flags.remove(name),
+        };
+    }
+
+    /// Whether the bar lets what is behind the window show through.
     pub fn glass(&self) -> bool {
-        self.glass
+        self.flag(flags::SEE_THROUGH_BAR)
     }
 
     pub fn set_glass(&mut self, glass: bool) {
-        if glass != self.glass {
-            self.glass = glass;
-            self.save();
-        }
+        self.set_flag(flags::SEE_THROUGH_BAR, glass);
     }
 
     pub fn searcher(&self) -> usize {
@@ -269,10 +333,45 @@ mod tests {
     fn a_see_through_bar_is_kept_only_when_asked_for() {
         let mut prefs = Prefs::default();
         assert!(!prefs.glass());
-        assert!(!prefs.written().contains("glass"));
+        assert!(!prefs.written().contains("flag"));
         prefs.set_glass(true);
+        assert!(prefs.written().contains("flag\tsee-through-bar\ton\n"));
         assert!(Prefs::read(&prefs.written()).glass());
+        // As it was kept before there were flags.
+        assert!(Prefs::read("glass\ton\n").glass());
         assert!(!Prefs::read("glass\tperhaps\n").glass());
+    }
+
+    #[test]
+    fn a_flag_is_kept_only_where_it_differs_from_the_usual() {
+        use crate::flags::SEE_THROUGH_BAR as BAR;
+
+        let mut prefs = Prefs::default();
+        assert!(!prefs.flag(BAR) && !prefs.flag_is_changed(BAR));
+        prefs.set_flag(BAR, true);
+        assert!(prefs.flag(BAR) && prefs.flag_is_changed(BAR));
+        // Back as it usually is, nothing is written of it.
+        prefs.set_flag(BAR, false);
+        assert!(!prefs.flag_is_changed(BAR));
+        assert!(!prefs.written().contains("flag"));
+
+        // The command line's word is for the run, and is not written.
+        prefs.set_flag_for_now(BAR, true);
+        assert!(prefs.flag(BAR) && prefs.flag_is_changed(BAR));
+        assert!(!prefs.written().contains("flag"));
+        // A choice made by hand ends it.
+        prefs.set_flag(BAR, false);
+        assert!(!prefs.flag(BAR));
+        prefs.set_flag(BAR, true);
+        prefs.reset_flags();
+        assert!(!prefs.flag(BAR) && !prefs.flag_is_changed(BAR));
+
+        // One that is not tried out any more is off, and is forgotten.
+        let old = Prefs::read("flag\tgone-now\ton\nflag\tsee-through-bar\tperhaps\n");
+        assert!(!old.flag("gone-now") && !old.flag(BAR));
+        assert!(!old.written().contains("flag"));
+        prefs.set_flag("gone-now", true);
+        assert!(!prefs.flag("gone-now"));
     }
 
     #[test]

@@ -212,6 +212,9 @@ While the page on screen loads, a two-point line in the accent runs along the bo
 ### Chips and meters
 `Chip` labels a thing in a word or two, in a signal's colour on a wash of it. `Meter` is a four-point line that fills.
 
+### Settings
+`Setting` is one thing that can be set, in a list of them: what it is called, what it does in `dim` under that, the name it is written down by in the fixed-width face where it has one, and at the end of the row the control that sets it. The control is a `Button`: `selected` while it is on and saying "On" or "Off" for what has two states, and one that `.chooses()` for more. The flags at `cambrian://flags` are a list of these.
+
 ## Do's and Don'ts
 
 ### Do:
