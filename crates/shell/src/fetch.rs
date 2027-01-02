@@ -4,10 +4,12 @@
 //! anything, and anything else is a page for the web engine.
 
 use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use platform_host::document::Format;
-use platform_host::{MAX_APP_SIZE, too_large};
+use platform_host::{MAX_APP_SIZE, together_too_large, too_large};
 use platform_render::network::{Arriving, Asked, ExchangeId, Initiator, NetworkLog, Recorded};
 use ureq::http::Method;
 
@@ -83,24 +85,74 @@ fn ask(
     }
 }
 
-/// Reads the whole of an app from `body`, which request `id` is bringing.
-/// The inner error is that it is over `most` bytes: reading stops there.
+/// How much may still be unpacked of the apps of one page, which share it.
+#[derive(Clone)]
+pub struct Room {
+    left: Arc<AtomicUsize>,
+    most: usize,
+}
+
+impl Room {
+    fn of(most: usize) -> Self {
+        Self {
+            left: Arc::new(AtomicUsize::new(most)),
+            most,
+        }
+    }
+
+    /// Takes `size` bytes of it, if there are as many.
+    fn take(&self, size: usize) -> bool {
+        self.left
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(size)
+            })
+            .is_ok()
+    }
+
+    fn give_back(&self, size: usize) {
+        self.left.fetch_add(size, Ordering::Relaxed);
+    }
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self::of(MAX_APP_SIZE)
+    }
+}
+
+/// Reads the whole of an app from `body`, which request `id` is bringing,
+/// as far as there is `room` for it. The inner error is why it is refused:
+/// reading stops there. One that is not loaded takes up no room.
 fn whole_app(
     body: impl Arriving,
     log: &NetworkLog,
     id: ExchangeId,
-    most: usize,
+    room: &Room,
 ) -> std::io::Result<Result<Vec<u8>, String>> {
     let mut bytes = Vec::new();
     let mut body = Recorded::new(body, log.clone(), id);
-    // One byte more than is allowed shows that there is more.
-    (&mut body).take(most as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > most {
-        let reason = too_large(most);
-        body.give_up(reason.clone());
-        return Ok(Err(reason));
+    let mut piece = vec![0; 64 << 10];
+    loop {
+        let read = match body.read(&mut piece) {
+            Ok(0) => return Ok(Ok(bytes)),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                room.give_back(bytes.len());
+                return Err(error);
+            }
+        };
+        if !room.take(read) {
+            room.give_back(bytes.len());
+            let reason = match bytes.len() + read > room.most {
+                true => too_large(room.most),
+                false => together_too_large(room.most),
+            };
+            body.give_up(reason.clone());
+            return Ok(Err(reason));
+        }
+        bytes.extend_from_slice(&piece[..read]);
     }
-    Ok(Ok(bytes))
 }
 
 /// As [`fetch`], loading no app over `most` bytes.
@@ -136,7 +188,7 @@ fn fetch_app(url: &str, log: &NetworkLog, most: usize) -> Result<Content, ureq::
     };
     let body = unpack::body(response, &Method::GET, ANY_SIZE);
     Ok(match platform {
-        Platform::App => match whole_app(body, log, id, most)? {
+        Platform::App => match whole_app(body, log, id, &Room::of(most))? {
             Ok(bytes) => Content::App(bytes),
             Err(reason) => Content::Refused(format!("The app was not loaded: {reason}.")),
         },
@@ -149,13 +201,9 @@ fn fetch_app(url: &str, log: &NetworkLog, most: usize) -> Result<Content, ureq::
 }
 
 /// Downloads the component at `url`, for a document that names it as its
-/// app. Blocks. It has to be served as one.
-pub fn component(url: &str, log: &NetworkLog) -> Result<Vec<u8>, String> {
-    component_up_to(url, log, MAX_APP_SIZE)
-}
-
-/// As [`component`], loading none over `most` bytes.
-fn component_up_to(url: &str, log: &NetworkLog, most: usize) -> Result<Vec<u8>, String> {
+/// app. Blocks. It has to be served as one, and there has to be `room` for
+/// it beside the document's other apps.
+pub fn component(url: &str, log: &NetworkLog, room: &Room) -> Result<Vec<u8>, String> {
     // Only the beginning is timed: an app may be large and the network slow.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(30)))
@@ -174,7 +222,7 @@ fn component_up_to(url: &str, log: &NetworkLog, most: usize) -> Result<Vec<u8>, 
         });
     }
     let body = unpack::body(response, &Method::GET, ANY_SIZE);
-    whole_app(body, log, id, most).map_err(|error| error.to_string())?
+    whole_app(body, log, id, room).map_err(|error| error.to_string())?
 }
 
 /// What the app platform makes of an answer. An error is the web engine's to show,
@@ -290,13 +338,16 @@ mod tests {
             fetch_app(&small, &log, 3000),
             Ok(Content::App(bytes)) if bytes.len() == 3000
         ));
-        assert_eq!(component_up_to(&small, &log, 3000).unwrap().len(), 3000);
+        assert_eq!(
+            component(&small, &log, &Room::of(3000)).unwrap().len(),
+            3000
+        );
 
         let Ok(Content::Refused(said)) = fetch_app(&small, &log, 2999) else {
             panic!("expected it to be refused");
         };
         assert!(said.starts_with("The app was not loaded: it is over"));
-        assert!(component_up_to(&small, &log, 2999).is_err());
+        assert!(component(&small, &log, &Room::of(2999)).is_err());
         // One sent as it is, is held to the same.
         let plain = format!("{base}/app");
         assert!(matches!(
@@ -319,6 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_of_one_page_share_the_room_there_is() {
+        let base = serve();
+        let log = NetworkLog::default();
+        let small = format!("{base}/app-small");
+        let room = Room::of(7000);
+        // Two of 3000 bytes fit. A third would have, alone.
+        assert!(component(&small, &log, &room).is_ok());
+        assert!(component(&small, &log, &room).is_ok());
+        let why = component(&small, &log, &room).unwrap_err();
+        assert!(why.starts_with("with the page's other apps"), "{why}");
+        // What is not loaded takes up no room: a smaller one still fits.
+        assert_eq!(room.left.load(Ordering::Relaxed), 1000);
+        assert!(component(&format!("{base}/app"), &log, &room).is_ok());
+        // Another page has room of its own.
+        assert!(component(&small, &log, &Room::of(7000)).is_ok());
+    }
+
+    #[test]
     fn what_is_sent_compressed_is_unpacked_and_its_size_on_the_network_recorded() {
         let base = serve();
         let log = NetworkLog::default();
@@ -326,7 +395,7 @@ mod tests {
         assert!(
             matches!(fetch(&format!("{base}/app-small"), &log), Content::App(bytes) if bytes == whole)
         );
-        assert!(component(&format!("{base}/app-small"), &log).unwrap() == whole);
+        assert!(component(&format!("{base}/app-small"), &log, &Room::default()).unwrap() == whole);
         match fetch(&format!("{base}/document-small"), &log) {
             Content::Document(Format::Text, mut body) => {
                 let mut bytes = Vec::new();

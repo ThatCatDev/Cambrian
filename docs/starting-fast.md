@@ -122,7 +122,7 @@ The browser's part is above. These are the author's, in rough order of how much 
 
 ## How large an app may be
 
-An app may be 256 MiB, counted unpacked, however long it takes to download. The browser stops downloading a larger one as soon as that much has arrived, and the page says why the app was not loaded. If a document names the app, the document stays and the Console says why. The limit protects the machine's memory: a compressed file of under a kilobyte can unpack to a gigabyte.
+An app may be 256 MiB, counted unpacked, however long it takes to download. The browser stops downloading a larger one as soon as that much has arrived, and the page says why the app was not loaded. If a document names the app, the document stays and the Console says why. All the apps one document names share the same 256 MiB, and an app named twice counts once. They download at the same time, so which one is left out depends on which arrives first. The limit protects the machine's memory: a compressed file of under a kilobyte can unpack to a gigabyte.
 
 An app over 64 MiB gets a warning in the developer tools' Console, because it pays for its size:
 

@@ -11,7 +11,8 @@ use crate::{Mutation, Voice};
 
 /// How long one call into an app may take.
 pub const MAX_CALL: Duration = Duration::from_secs(5);
-/// The largest app that is loaded, in bytes once it is unpacked. All of an
+/// The largest app that is loaded, in bytes once it is unpacked, and the
+/// most that all the apps one document names may be together. All of an
 /// app is held in memory before it starts, and a compressed body of under a
 /// kilobyte can unpack to a gigabyte.
 pub const MAX_APP_SIZE: usize = 256 << 20;
@@ -34,6 +35,15 @@ pub const CLOCK_STEP: Duration = Duration::from_millis(1);
 pub fn too_large(most: usize) -> String {
     format!(
         "it is over {} MiB unpacked, the most an app may be",
+        most >> 20
+    )
+}
+
+/// Why an app that would bring the apps of its page over `most` bytes is
+/// not loaded.
+pub fn together_too_large(most: usize) -> String {
+    format!(
+        "with the page's other apps it is over {} MiB unpacked, the most they may be together",
         most >> 20
     )
 }

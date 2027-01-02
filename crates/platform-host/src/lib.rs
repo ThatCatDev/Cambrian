@@ -24,7 +24,7 @@ mod runtime;
 mod symbols;
 
 pub use debug::MEMORY_SHOWN;
-pub use platform_core::app::{MAX_APP_SIZE, too_large};
+pub use platform_core::app::{MAX_APP_SIZE, together_too_large, too_large};
 pub use platform_core::{address, document, storage, tools, tree};
 pub use profile::{Profile, ProfileFrame};
 pub use runtime::{

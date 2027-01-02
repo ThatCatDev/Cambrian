@@ -168,7 +168,7 @@ The origin used for these checks is the one the shell wrote down when it loaded 
 
 | Limit | Value |
 | --- | --- |
-| Size of the app | 256 MiB, unpacked (a larger one is not loaded) |
+| Size of the app | 256 MiB, unpacked, and the same for all the apps one document names together (one over it is not loaded) |
 | Memory | 256 MiB |
 | One call into the app | A few seconds (then it is stopped) |
 | Nodes | 100,000 |

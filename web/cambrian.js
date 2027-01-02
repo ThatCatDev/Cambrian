@@ -199,6 +199,8 @@ class Page {
       this.app?.end();
       this.app = null;
       this.posts = Promise.resolve();
+      // What is left for the page's apps, which share it.
+      this.room = { left: wasm.cambrian_limit(3) };
       drawn = this.fresh();
     };
 
@@ -279,23 +281,32 @@ class Page {
     this.changed();
   }
 
-  /// All of the app that `answer` is bringing, unpacked. One over the most
-  /// an app may be is given up as soon as that much of it has come.
+  /// All of the app that `answer` is bringing, unpacked. It is given up as
+  /// soon as there is no room for what has come, and then takes up none.
   async whole(answer) {
+    const { room } = this;
     const most = this.wasm.cambrian_limit(3);
     const pieces = [];
     let size = 0;
     const body = answer.body?.getReader();
     while (body) {
-      const { value, done } = await body.read();
+      const { value, done } = await body.read().catch((error) => {
+        room.left += size;
+        throw error;
+      });
       if (done) break;
-      size += value.length;
-      if (size > most) {
-        const error = new Error(`it is over ${most / 2 ** 20} MiB unpacked, the most an app may be`);
+      if (value.length > room.left) {
+        room.left += size;
+        const mib = `${most / 2 ** 20} MiB unpacked`;
+        const error = new Error(size + value.length > most
+          ? `it is over ${mib}, the most an app may be`
+          : `with the page's other apps it is over ${mib}, the most they may be together`);
         // The tools' record of the request says why too.
         body.cancel(error).catch(() => {});
         throw error;
       }
+      room.left -= value.length;
+      size += value.length;
       pieces.push(value);
     }
     const bytes = new Uint8Array(size);
