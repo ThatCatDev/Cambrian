@@ -1947,10 +1947,10 @@ mod tests {
     }
 
     #[test]
-    fn a_large_app_is_warned_of_and_not_refused() {
+    fn a_large_app_is_warned_of() {
         assert_eq!(large_warning(LARGE_COMPONENT), None);
-        let warning = large_warning(300 << 20).unwrap();
-        assert!(warning.starts_with("This app is 300 MiB."), "{warning}");
+        let warning = large_warning(100 << 20).unwrap();
+        assert!(warning.starts_with("This app is 100 MiB."), "{warning}");
     }
 
     #[test]

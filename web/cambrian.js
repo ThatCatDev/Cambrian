@@ -261,8 +261,36 @@ class Page {
   async start(answer, from) {
     const side = import(new URL('cambrian-app.js', here));
     side.then(({ ahead }) => ahead(from)).catch(() => {});
-    const [bytes, { run }] = await Promise.all([answer.arrayBuffer(), side]);
-    this.app = await run(this, new Uint8Array(bytes), from);
+    const [bytes, { run }] = await Promise.all([this.whole(answer), side]);
+    this.app = await run(this, bytes, from);
+  }
+
+  /// All of the app that `answer` is bringing, unpacked. One over the most
+  /// an app may be is given up as soon as that much of it has come.
+  async whole(answer) {
+    const most = this.wasm.cambrian_limit(3);
+    const pieces = [];
+    let size = 0;
+    const body = answer.body?.getReader();
+    while (body) {
+      const { value, done } = await body.read();
+      if (done) break;
+      size += value.length;
+      if (size > most) {
+        const error = new Error(`it is over ${most / 2 ** 20} MiB unpacked, the most an app may be`);
+        // The tools' record of the request says why too.
+        body.cancel(error).catch(() => {});
+        throw error;
+      }
+      pieces.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const piece of pieces) {
+      bytes.set(piece, at);
+      at += piece.length;
+    }
+    return bytes;
   }
 
   /// Draws what an app committed, as the core answered it.

@@ -27,7 +27,7 @@ The page in another browser is not a second implementation of Cambrian. `crates/
 | --- | --- | --- |
 | The document reader | Reading `.page` and `.pagec` | The same |
 | The tree and its checks | Every change an app or document makes | The same: a change is drawn only if the tree took it |
-| `app.rs`: how many changes may be queued, how many requests may wait, how output becomes lines, how long a call may take | Answering an app's calls under Wasmtime | Answering them under the web browser's engine |
+| `app.rs`: how large an app may be, how many changes may be queued, how many requests may wait, how output becomes lines, how long a call may take | Answering an app's calls under Wasmtime | Answering them under the web browser's engine |
 | `storage.rs` | An app's store | The same, kept in the web browser's database |
 | `island.rs`: what an app given part of a document's page may change, and how its node numbers become the page's | Islands, each app on a thread of its own | Islands, each app in a worker of its own |
 | `tools/`: console lines, a page's history, the record of requests and the file it is saved as, the faults and how they are typed, how fast a slower network lets an answer through, what assistive technology is told and what is wrong with it, find in page | The developer tools' panes, and the find bar | The tools' panes (find is the web browser's own) |

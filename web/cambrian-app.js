@@ -78,7 +78,7 @@ export function parts(page, named) {
       ahead(from.href);
       fetched.set(address, page.request(from, {}, 0).then(async (answer) => {
         if (!answer.ok) throw new Error(`the server answered ${answer.status}`);
-        return new Uint8Array(await answer.arrayBuffer());
+        return page.whole(answer);
       }));
     }
     return fetched.get(address);

@@ -12,7 +12,7 @@ mod shaped;
 use std::cell::RefCell;
 use std::time::Duration;
 
-use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_CALL, MAX_RANDOM_BYTES};
+use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_APP_SIZE, MAX_CALL, MAX_RANDOM_BYTES};
 use platform_core::document::markup::style_text;
 use platform_core::document::{Format, Reader, check_islands};
 use platform_core::island::{
@@ -298,7 +298,8 @@ pub extern "C" fn cambrian_limit(which: u32) -> u32 {
     match which {
         0 => MAX_CALL.as_millis() as u32,
         1 => MAX_RANDOM_BYTES as u32,
-        _ => CLOCK_STEP.as_nanos() as u32,
+        2 => CLOCK_STEP.as_nanos() as u32,
+        _ => MAX_APP_SIZE as u32,
     }
 }
 

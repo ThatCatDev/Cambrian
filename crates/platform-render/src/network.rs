@@ -235,6 +235,12 @@ impl<R> Recorded<R> {
             began: Instant::now(),
         }
     }
+
+    /// Reads no more of the body, which is written down as having failed.
+    pub fn give_up(mut self, why: String) {
+        self.over = true;
+        self.log.failed(self.id, why);
+    }
 }
 
 impl<R: Arriving> std::io::Read for Recorded<R> {
