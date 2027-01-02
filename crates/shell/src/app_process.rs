@@ -130,6 +130,8 @@ struct Shown {
     /// The apps for parts of a document's page that have been fetched for
     /// it, by the address the document gave. Each is fetched once.
     islands_fetched: Vec<String>,
+    /// What is left for the apps the document names, which share it.
+    room: crate::fetch::Room,
 }
 
 impl AppProcesses {
@@ -216,6 +218,7 @@ impl AppProcesses {
             url: url.to_owned(),
             app_fetched: false,
             islands_fetched: Vec::new(),
+            room: Default::default(),
         };
         lock(&process.link.apps).insert(instance, shown);
         let app = RunningApp { process, instance };
@@ -710,10 +713,10 @@ impl Link {
     /// it is an app for part of the page, of which a document may name
     /// several; each address is fetched once.
     fn attach(self: Arc<Self>, instance: InstanceId, wanted: String, island: bool) {
-        let (page, log) = match lock(&self.apps).get_mut(&instance) {
+        let (page, log, room) = match lock(&self.apps).get_mut(&instance) {
             Some(shown) if !island && !shown.app_fetched => {
                 shown.app_fetched = true;
-                (shown.url.clone(), shown.network.clone())
+                (shown.url.clone(), shown.network.clone(), shown.room.clone())
             }
             Some(shown)
                 if island
@@ -721,7 +724,7 @@ impl Link {
                     && !shown.islands_fetched.contains(&wanted) =>
             {
                 shown.islands_fetched.push(wanted.clone());
-                (shown.url.clone(), shown.network.clone())
+                (shown.url.clone(), shown.network.clone(), shown.room.clone())
             }
             _ => return,
         };
@@ -749,7 +752,7 @@ impl Link {
                 let url = broker::resolve_link(&page, &wanted)
                     .filter(|url| origin(url) == link.origin)
                     .ok_or_else(|| format!("`{wanted}` is not at the page's own origin"));
-                let component = url.and_then(|url| crate::fetch::component(&url, &log));
+                let component = url.and_then(|url| crate::fetch::component(&url, &log, &room));
                 // The page may have gone while it was on its way.
                 if lock(&link.apps).contains_key(&instance) {
                     answer(&link, wanted, component);

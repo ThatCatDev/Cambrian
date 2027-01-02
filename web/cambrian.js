@@ -199,6 +199,8 @@ class Page {
       this.app?.end();
       this.app = null;
       this.posts = Promise.resolve();
+      // What is left for the page's apps, which share it.
+      this.room = { left: wasm.cambrian_limit(3) };
       drawn = this.fresh();
     };
 
@@ -207,7 +209,9 @@ class Page {
     const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
     if (type === 'application/wasm') {
       begin();
-      await this.start(response, this.url);
+      // So that there is a page to say it of if the app cannot be loaded.
+      this.core('cambrian_app_begin');
+      await this.start(response, this.url).catch((error) => this.unloaded(error));
       return false;
     }
     wasm.cambrian_begin(type === 'application/vnd.browser.document-stream' ? 1 : 0);
@@ -227,9 +231,13 @@ class Page {
     if (this.take(last) && last.app) {
       // The document is what shows until its app has built the page.
       const from = new URL(last.app, this.url);
-      const app = await this.request(from, {}, 0);
-      if (!app.ok) throw new Error(`the page's app could not be fetched: the server answered ${app.status}`);
-      await this.start(app, from);
+      try {
+        const app = await this.request(from, {}, 0);
+        if (!app.ok) throw new Error(`the server answered ${app.status}`);
+        await this.start(app, from);
+      } catch (error) {
+        this.unloaded(error);
+      }
     }
     if (last.islands?.length && !last.app && !this.app) {
       // Parts of the page are apps' own. The document is whole, so each
@@ -261,8 +269,53 @@ class Page {
   async start(answer, from) {
     const side = import(new URL('cambrian-app.js', here));
     side.then(({ ahead }) => ahead(from)).catch(() => {});
-    const [bytes, { run }] = await Promise.all([answer.arrayBuffer(), side]);
-    this.app = await run(this, new Uint8Array(bytes), from);
+    const [bytes, { run }] = await Promise.all([this.whole(answer), side]);
+    this.app = await run(this, bytes, from);
+  }
+
+  /// The page's app could not be loaded: the page and the Console say why.
+  unloaded(error) {
+    const why = `The page's app could not be loaded: ${error.message ?? error}`;
+    this.core('cambrian_noted', why);
+    this.notice(why);
+    this.changed();
+  }
+
+  /// All of the app that `answer` is bringing, unpacked. It is given up as
+  /// soon as there is no room for what has come, and then takes up none.
+  async whole(answer) {
+    const { room } = this;
+    const most = this.wasm.cambrian_limit(3);
+    const pieces = [];
+    let size = 0;
+    const body = answer.body?.getReader();
+    while (body) {
+      const { value, done } = await body.read().catch((error) => {
+        room.left += size;
+        throw error;
+      });
+      if (done) break;
+      if (value.length > room.left) {
+        room.left += size;
+        const mib = `${most / 2 ** 20} MiB unpacked`;
+        const error = new Error(size + value.length > most
+          ? `it is over ${mib}, the most an app may be`
+          : `with the page's other apps it is over ${mib}, the most they may be together`);
+        // The tools' record of the request says why too.
+        body.cancel(error).catch(() => {});
+        throw error;
+      }
+      room.left -= value.length;
+      size += value.length;
+      pieces.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const piece of pieces) {
+      bytes.set(piece, at);
+      at += piece.length;
+    }
+    return bytes;
   }
 
   /// Draws what an app committed, as the core answered it.
