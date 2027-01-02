@@ -216,4 +216,5 @@ every change a live page was sent and every event it posted), **Network**,
   `.wit` comment, `docs/`, `docs/limits.md`. A drawn picture
   (`docs/images/*.svg`) is welcome where it explains better than a diagram.
 - This skill is for pages. The browser's own interface is another matter:
-  it is built from the `design` crate, gallery first (`DESIGN.md`).
+  it is built from the `design` crate, gallery first (`DESIGN.md`, and the
+  `browser-interface` skill).
