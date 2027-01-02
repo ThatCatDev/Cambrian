@@ -2702,8 +2702,9 @@ impl Browser {
                         this.page_menu = None;
                         cx.notify();
                     }
+                    let on_page = this.page_focus.is_focused(window);
                     if let Some(app) = this.active_tab().app().cloned() {
-                        app.update(cx, |app, cx| app.page_key(event, window, cx));
+                        app.update(cx, |app, cx| app.key_around(event, on_page, window, cx));
                     }
                 }))
                 .child(
