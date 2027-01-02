@@ -114,6 +114,9 @@ impl Step {
         let heard = match &self.heard {
             Heard::Start => 0,
             Heard::Event(_, Event::TextChanged(text)) => text.len(),
+            Heard::Event(_, Event::KeyDown(press)) => {
+                16 + press.key.len() + press.text.as_ref().map_or(0, String::len)
+            }
             Heard::Event(..) => 16,
             Heard::Response(_, Ok(response)) => {
                 let headers = response.headers.iter();

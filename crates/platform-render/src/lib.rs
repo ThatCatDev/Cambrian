@@ -863,8 +863,12 @@ impl AppView {
             find.search_again(&self.tree);
         }
         let has_place = |tree: &Tree, id: NodeId| {
-            tree.node(id)
-                .is_some_and(|node| matches!(node.kind, NodeKind::Surface | NodeKind::Box))
+            tree.node(id).is_some_and(|node| {
+                matches!(
+                    node.kind,
+                    NodeKind::Surface | NodeKind::Box | NodeKind::Scroll
+                )
+            })
         };
         self.surface_bounds
             .retain(|id, _| has_place(&self.tree, *id));
@@ -934,14 +938,19 @@ impl AppView {
         {
             return;
         }
-        self.pointer_heard = Some((id, what, at));
+        // While the button is down, the pointer is the node's it was pressed in.
+        let pressed = self.pressed_surface.filter(|pressed| {
+            let node = self.tree.node(*pressed);
+            node.is_some_and(|node| node.listens_pointer)
+        });
         match what {
             Pointer::Down => self.pressed_surface = Some(id),
             Pointer::Up if self.pressed_surface == Some(id) => self.pressed_surface = None,
-            // A release that did not begin here is someone else's.
             Pointer::Up => return,
+            Pointer::Moved if pressed.is_some_and(|pressed| pressed != id) => return,
             Pointer::Moved => {}
         }
+        self.pointer_heard = Some((id, what, at));
         let (Some(node), Some(bounds)) = (self.tree.node(id), self.surface_bounds.get(&id)) else {
             return;
         };
@@ -1169,6 +1178,19 @@ impl AppView {
     /// A key pressed while the page, and nothing in it that takes keys
     /// itself, has the keyboard.
     pub fn page_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.key_around(event, true, window, cx);
+    }
+
+    /// A key that reached what is around this view. `on_page` is whether the
+    /// keyboard is on the page and on nothing in it: otherwise the app has heard of
+    /// the key already, or the key is for the developer tools.
+    pub fn key_around(
+        &mut self,
+        event: &KeyDownEvent,
+        on_page: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keystroke = &event.keystroke;
         let command = keystroke.modifiers.secondary(cx);
         match keystroke.key.as_str() {
@@ -1183,7 +1205,7 @@ impl AppView {
                 cx.notify();
                 return;
             }
-            _ if self.key_heard(keystroke, window) => {}
+            _ if on_page && self.key_heard(keystroke, window) => {}
             _ => return,
         }
         cx.stop_propagation();
@@ -1387,6 +1409,10 @@ impl AppView {
                     }),
                 )
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        // A release outside the window is not heard of.
+                        this.pressed_surface = None;
+                    }
                     this.pointer(id, Pointer::Moved, event.position);
                 }))
                 .on_mouse_up(
@@ -1414,17 +1440,24 @@ impl AppView {
                         y: -f32::from(by.y) / this.zoom,
                     }),
                 );
-                // The innermost node that listens is the one told.
+                // The innermost node that listens is the one told. What scrolls
+                // there has scrolled by now.
                 cx.stop_propagation();
             }));
         }
         // Where the node is, for its size and for what the pointer does in it.
         // A surface says so itself, as it draws.
-        if kind == NodeKind::Box && (node.listens_resized || node.listens_pointer) {
+        if matches!(kind, NodeKind::Box | NodeKind::Scroll)
+            && (node.listens_resized || node.listens_pointer)
+        {
             let view = cx.weak_entity();
+            // What is in a scrolling node moves, and the node does not.
+            let scrolls =
+                (kind == NodeKind::Scroll).then(|| self.scroll.entry(id).or_default().clone());
             element = element.child(
                 canvas(
                     move |bounds, _, cx| {
+                        let bounds = scrolls.map_or(bounds, |handle| handle.bounds());
                         let _ = view.update(cx, |this, _| this.laid_out(id, bounds));
                     },
                     |_, (), _, _| {},
@@ -2329,6 +2362,99 @@ mod tests {
             panic!("{events:?}");
         };
         assert_eq!(press.key, "down");
+
+        // A shortcut goes on to what is around the page, which does not tell
+        // the app again.
+        harness.cx.simulate_keystrokes("ctrl-k");
+        assert_eq!(harness.events().len(), 1);
+        let os = harness.cx.update(|_, cx| cx.platform_info().os);
+        let event = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse_with_os("ctrl-k", os).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        harness.view.update_in(harness.cx, |view, window, cx| {
+            view.key_around(&event, false, window, cx);
+        });
+        assert_eq!(harness.events(), []);
+    }
+
+    #[gpui::test]
+    fn a_press_keeps_the_pointer_until_it_is_released(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = box_around_a_button(&[EventKind::Pointer]);
+        batch.push(listen(2, EventKind::Pointer));
+        batch.push(Mutation::SetStyle {
+            id: 2,
+            style: vec![
+                StyleProp::Width(Length::Px(100.0)),
+                StyleProp::Height(Length::Px(100.0)),
+            ],
+        });
+        harness.commit(batch);
+        // Pressed in the outer box, moved into the inner one and released there.
+        let (outside, inside) = (point(px(300.0), px(300.0)), point(px(50.0), px(50.0)));
+        let none = gpui::Modifiers::default();
+        harness
+            .cx
+            .simulate_mouse_down(outside, MouseButton::Left, none);
+        harness
+            .cx
+            .simulate_mouse_move(inside, MouseButton::Left, none);
+        harness
+            .cx
+            .simulate_mouse_up(inside, MouseButton::Left, none);
+        let at = Point { x: 50.0, y: 50.0 };
+        let events = harness.events();
+        assert!(events.contains(&(1, Event::PointerMoved(at))), "{events:?}");
+        assert!(events.contains(&(1, Event::PointerUp(at))), "{events:?}");
+        assert!(events.iter().all(|(id, _)| *id == 1), "{events:?}");
+    }
+
+    #[gpui::test]
+    fn a_scrolling_box_hears_its_size_and_the_pointer(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        let mut batch = filling(NodeKind::Scroll);
+        batch.extend([
+            listen(1, EventKind::Resized),
+            listen(1, EventKind::Pointer),
+            Mutation::CreateNode {
+                id: 2,
+                kind: NodeKind::Box,
+            },
+            Mutation::SetStyle {
+                id: 2,
+                style: vec![
+                    StyleProp::Height(Length::Px(5000.0)),
+                    StyleProp::Shrink(0.0),
+                ],
+            },
+            Mutation::AppendChild {
+                parent: 1,
+                child: 2,
+            },
+        ]);
+        harness.commit(batch);
+        let events = harness.events();
+        assert!(matches!(events[..], [(1, Event::Resized(_))]), "{events:?}");
+        // Scrolled, it has neither another size nor another corner.
+        let at = point(px(200.0), px(200.0));
+        harness.cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
+            ..Default::default()
+        });
+        harness
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::default());
+        let down = Event::PointerDown(Point { x: 200.0, y: 200.0 });
+        let events = harness.events();
+        assert!(events.contains(&(1, down)), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|(_, event)| matches!(event, Event::Resized(_)))
+        );
     }
 
     #[gpui::test]

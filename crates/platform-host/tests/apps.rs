@@ -179,7 +179,7 @@ fn the_sketch_pad_draws_what_the_pointer_does() {
     assert_eq!(surface.kind, platform_host::NodeKind::Surface);
     assert_eq!(surface.semantics.as_ref().unwrap().role, Role::Image);
     assert!(surface.listens_resized && surface.listens_pointer);
-    assert!(surface.listens_wheel && surface.listens_keys);
+    assert!(surface.listens_wheel);
     // It does not know its size yet, so it has drawn nothing.
     assert!(surface.drawing.is_empty());
 
@@ -272,11 +272,20 @@ fn the_sketch_pad_draws_what_the_pointer_does() {
             command: false,
         })
     };
-    sketch.app.send_event(pad, key("x"));
-    sketch.app.send_event(pad, key("z"));
+    let around = sketch
+        .nodes()
+        .into_iter()
+        .find(|id| sketch.tree.node(*id).unwrap().listens_keys)
+        .expect("a node that hears keys");
+    sketch.app.send_event(around, key("x"));
+    // Nothing is sent for it, so the next change is that of the wheel.
+    sketch.app.send_event(pad, Event::Wheel(at(0.0, 20.0)));
+    sketch.commit();
+    assert_eq!(strokes(&sketch), 1);
+    sketch.app.send_event(around, key("z"));
     sketch.commit();
     assert_eq!(strokes(&sketch), 0);
-    assert_eq!(sketch.texts(), ["Pen 7 px", "0 strokes", "Clear"]);
+    assert_eq!(sketch.texts(), ["Pen 6 px", "0 strokes", "Clear"]);
 }
 
 fn hostile_bytes() -> Vec<u8> {

@@ -21,7 +21,8 @@
 //! resize #3 640 480
 //! press #3 10 20             the pointer goes down, then `move`, `release`
 //! wheel #3 0 120             scrolls by so much
-//! key #3 enter               a key, by the name `wit/ui.wit` has for it
+//! key #3 enter               a key, by the name `wit/ui.wit` has for it, and
+//!                            what is held with it: `control+z`
 //! expect "Count: 1"          the run fails unless the page says this
 //! expect-not "Loading"
 //! ```
@@ -301,18 +302,36 @@ fn in_order(tree: &Tree) -> Vec<NodeId> {
     nodes
 }
 
-/// The press of the key called `key`, with what it types if its name is one
-/// character.
+/// The press of the key called `key`, after the keys held with it, as in
+/// `control+shift+z`. It types what the browser says it does: a space, or the
+/// name if that is one character, and nothing with control or command.
 fn key_press(key: &str) -> KeyPress {
-    let types = key.chars().count() == 1;
-    KeyPress {
+    let mut press = KeyPress {
         key: key.to_owned(),
-        text: types.then(|| key.to_owned()),
+        text: None,
         shift: false,
         control: false,
         alt: false,
         command: false,
+    };
+    while let Some((held, rest)) = press.key.split_once('+') {
+        match held {
+            "shift" => press.shift = true,
+            "control" => press.control = true,
+            "alt" => press.alt = true,
+            "command" => press.command = true,
+            _ => break,
+        }
+        press.key = rest.to_owned();
     }
+    if !press.control && !press.command {
+        press.text = match press.key.as_str() {
+            "space" => Some(" ".to_owned()),
+            key if key.chars().count() == 1 => Some(key.to_owned()),
+            _ => None,
+        };
+    }
+    press
 }
 
 /// The node a step is for: the one numbered, or the first that says the
@@ -780,5 +799,22 @@ mod tests {
             page_text(&tree),
             "  box #0\n    box #1 [button] labelled \"Add one\"\n      text #2 \"+\"\n    text-input #3\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_step_names_a_key_and_what_is_held_with_it() {
+        let typed = |key| key_press(key).text;
+        assert_eq!(typed("z").as_deref(), Some("z"));
+        assert_eq!(typed("space").as_deref(), Some(" "));
+        assert_eq!(typed("+").as_deref(), Some("+"));
+        assert_eq!(typed("enter"), None);
+        let press = key_press("control+shift+z");
+        assert!(press.control && press.shift && !press.alt && !press.command);
+        assert_eq!((press.key.as_str(), press.text), ("z", None));
     }
 }

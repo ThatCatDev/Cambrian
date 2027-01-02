@@ -109,7 +109,7 @@ Four things reach outside the window:
   resize #3 640 480
   press #3 10 20                  # the pointer goes down; then `move` and `release`
   wheel #3 0 120                  # scrolls by so many pixels, right and down
-  key #3 enter                    # a key, by the name `wit/ui.wit` has for it
+  key #3 enter                    # a key, by the name `wit/ui.wit` has for it; `control+z` holds another
   expect "Count: 1"               # the run fails unless the page says this
   expect-not "Loading"
   ```

@@ -180,20 +180,25 @@ impl Render for Sketch {
                     .child(text("Clear")),
             );
 
-        div().size_full().flex_col().child(toolbar).child(
-            surface(self.picture())
-                .label(format!("Drawing pad with {count}"))
-                .role(Role::Image)
-                .w_full()
-                .flex_1()
-                .on_resize(|this: &mut Self, size, cx| {
-                    this.size = Some(size);
-                    cx.notify();
-                })
-                .on_pointer(Self::on_pointer)
-                .on_wheel(Self::on_wheel)
-                .on_key(Self::on_key),
-        )
+        // Around the toolbar too, so that keys are heard while a button has the keyboard.
+        div()
+            .size_full()
+            .flex_col()
+            .on_key(Self::on_key)
+            .child(toolbar)
+            .child(
+                surface(self.picture())
+                    .label(format!("Drawing pad with {count}"))
+                    .role(Role::Image)
+                    .w_full()
+                    .flex_1()
+                    .on_resize(|this: &mut Self, size, cx| {
+                        this.size = Some(size);
+                        cx.notify();
+                    })
+                    .on_pointer(Self::on_pointer)
+                    .on_wheel(Self::on_wheel),
+            )
     }
 }
 

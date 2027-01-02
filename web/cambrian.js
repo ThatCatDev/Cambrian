@@ -54,7 +54,7 @@ class Drawn {
   constructor(resized) {
     this.sizes = resized && new ResizeObserver((entries) => {
       for (const { target, contentRect } of entries) {
-        resized(Number(target.dataset.n), { width: contentRect.width, height: contentRect.height });
+        resized(this.idOf(target), { width: contentRect.width, height: contentRect.height });
       }
     });
     this.nodes = new Map();
@@ -419,10 +419,15 @@ class Page {
   /// The pointer, over a node whose app listens for it: where it is,
   /// counted from the node's own corner.
   pointed(event, tag) {
-    if (!this.app || (tag !== 'pointer-moved' && event.button !== 0)) return;
+    const main = tag === 'pointer-moved' || event.type === 'pointercancel' || event.button === 0;
+    if (!this.app || !main) return;
     const { root, listens } = this.drawn;
-    for (let node = event.target; node && node !== root; node = node.parentElement) {
-      const id = Number(node.dataset?.n);
+    // From a press to its release, the pointer is the node's that was pressed.
+    const held = this.down?.pointer === event.pointerId && tag !== 'pointer-down' && (event.buttons & 1 || tag === 'pointer-up');
+    const from = held && root.contains(this.down.node) ? this.down.node : event.target;
+    if (this.down?.pointer === event.pointerId && (!held || tag === 'pointer-up')) this.down = null;
+    for (let node = from; node && node !== root.parentElement; node = node.parentElement) {
+      const id = this.drawn.idOf(node);
       if (!listens.get(id)?.has('Pointer')) continue;
       // A drag goes on outside a surface. In a box the capture waits for the
       // pointer to move, since a click goes to what has captured the pointer
@@ -430,7 +435,7 @@ class Page {
       if (node.tagName === 'CANVAS' ? tag === 'pointer-down' : tag === 'pointer-moved' && event.buttons & 1 && this.dragged(node, event)) {
         node.setPointerCapture(event.pointerId);
       }
-      if (tag === 'pointer-down') this.down = { x: event.clientX, y: event.clientY };
+      if (tag === 'pointer-down') this.down = { x: event.clientX, y: event.clientY, pointer: event.pointerId, node };
       const box = node.getBoundingClientRect();
       this.app.heard(id, { tag, val: { x: event.clientX - box.left, y: event.clientY - box.top } });
       return;
@@ -444,15 +449,19 @@ class Page {
     return Math.hypot(event.clientX - x, event.clientY - y) > 4 && !node.hasPointerCapture(event.pointerId);
   }
 
-  /// The wheel, over a node whose app listens for it.
+  /// The wheel, over a node whose app listens for it. What scrolls there
+  /// scrolls as well, and what is around the node does not.
   scrolled(event) {
     const { root, listens } = this.drawn;
+    let scrolls = false;
     for (let node = event.target; this.app && node && node !== root.parentElement; node = node.parentElement) {
-      const id = Number(node.dataset?.n);
+      const id = this.drawn.idOf(node);
+      const room = event.deltaY < 0 ? node.scrollTop : node.scrollHeight - node.clientHeight - node.scrollTop;
+      scrolls ||= room >= 1 && ['auto', 'scroll'].includes(getComputedStyle(node).overflowY);
       if (!listens.get(id)?.has('Wheel')) continue;
       const line = [1, 16, node.clientHeight][event.deltaMode];
       this.app.heard(id, { tag: 'wheel', val: { x: event.deltaX * line, y: event.deltaY * line } });
-      event.preventDefault();
+      if (!scrolls) event.preventDefault();
       return;
     }
   }
@@ -462,7 +471,7 @@ class Page {
   keyed(event) {
     const { root, listens } = this.drawn ?? {};
     const key = KEYS[event.key] ?? (event.key.length === 1 ? event.key.toLowerCase() : null);
-    if (!root || !key || event.isComposing) return;
+    if (!root || !key || event.isComposing || this.past) return;
     const at = document.activeElement;
     const inside = at !== root && root.contains(at);
     // Enter and space press a button, which HTML does for its own alone.
@@ -472,7 +481,9 @@ class Page {
       return;
     }
     if (!this.app) return;
-    if (inside && at.tagName === 'INPUT' && !['enter', 'escape', 'up', 'down'].includes(key)) return;
+    // What is typed outside the page, as in the developer tools, is not the app's.
+    if (!inside && (at.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.tagName))) return;
+    if (inside && at.tagName === 'INPUT' && !['enter', 'escape'].includes(key)) return;
     if (inside && at.tagName !== 'INPUT' && ['enter', 'space'].includes(key)) return;
     let node = inside ? at : [root, ...root.querySelectorAll('[data-n]')].find((node) => listens.get(this.drawn.idOf(node))?.has('Keys'));
     for (; node && node !== root.parentElement; node = node.parentElement) {
@@ -482,7 +493,8 @@ class Page {
       this.app.heard(id, { tag: 'key-down', val: {
         key, text: types ? event.key : undefined, shift: event.shiftKey, control: event.ctrlKey, alt: event.altKey, command: event.metaKey,
       } });
-      if (types || KEYS[event.key]) event.preventDefault();
+      // A shortcut of the web browser's is still the web browser's.
+      if (!event.ctrlKey && !event.metaKey && !event.altKey) event.preventDefault();
       return;
     }
   }
