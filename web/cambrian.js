@@ -207,7 +207,9 @@ class Page {
     const type = (response.headers.get('content-type') ?? '').split(';')[0].trim();
     if (type === 'application/wasm') {
       begin();
-      await this.start(response, this.url);
+      // So that there is a page to say it of if the app cannot be loaded.
+      this.core('cambrian_app_begin');
+      await this.start(response, this.url).catch((error) => this.unloaded(error));
       return false;
     }
     wasm.cambrian_begin(type === 'application/vnd.browser.document-stream' ? 1 : 0);
@@ -227,9 +229,13 @@ class Page {
     if (this.take(last) && last.app) {
       // The document is what shows until its app has built the page.
       const from = new URL(last.app, this.url);
-      const app = await this.request(from, {}, 0);
-      if (!app.ok) throw new Error(`the page's app could not be fetched: the server answered ${app.status}`);
-      await this.start(app, from);
+      try {
+        const app = await this.request(from, {}, 0);
+        if (!app.ok) throw new Error(`the server answered ${app.status}`);
+        await this.start(app, from);
+      } catch (error) {
+        this.unloaded(error);
+      }
     }
     if (last.islands?.length && !last.app && !this.app) {
       // Parts of the page are apps' own. The document is whole, so each
@@ -263,6 +269,14 @@ class Page {
     side.then(({ ahead }) => ahead(from)).catch(() => {});
     const [bytes, { run }] = await Promise.all([this.whole(answer), side]);
     this.app = await run(this, bytes, from);
+  }
+
+  /// The page's app could not be loaded: the page and the Console say why.
+  unloaded(error) {
+    const why = `The page's app could not be loaded: ${error.message ?? error}`;
+    this.core('cambrian_noted', why);
+    this.notice(why);
+    this.changed();
   }
 
   /// All of the app that `answer` is bringing, unpacked. One over the most
