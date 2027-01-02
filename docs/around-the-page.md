@@ -25,9 +25,10 @@ The active tab is the address field. Pressing it selects the address; from there
 
 What is typed is read in this order:
 
-1. With a scheme (`https://`, `about:`, `data:`) it is taken as written.
-2. If it looks like an address (a host with a dot, `localhost`, a number address) it gets `https://`, or `http://` for this machine.
-3. Anything else is searched for, by whoever Settings names.
+1. `cambrian://flags` opens [the flags](#flags). It is the browser's own, and no page is fetched for it.
+2. With a scheme (`https://`, `about:`, `data:`) it is taken as written.
+3. If it looks like an address (a host with a dot, `localhost`, a number address) it gets `https://`, or `http://` for this machine.
+4. Anything else is searched for, by whoever Settings names.
 
 As you type, places you have been are suggested underneath: every word typed must be in the address or the title; an address that begins with what was typed comes first, then the more often visited. The arrows choose one and enter goes there.
 
@@ -47,9 +48,25 @@ The shortcuts here are those of Linux and Windows; [Building and running](buildi
 
 ## Screens in the page's place
 
-History (`ctrl-h`), Bookmarks (`ctrl-shift-o`) and Settings (`ctrl-,`) are not pages with addresses. They are the shell's own, drawn where the page would be, and going anywhere puts the page back. Each has a field at its top: it narrows History and Bookmarks, and holds the home page in Settings.
+History (`ctrl-h`), Bookmarks (`ctrl-shift-o`) and Settings (`ctrl-,`) are not pages with addresses. They are the shell's own, drawn where the page would be, and going anywhere puts the page back. Each has a field at its top: it narrows History and Bookmarks, and holds the home page in Settings. The flags are a fourth, and the one with an address.
 
 A web page that could not be loaded is shown the same way: Chromium reports its name for the failure (`ERR_NAME_NOT_RESOLVED`), and the shell says what that means in words, with a button to try again.
+
+## Flags
+
+`cambrian://flags`, typed in the address, lists what is being tried out: things the browser can do that are not yet how it is for everyone. Each has a name, what it does, and a button that says whether it is on and switches it. The field narrows the list, and *Reset all* puts every flag back to how it usually is.
+
+| Flag | What it does | Usually |
+| --- | --- | --- |
+| `see-through-bar` | The bar lets what is behind the window show through, tinted by the page. *See-through bar* in the menu switches the same thing. | Off |
+
+How they work:
+
+- **Only a choice that differs from the usual is kept.** So when a flag becomes usual, everyone who never touched it gets it. A flag that is taken out of the browser is forgotten the next time the settings are written.
+- **For one run**, `--flag=see-through-bar` on the command line switches a flag on, and `--flag=see-through-bar=off` off. That is not kept, and the page shows it as the flag is for the run. Switching the flag by hand ends it.
+- **Only typing opens it.** An address that begins `cambrian:` is never fetched and never handed to Chromium, and a link to one in a page goes nowhere, so a page cannot send anyone there.
+
+A new flag is one entry in `crates/shell/src/flags.rs`, and the code it guards asks `Prefs::flag` whether it is on.
 
 ## What the shell keeps
 
@@ -58,7 +75,7 @@ All of it is plain text under `~/.local/share/browser/` on Linux (or `$XDG_DATA_
 | File | Holds | A line is |
 | --- | --- | --- |
 | `history` | Each address visited, once. Web addresses only; at most 5000, the longest unvisited dropped first. | count, time of the last visit, address, title |
-| `settings` | The home page, who searches, the size of each site not shown at its usual size, the bookmarks. | `home`, `search`, `zoom` or `bookmark`, then its parts |
+| `settings` | The home page, who searches, the size of each site not shown at its usual size, the bookmarks, the flags switched otherwise than usual. | `home`, `search`, `zoom`, `bookmark` or `flag`, then its parts |
 | `session` | The first window's tabs, to open again. | the place of the tab that was showing, then an address a tab |
 
 Parts of a line are separated by tabs. Anything in these files that does not read as it should is passed over, never trusted: a size outside what zoom allows is dropped, an unknown searcher becomes the first.
@@ -74,7 +91,7 @@ For looking at one state of the window without having to click to it, mostly so 
 | `--edit-address` | The address being edited. |
 | `--menu` | The menu open. |
 | `--site-info` | What is known about the site showing. |
-| `--sheet=history`, `=bookmarks`, `=settings` | That screen. |
+| `--sheet=history`, `=bookmarks`, `=settings`, `=flags` | That screen. |
 | `--page-menu` | A page's menu open, and a file listed as saved. |
 | `--devtools`, `--devtools=network`, `--dock=right` | The developer tools, on a pane, at a side. |
 

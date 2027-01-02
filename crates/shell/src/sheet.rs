@@ -3,7 +3,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use design::{Button, EDGE, Field, Glyph, Icon, IconButton, Weight, radius, size, space, text};
+use design::{
+    Button, EDGE, Field, Glyph, Icon, IconButton, Setting, Weight, radius, size, space, text,
+};
 use gpui::FontWeight;
 
 use super::*;
@@ -17,6 +19,8 @@ pub enum Sheet {
     History,
     Bookmarks,
     Settings,
+    /// What is being tried out: `cambrian://flags`.
+    Flags,
 }
 
 /// How long ago, in the words a list of visits is divided by.
@@ -42,7 +46,7 @@ impl Browser {
     pub(crate) fn show_sheet(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
         let field = match sheet {
             Sheet::Settings => self.prefs.borrow().home().to_owned(),
-            Sheet::History | Sheet::Bookmarks => String::new(),
+            Sheet::History | Sheet::Bookmarks | Sheet::Flags => String::new(),
         };
         self.sheet = Some(sheet);
         self.sheet_edit = TextEdit::new(field);
@@ -450,6 +454,67 @@ impl Browser {
                         window.focus(&this.sheet_focus, cx);
                     }));
                 ("Settings", "Home page", Icon::Home, Some(keep), rows)
+            }
+            Sheet::Flags => {
+                let prefs = self.prefs.borrow();
+                let mut rows: Vec<gpui::AnyElement> = vec![
+                    div()
+                        .px(space::PANEL)
+                        .pb(space::BASE)
+                        .text_size(text::SMALL)
+                        .line_height(gpui::relative(text::LINE))
+                        .text_color(look.dim)
+                        .child(
+                            "Things being tried out. Any of them may change, or go, and one \
+                             that works out becomes how the browser is for everyone.",
+                        )
+                        .into_any_element(),
+                ];
+                let found = flags::FLAGS.iter().enumerate().filter(|(_, flag)| {
+                    matches(
+                        &wanted,
+                        flag.name,
+                        &format!("{} {}", flag.title, flag.about),
+                    )
+                });
+                for (at, flag) in found {
+                    let (name, on) = (flag.name, prefs.flag(flag.name));
+                    let switch =
+                        Button::new(("flag-switch", at), if on { "On" } else { "Off" }, look)
+                            .selected(on)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let on = !this.prefs.borrow().flag(name);
+                                this.prefs.borrow_mut().set_flag(name, on);
+                                cx.notify();
+                            }))
+                            .element()
+                            .debug_selector(move || format!("flag-switch-{name}"));
+                    rows.push(
+                        Setting::new(flag.title, look)
+                            .about(flag.about)
+                            .name(name)
+                            .control(switch)
+                            .into_any_element(),
+                    );
+                }
+                if rows.len() == 1 {
+                    rows.push(nothing(
+                        "No matches",
+                        format!("Nothing being tried out is called “{}”.", wanted.trim()),
+                    ));
+                }
+                let changed = flags::FLAGS
+                    .iter()
+                    .any(|flag| prefs.flag_is_changed(flag.name));
+                let reset = Button::new("flags-reset", "Reset all", look)
+                    .named("flags-reset")
+                    .enabled(changed)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prefs.borrow_mut().reset_flags();
+                        window.focus(&this.sheet_focus, cx);
+                        cx.notify();
+                    }));
+                ("Flags", "Search flags", Icon::Search, Some(reset), rows)
             }
         };
 

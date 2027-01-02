@@ -21,7 +21,7 @@ The top-level `README.md` is the short introduction. These pages are the rest: t
 | [Releasing](releasing.md) | How a version is built, tried and published for each system. |
 | [Current limits](limits.md) | What is not there yet. |
 | [In other browsers](other-browsers.md) | Documents, live pages, apps and the developer tools in a browser that is not Cambrian: the browser's own core as WebAssembly, and what differs. |
-| [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, and what it keeps on disk. |
+| [Around the page](around-the-page.md) | What the shell itself does: the address bar, tabs, history, bookmarks, settings, flags, and what it keeps on disk. |
 
 ## The idea in one picture
 

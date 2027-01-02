@@ -3,8 +3,8 @@
 
 use design::theme::{self, Rgb};
 use design::{
-    Button, Chip, Field, Fit, Glyph, Icon, IconButton, MenuRow, Meter, Notice, Tab, TabMark, Theme,
-    Tone, Trust, TrustMark, Weight, panel, radius, rule, size, space, text,
+    Button, Chip, Field, Fit, Glyph, Icon, IconButton, MenuRow, Meter, Notice, Setting, Tab,
+    TabMark, Theme, Tone, Trust, TrustMark, Weight, panel, radius, rule, size, space, text,
 };
 use gpui::{
     AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, Rgba,
@@ -24,11 +24,12 @@ pub enum Story {
     Menus,
     Notices,
     Chips,
+    Settings,
     Bar,
 }
 
 impl Story {
-    pub const ALL: [Story; 12] = [
+    pub const ALL: [Story; 13] = [
         Story::Colour,
         Story::Type,
         Story::Scale,
@@ -40,6 +41,7 @@ impl Story {
         Story::Menus,
         Story::Notices,
         Story::Chips,
+        Story::Settings,
         Story::Bar,
     ];
 
@@ -56,6 +58,7 @@ impl Story {
             Story::Menus => "Menus and panels",
             Story::Notices => "Notices",
             Story::Chips => "Chips and meters",
+            Story::Settings => "Settings",
             Story::Bar => "The bar",
         }
     }
@@ -74,6 +77,7 @@ impl Story {
             Story::Menus => "menus",
             Story::Notices => "notices",
             Story::Chips => "chips",
+            Story::Settings => "settings",
             Story::Bar => "bar",
         }
     }
@@ -121,6 +125,9 @@ impl Story {
             Story::Chips => {
                 "A chip labels a thing in a word or two. A meter says how far along something is."
             }
+            Story::Settings => {
+                "One thing that can be set, in a list of them: what it is called, what it does, and the control that sets it at the end of the row."
+            }
             Story::Bar => {
                 "The one row above the page: back, forward and home, the tabs with the active one as the address, and the menu. Forty points tall, so that nearly all of the window is the page."
             }
@@ -141,6 +148,7 @@ impl Story {
             Story::Menus => menus(look, frame, page),
             Story::Notices => notices(look, frame),
             Story::Chips => chips(look, frame),
+            Story::Settings => settings(look, frame),
             Story::Bar => bar(look, frame, page),
         }
     }
@@ -1417,6 +1425,51 @@ fn chips(look: Theme, frame: Theme) -> Vec<AnyElement> {
                     "close to a limit",
                     Meter::new(Some(0.8), look).tone(Tone::Warning),
                 ),
+            ]),
+        ),
+    ]
+}
+
+fn settings(look: Theme, frame: Theme) -> Vec<AnyElement> {
+    let switch = |id: &'static str, on: bool| {
+        Button::new(id, if on { "On" } else { "Off" }, look).selected(on)
+    };
+    let list = || {
+        on(look.bar, look, frame)
+            .flex_col()
+            .flex_nowrap()
+            .items_stretch()
+            .gap(space::TIGHT)
+            .w(px(560.0))
+    };
+    vec![
+        specimen(
+            frame,
+            "On or off",
+            "What has two states is set by a button that says which it is in, lit while it is on. The name it is written down by comes last, in the fixed-width face.",
+            list().children([
+                Setting::new("See-through bar", look)
+                    .about(
+                        "The bar lets what is behind the window show through, tinted by the page.",
+                    )
+                    .name("see-through-bar")
+                    .control(switch("setting-off", false)),
+                Setting::new("Remembered answers", look)
+                    .about("What a site was allowed is kept, and can be taken back.")
+                    .name("remembered-answers")
+                    .control(switch("setting-on", true)),
+            ]),
+        ),
+        specimen(
+            frame,
+            "One of several",
+            "More than two choices are chosen from a list: the button names the one chosen. A setting that needs no explaining is its name and its control alone.",
+            list().children([
+                Setting::new("Search with", look)
+                    .about("Who is asked when what is typed in the address is not an address.")
+                    .control(Button::new("setting-choose", "DuckDuckGo", look).chooses()),
+                Setting::new("Open the last tabs at the start", look)
+                    .control(switch("setting-bare", true)),
             ]),
         ),
     ]

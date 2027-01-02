@@ -11,6 +11,7 @@ mod broker;
 mod debug_port;
 mod engine;
 mod fetch;
+mod flags;
 mod history;
 mod icons;
 mod lldb_port;
@@ -1107,6 +1108,11 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An address of the browser's own is not a page to fetch, whoever
+        // asks for it: a link in a page goes nowhere.
+        if flags::is_own(&url) {
+            return;
+        }
         if index == self.active && lost.is_none() {
             self.end_find(cx);
             // Going somewhere puts the page back in the page's place.
@@ -1479,10 +1485,16 @@ impl Browser {
                     Some(visit) => visit.url.clone(),
                     None => address_or_search(draft.edit.text(), self.prefs.borrow().search_url()),
                 };
-                if !url.is_empty() {
-                    self.navigate(self.active, url, false, window, cx);
+                // The browser's own pages are opened by typing their address,
+                // and by nothing a page can do.
+                if flags::is_address(&url) {
+                    self.show_sheet(sheet::Sheet::Flags, window, cx);
+                } else {
+                    if !url.is_empty() {
+                        self.navigate(self.active, url, false, window, cx);
+                    }
+                    self.stop_editing_address(window, cx);
                 }
-                self.stop_editing_address(window, cx);
             }
             "escape" => self.stop_editing_address(window, cx),
             _ => {
@@ -3455,6 +3467,15 @@ fn open_window(first: bool, cx: &mut App) {
                 true => session.as_deref().and_then(session::load),
                 false => None,
             };
+            // The page of flags is a screen of the browser's, over whatever
+            // the window would have opened on.
+            let flags_asked = addresses
+                .first()
+                .is_some_and(|address| flags::is_address(address));
+            let addresses: Vec<String> = addresses
+                .into_iter()
+                .filter(|address| !flags::is_own(address))
+                .collect();
             let start_url = match (addresses.first(), &restored) {
                 (Some(address), _) => normalize_address(address),
                 (None, Some((urls, _))) => urls[0].clone(),
@@ -3581,16 +3602,18 @@ fn open_window(first: bool, cx: &mut App) {
                 }
                 browser.menu_open = flags.iter().any(|flag| flag == "--menu");
                 browser.site_info_open = flags.iter().any(|flag| flag == "--site-info");
-                // `--sheet=history` (or `bookmarks`, `settings`) starts on
-                // that screen.
+                // `--sheet=history` (or `bookmarks`, `settings`, `flags`)
+                // starts on that screen, as does the address of the flags.
                 let sheet = flags.iter().find_map(|flag| {
                     Some(match flag.strip_prefix("--sheet=")? {
                         "history" => sheet::Sheet::History,
                         "bookmarks" => sheet::Sheet::Bookmarks,
                         "settings" => sheet::Sheet::Settings,
+                        "flags" => sheet::Sheet::Flags,
                         _ => return None,
                     })
                 });
+                let sheet = sheet.or(flags_asked.then_some(sheet::Sheet::Flags));
                 if let Some(sheet) = sheet {
                     browser.show_sheet(sheet, window, cx);
                 }
@@ -3701,10 +3724,18 @@ fn main() {
                 Some(directory) => visited::Visited::load(directory.join("history")),
                 None => visited::Visited::default(),
             };
-            let prefs = match &directory {
+            let mut prefs = match &directory {
                 Some(directory) => prefs::Prefs::load(directory.join("settings")),
                 None => prefs::Prefs::default(),
             };
+            // `--flag=name` switches something being tried out on for this
+            // run, and `--flag=name=off` off. It is not kept.
+            for argument in std::env::args().skip(1) {
+                let asked = argument.strip_prefix("--flag=").and_then(flags::asked);
+                if let Some((name, on)) = asked {
+                    prefs.set_flag_for_now(name, on);
+                }
+            }
             let icons = match &directory {
                 Some(directory) => icons::Icons::at(directory.join("icons")),
                 None => icons::Icons::default(),
@@ -4386,6 +4417,67 @@ mod tests {
         harness.cx.simulate_keystrokes("enter");
         harness.cx.run_until_parked();
         assert_eq!(harness.tabs().0, ["https://duckduckgo.com/?q=two+words"]);
+    }
+
+    #[gpui::test]
+    fn the_flags_are_reached_by_their_address_and_switched_there(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        let glass = |harness: &mut Harness| {
+            harness
+                .browser
+                .read_with(harness.cx, |browser, _| browser.prefs.borrow().glass())
+        };
+        let sheet = |harness: &mut Harness| {
+            harness
+                .browser
+                .read_with(harness.cx, |browser, _| browser.sheet)
+        };
+        harness.cx.simulate_keystrokes("secondary-l");
+        harness.cx.simulate_input("cambrian://flags");
+        harness.cx.simulate_keystrokes("enter");
+        harness.cx.run_until_parked();
+        // It is a screen of the browser's: no engine is asked for a page.
+        assert_eq!(sheet(&mut harness), Some(sheet::Sheet::Flags));
+        assert_eq!(harness.sent(0), []);
+
+        let reset = |harness: &mut Harness| harness.cx.debug_bounds("flags-reset").unwrap();
+        let switch = harness
+            .cx
+            .debug_bounds("flag-switch-see-through-bar")
+            .expect("the switch of a flag");
+        assert!(!glass(&mut harness));
+        harness
+            .cx
+            .simulate_click(switch.center(), Modifiers::default());
+        assert!(glass(&mut harness));
+        let at = reset(&mut harness).center();
+        harness.cx.simulate_click(at, Modifiers::default());
+        assert!(!glass(&mut harness));
+
+        // What is typed in its field narrows the list.
+        harness.cx.simulate_input("no such thing");
+        assert!(
+            harness
+                .cx
+                .debug_bounds("flag-switch-see-through-bar")
+                .is_none()
+        );
+        assert!(harness.cx.debug_bounds("sheet-nothing").is_some());
+        harness.cx.simulate_keystrokes("escape");
+        assert_eq!(sheet(&mut harness), None);
+
+        // Nothing but typing opens one of the browser's own addresses: asked
+        // for any other way, as by a link in a page, it goes nowhere.
+        harness
+            .browser
+            .update_in(harness.cx, |browser, window, cx| {
+                browser.navigate(0, "cambrian://flags".into(), false, window, cx);
+                browser.navigate(0, "cambrian://anything".into(), false, window, cx);
+            });
+        harness.cx.run_until_parked();
+        assert_eq!(sheet(&mut harness), None);
+        assert_eq!(harness.sent(0), []);
     }
 
     #[gpui::test]

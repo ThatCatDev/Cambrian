@@ -1031,6 +1031,97 @@ impl RenderOnce for Notice {
     }
 }
 
+/// One thing that can be set, in a list of them: what it is called, what it
+/// does, and at the end the control that sets it. The control is the
+/// caller's: a [`Button`] that is `selected` while it is on, for what has two
+/// states, or one that `chooses`, for more.
+#[derive(IntoElement)]
+pub struct Setting {
+    title: SharedString,
+    about: Option<SharedString>,
+    name: Option<SharedString>,
+    theme: Theme,
+    control: Option<AnyElement>,
+}
+
+impl Setting {
+    pub fn new(title: impl Into<SharedString>, theme: Theme) -> Self {
+        Self {
+            title: title.into(),
+            about: None,
+            name: None,
+            theme,
+            control: None,
+        }
+    }
+
+    /// What it does, in a sentence or two, under what it is called.
+    pub fn about(mut self, about: impl Into<SharedString>) -> Self {
+        self.about = Some(about.into());
+        self
+    }
+
+    /// What it is called where it is written down, as in a file or on a
+    /// command line. Shown last, in the fixed-width face.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// The control that sets it, at the end of the row.
+    pub fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Setting {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::PANEL)
+            .px(space::PANEL)
+            .py(space::BASE)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(space::TIGHT)
+                    .child(
+                        div()
+                            .text_size(text::BODY)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(self.title),
+                    )
+                    .when_some(self.about, |words, about| {
+                        words.child(
+                            div()
+                                .text_size(text::SMALL)
+                                .line_height(relative(text::LINE))
+                                .text_color(theme.dim)
+                                .child(about),
+                        )
+                    })
+                    .when_some(self.name, |words, name| {
+                        words.child(
+                            div()
+                                .text_size(text::SMALL)
+                                .font_family(text::MONO_FACE)
+                                .text_color(theme.dim)
+                                .child(name),
+                        )
+                    }),
+            )
+            .children(self.control)
+    }
+}
+
 /// A word or two that labels something: what kind of page this is, how a
 /// request went.
 #[derive(IntoElement)]
