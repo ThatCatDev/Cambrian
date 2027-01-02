@@ -31,8 +31,9 @@
 //!
 //! A frame can instead say where the document's events are posted
 //! (`super::markup` describes them), once and before any changes. Nodes
-//! may then listen, and the server is told of a node by its number. A
-//! stream need never end: each frame is shown as it arrives.
+//! may then listen for `click` and `text-changed`, and the server is told of
+//! a node by its number. A stream need never end: each frame is shown as it
+//! arrives.
 //!
 //! Version 1, still read, is the same with every frame a batch of changes.
 //!
@@ -42,6 +43,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{AppLine, Island};
+use crate::EventKind;
 use crate::replay::Recording;
 use crate::tree::Mutation;
 
@@ -150,6 +152,17 @@ impl Reader {
                     if nobody && batch.iter().any(listens) {
                         return Err(
                             "it listens for events, which a document with no app cannot".into()
+                        );
+                    }
+                    let untold = |change: &Mutation| {
+                        matches!(change, Mutation::Listen { kind, .. }
+                            if !matches!(kind, EventKind::Click | EventKind::TextChanged))
+                    };
+                    if self.events.is_some() && batch.iter().any(untold) {
+                        return Err(
+                            "it listens for more than `click` and `text-changed`, which are all \
+                             that a document's server is told of"
+                                .into(),
                         );
                     }
                     self.changed = true;
@@ -325,7 +338,7 @@ fn encode_all(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EventKind, NodeKind};
+    use crate::NodeKind;
 
     fn read(bytes: &[u8]) -> Result<Vec<Vec<Mutation>>, String> {
         let mut reader = Reader::new();
@@ -472,6 +485,34 @@ mod tests {
             read(&stream(&[&frame(&Frame::App(app(&long)))])).unwrap_err(),
             "its `app` line is too long"
         );
+    }
+
+    #[test]
+    fn a_server_is_told_of_presses_and_typing_only() {
+        let listening = |kind| {
+            let mut reader = Reader::new();
+            reader.feed(&begin_live("/events")).unwrap();
+            reader
+                .feed(&framed(&Frame::Changes(vec![Mutation::Listen {
+                    id: 0,
+                    kind,
+                }])))
+                .map(|_| ())
+        };
+        assert_eq!(listening(EventKind::Click), Ok(()));
+        assert_eq!(listening(EventKind::TextChanged), Ok(()));
+        for kind in [
+            EventKind::Resized,
+            EventKind::Pointer,
+            EventKind::Wheel,
+            EventKind::Keys,
+        ] {
+            assert_eq!(
+                listening(kind).unwrap_err(),
+                "it listens for more than `click` and `text-changed`, which are all that a \
+                 document's server is told of"
+            );
+        }
     }
 
     #[test]
