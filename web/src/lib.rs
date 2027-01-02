@@ -12,7 +12,7 @@ mod shaped;
 use std::cell::RefCell;
 use std::time::Duration;
 
-use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_CALL, MAX_RANDOM_BYTES};
+use platform_core::app::{CLOCK_STEP, Calls, Line, MAX_APP_SIZE, MAX_CALL, MAX_RANDOM_BYTES};
 use platform_core::document::markup::style_text;
 use platform_core::document::{Format, Reader, check_islands};
 use platform_core::island::{
@@ -298,7 +298,8 @@ pub extern "C" fn cambrian_limit(which: u32) -> u32 {
     match which {
         0 => MAX_CALL.as_millis() as u32,
         1 => MAX_RANDOM_BYTES as u32,
-        _ => CLOCK_STEP.as_nanos() as u32,
+        2 => CLOCK_STEP.as_nanos() as u32,
+        _ => MAX_APP_SIZE as u32,
     }
 }
 
@@ -639,6 +640,16 @@ pub unsafe extern "C" fn cambrian_net_received(id: u32, pointer: *mut u8, length
     NETWORK.with(|network| network.borrow_mut().received(u64::from(id), &bytes));
 }
 
+/// An answer's body has taken `bytes` of the network so far.
+#[unsafe(no_mangle)]
+pub extern "C" fn cambrian_net_crossed(id: u32, bytes: f64) {
+    NETWORK.with(|network| {
+        network
+            .borrow_mut()
+            .crossed(u64::from(id), bytes.max(0.0) as u64)
+    });
+}
+
 /// An answer is complete.
 #[unsafe(no_mangle)]
 pub extern "C" fn cambrian_net_finished(id: u32, now: f64) {
@@ -681,6 +692,7 @@ fn listed(exchange: &Exchange, full: bool) -> Value {
         "started": exchange.started.as_secs_f64(),
         "took": exchange.took.map(|took| took.as_secs_f64()),
         "received": exchange.received,
+        "crossed": exchange.crossed,
     });
     if full {
         // A body is shown if it is text, as far as it was kept.

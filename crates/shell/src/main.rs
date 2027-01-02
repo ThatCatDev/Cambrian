@@ -22,6 +22,7 @@ mod prefs;
 mod session;
 mod sheet;
 mod tab;
+mod unpack;
 mod visited;
 
 use std::cell::RefCell;
@@ -163,14 +164,16 @@ fn start_apps_in_processes(
                 }
                 view
             }
-            Err(error) => {
-                let (sender, updates) = futures::channel::mpsc::unbounded();
-                let reason = format!("Could not start the app's process: {error}");
-                let _ = sender.unbounded_send(platform_host::AppUpdate::Stopped(reason));
-                AppView::new(updates, Box::new(|_, _| {}), cx)
-            }
+            Err(error) => stopped_app(format!("Could not start the app's process: {error}"), cx),
         }
     })
+}
+
+/// The page of an app that was never started, which says why.
+fn stopped_app(reason: String, cx: &mut Context<AppView>) -> AppView {
+    let (sender, updates) = futures::channel::mpsc::unbounded();
+    let _ = sender.unbounded_send(platform_host::AppUpdate::Stopped(reason));
+    AppView::new(updates, Box::new(|_, _| {}), cx)
 }
 
 /// How long a page stays on screen after the tab has gone on to another
@@ -1158,16 +1161,23 @@ impl Browser {
                                 Some(session) => Source::Again(bytes, Box::new(session)),
                                 None => Source::Whole(bytes),
                             };
-                            (Some(source), program)
+                            (Some(Ok(source)), program)
+                        }
+                        Content::Refused(reason) => {
+                            this.replays.remove(&id);
+                            (Some(Err(reason)), Program::App)
                         }
                         Content::Document(format, body) => {
-                            (Some(Source::Arriving(body)), Program::Document(format))
+                            (Some(Ok(Source::Arriving(body))), Program::Document(format))
                         }
                     },
                 };
                 if let Some(source) = source {
-                    let view = cx.new(|cx| {
-                        (this.start_app)(source, url.clone(), program, network.clone(), cx)
+                    let view = cx.new(|cx| match source {
+                        Ok(source) => {
+                            (this.start_app)(source, url.clone(), program, network.clone(), cx)
+                        }
+                        Err(reason) => stopped_app(reason, cx),
                     });
                     cx.subscribe_in(&view, window, Self::follow_link).detach();
                     cx.subscribe_in(&view, window, Self::open_link_aside)
@@ -4532,6 +4542,9 @@ mod tests {
             });
             // Anything on this host is an app.
             let fetch: Fetcher = Arc::new(|url, _| match url.contains("apps.example") {
+                true if url.ends_with("/too-large.wasm") => {
+                    Content::Refused("It is too big.".into())
+                }
                 true => Content::App(Vec::new()),
                 false => Content::Page,
             });
@@ -4910,6 +4923,28 @@ mod tests {
         assert_eq!(sent[0], ToEngine::PermissionResponse { id: 8, allow: true });
         // With the prompt gone the page gets its room back.
         assert!(matches!(sent[1..], [ToEngine::Resize { .. }]), "{sent:?}");
+    }
+
+    #[gpui::test]
+    fn an_app_that_is_refused_says_why_and_is_not_given_to_the_web_engine(cx: &mut TestAppContext) {
+        let mut harness = Harness::new(cx);
+        harness.sent(0);
+        harness.cx.simulate_keystrokes("secondary-l");
+        harness.cx.simulate_input("apps.example/too-large.wasm");
+        harness.cx.simulate_keystrokes("enter");
+        let sent = harness.sent(0);
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, ToEngine::Navigate { .. })),
+            "{sent:?}"
+        );
+        let said = harness.browser.read_with(harness.cx, |browser, cx| {
+            let view = browser.active_tab().app().expect("the app's page");
+            view.read(cx).stopped().map(str::to_owned)
+        });
+        assert_eq!(said.as_deref(), Some("It is too big."));
+        assert!(harness.starts.borrow().is_empty());
     }
 
     #[gpui::test]

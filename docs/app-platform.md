@@ -159,7 +159,7 @@ sequenceDiagram
 
 | Capability | Rule | Where it is enforced |
 | --- | --- | --- |
-| `fetch` | Only the origin the app was loaded from. 16 MiB bodies, 30 s, 32 at once per origin | `broker.rs`, in the shell |
+| `fetch` | Only the origin the app was loaded from. 16 MiB bodies (an answer sent compressed is held to that both as sent and unpacked), 30 s, 32 at once per origin. The browser sets `Accept-Encoding` itself | `broker.rs`, in the shell |
 | `storage` | Named values, 5 MiB per origin, shared by all that origin's apps | The app process keeps a copy for reads; writes go to the shell, which checks the limit again and saves |
 
 The origin used for these checks is the one the shell wrote down when it loaded the app. The app process is never asked which origin it is.
@@ -168,6 +168,7 @@ The origin used for these checks is the one the shell wrote down when it loaded 
 
 | Limit | Value |
 | --- | --- |
+| Size of the app | 256 MiB, unpacked, and the same for all the apps one document names together (one over it is not loaded) |
 | Memory | 256 MiB |
 | One call into the app | A few seconds (then it is stopped) |
 | Nodes | 100,000 |

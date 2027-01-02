@@ -10,12 +10,26 @@ Four things happen before anything shows, in this order:
 
 | Step | What it is | What it costs |
 | --- | --- | --- |
-| Download | The app's bytes arrive from its server. | The network's speed and the app's size. |
+| Download | The app's bytes arrive from its server. | The network's speed and the app's size as it is sent: [compressed](#sending-an-app-compressed), a third of it or less. |
 | Make ready | The WebAssembly is turned into machine code. | Most of the wait on a first visit. Almost nothing on a later one. |
 | Start-up | The browser calls the app's `init`, and the app builds its page. | Whatever the app's own code takes. |
 | First commit | The browser lays out and draws what the app built. | Small. |
 
 The second step is the one this page is about. It is where the browser has choices.
+
+## Sending an app compressed
+
+The browser tells every server that it reads Brotli and gzip (`Accept-Encoding: br, gzip`), and unpacks an answer whose `Content-Encoding` names either. A server should send apps with Brotli. The table shows two apps, each compressed as small as the format makes it. The time is for the download at 50 Mbit/s and the unpacking after it, worked out from the size and the measured time to unpack (x86-64 Linux, a release build).
+
+| | Notes app, 5.2 MB | Time | Tracker's list, 183 kB | Time |
+| --- | --- | --- | --- | --- |
+| Not compressed | 5,151 kB | 824 ms | 183 kB | 29 ms |
+| gzip | 1,425 kB | 245 ms | 70 kB | 12 ms |
+| Brotli | 969 kB | 175 ms | 59 kB | 10 ms |
+
+Unpacking the large app takes about 20 ms with either format, and the browser unpacks an answer while it arrives. At 1 Gbit/s the two formats take the same time.
+
+Brotli needs 12 seconds to make the large app that small, so compress an app when you build it, not when a browser asks for it. `examples/pack` does that for a folder of files: it writes `app.wasm.br` beside `app.wasm`, and both example servers send that file to a browser that reads Brotli.
 
 ## Two compilers and a cupboard
 
@@ -108,15 +122,13 @@ The browser's part is above. These are the author's, in rough order of how much 
 
 ## How large an app may be
 
-There is no limit. An app of any size is downloaded, however long that takes, and started.
+An app may be 256 MiB, counted unpacked, however long it takes to download. The browser stops downloading a larger one as soon as that much has arrived, and the page says why the app was not loaded. If a document names the app, the document stays and the Console says why. All the apps one document names share the same 256 MiB, and an app named twice counts once. They download at the same time, so which one is left out depends on which arrives first. The limit protects the machine's memory: a compressed file of under a kilobyte can unpack to a gigabyte.
 
 An app over 64 MiB gets a warning in the developer tools' Console, because it pays for its size:
 
 - All of it is held in memory while it is compiled, in the browser and in the app's process.
 - Nothing of it runs until all of it has arrived and been compiled.
 - Its compiled code is kept for the next visit only up to 1 GiB.
-
-What stops a very large app is the machine's memory, not a rule.
 
 ## What is not done
 

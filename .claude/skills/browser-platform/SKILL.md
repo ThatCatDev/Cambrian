@@ -146,8 +146,10 @@ browser_ui::app!(Counter, |_url| Counter { count: 0 });
   apps sharing a crate; `examples/counter-go` for one with no SDK.
 - Requests go to the app's own origin only (`http`), and `storage` is a
   small store shared by the origin's apps. There is nothing else to ask for.
-- Limits that stop an app: 256 MiB, a few seconds in one call, 100,000
-  nodes. A stopped app's page says why.
+- Limits that stop an app: 256 MiB of memory, a few seconds in one call,
+  100,000 nodes. A stopped app's page says why. An app over 256 MiB
+  unpacked is not loaded, and all the apps one document names share
+  those 256 MiB.
 - **Changing `wit/ui.wit` changes the contract**: every app must be built
   again (`examples/build.sh`), the markup needs the new name read and
   written (`style_prop` and `style_text` in `markup.rs`, with its test),

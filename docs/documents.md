@@ -147,7 +147,7 @@ Each island app believes it has a whole page: its root is the box it was given. 
 
 The renumbering, and the rule that holds an island to its box, are in the shared core (`crates/platform-core/src/island.rs`), so a page shown in [another browser](other-browsers.md) runs its islands by the same rules, down to a press on what the document drew in a box being kept for the app that takes it.
 
-An island app that breaks a rule or crashes stops alone. The document and the other islands carry on. Up to sixteen islands per document, none inside another.
+An island app that breaks a rule or crashes stops alone. The document and the other islands carry on. Up to sixteen islands per document, none inside another. Their apps may be 256 MiB together, counted unpacked; an app there is no room for is not loaded, and its box keeps what the document drew.
 
 The tracker example (`examples/tracker`) uses all of this: its overview is a document with two islands, and its other pages are separate apps reached by links.
 

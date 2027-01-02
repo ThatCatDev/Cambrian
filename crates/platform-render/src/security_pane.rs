@@ -10,7 +10,7 @@
 
 use design::{Glyph, Icon, Tone, space};
 use gpui::{Context, Div, div, prelude::*, px};
-use platform_host::{FUEL_PER_CALL, MAX_MEMORY, MAX_NODES, TIME_PER_CALL};
+use platform_host::{FUEL_PER_CALL, MAX_APP_SIZE, MAX_MEMORY, MAX_NODES, TIME_PER_CALL};
 
 use crate::devtools::{DevTools, shorten};
 use crate::faults::Confinement;
@@ -115,6 +115,18 @@ pub(crate) fn limits(counted: &Counted) -> Vec<Limit> {
                 None => "the app has not been called yet".to_owned(),
             },
         ));
+        if let Some(startup) = &measures.startup {
+            limits.push(Limit::new(
+                "the app's size",
+                startup.size as f64,
+                MAX_APP_SIZE as f64,
+                format!(
+                    "{} of the {} an app may be",
+                    size(startup.size),
+                    size(MAX_APP_SIZE as u64)
+                ),
+            ));
+        }
     }
     limits.push(Limit::new(
         "nodes",
@@ -401,6 +413,22 @@ mod tests {
             "the longest of the last 2 took 4.60 s of the 5.00 s one may take"
         );
         assert_eq!(limits[3].said, "32.0 MiB of the 256.0 MiB an app may have");
+
+        // Once it has started, its size is known.
+        measures.startup = Some(platform_host::Startup {
+            size: 64 << 20,
+            compiled: Default::default(),
+            compile: 0,
+            start: 0,
+        });
+        let limits = super::limits(&Counted {
+            measures: Some(&measures),
+            nodes: 120,
+            store: None,
+            requests: None,
+        });
+        let app = limits.iter().find(|limit| limit.name == "the app's size");
+        assert_eq!(app.unwrap().said, "64.0 MiB of the 256.0 MiB an app may be");
 
         // A document is measured by its nodes alone, and more than is
         // allowed is all of it.

@@ -78,7 +78,7 @@ export function parts(page, named) {
       ahead(from.href);
       fetched.set(address, page.request(from, {}, 0).then(async (answer) => {
         if (!answer.ok) throw new Error(`the server answered ${answer.status}`);
-        return new Uint8Array(await answer.arrayBuffer());
+        return page.whole(answer);
       }));
     }
     return fetched.get(address);
@@ -244,7 +244,9 @@ class Running {
         body: request.body ?? undefined,
       }, 1, page.wasm, page.now, refusal);
       const body = new Uint8Array(await response.arrayBuffer());
-      result = { tag: 'ok', val: { status: response.status, headers: [...response.headers], body } };
+      // How the body was sent does not describe the one the app is handed.
+      const headers = [...response.headers].filter(([name]) => !['content-encoding', 'content-length'].includes(name));
+      result = { tag: 'ok', val: { status: response.status, headers, body } };
     } catch (error) {
       result = { tag: 'err', val: error.message ?? String(error) };
     }
