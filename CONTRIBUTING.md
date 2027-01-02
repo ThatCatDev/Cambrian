@@ -65,7 +65,7 @@ Tests on a simulated window cannot see everything. Look at what you changed in a
 
 ## Rules of the house
 
-**The gallery comes first.** A change to how the browser's own interface looks or is laid out is made in the `design` crate and shown in a gallery story, looked at there, and only then used by the browser. The browser draws nothing by hand that the gallery does not show. [`DESIGN.md`](DESIGN.md) describes the system: every colour comes from a `Theme` and every size from the scale.
+**The gallery comes first.** A change to how the browser's own interface looks or is laid out is made in the `design` crate and shown in a gallery story, looked at there, and only then used by the browser. The browser draws nothing by hand that the gallery does not show: what no part does yet becomes a part, never a one-off. A pull request that changes what anyone sees shows it with screenshots in its description. [`DESIGN.md`](DESIGN.md) describes the system: every colour comes from a `Theme` and every size from the scale.
 
 **Documentation is part of the change.** Something new is described in the same piece of work: the comment in `wit/ui.wit`, the page in `docs/` that covers it, the [reference](docs/reference.md), and [Current limits](docs/limits.md) if it has one. A drawn picture in `docs/images/` is welcome where it explains better than words.
 

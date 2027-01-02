@@ -216,7 +216,7 @@ While the page on screen loads, a two-point line in the accent runs along the bo
 
 ### Do:
 - Take every colour from a `Theme` and every size from `design::scale`. Pass the theme down; never keep one.
-- Add a part to the `design` crate, with a story in the gallery, once the same thing has been built three times.
+- Build from the parts there are. When none fits, add a part to the `design` crate, with a story in the gallery, before the browser uses it: nothing is drawn by hand in the browser, not even once.
 - Show a part in the gallery in every state it has, on the surface it is used on.
 - Say a warning in words as well as in colour.
 
