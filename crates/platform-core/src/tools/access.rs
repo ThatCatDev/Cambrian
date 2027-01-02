@@ -267,7 +267,7 @@ fn item(tree: &Tree, id: NodeId, node: &Node, drawn: &Drawn, stop: Option<usize>
         .filter(|label| !label.is_empty());
     let pressable = node.listens_click || node.link.is_some();
     let has_text = node.kind == NodeKind::Text && !node.text.trim().is_empty();
-    let pointer_only = node.listens_pointer && !pressable;
+    let pointer_only = node.listens_pointer && !node.listens_keys && !pressable;
     let told = said_role.is_some()
         || label.is_some()
         || pressable
@@ -459,6 +459,8 @@ mod tests {
         called(&mut tree, 6, Role::Image, Some("Drawing pad"));
         listen(&mut tree, 6, EventKind::Pointer);
         assert_eq!(problems(&tree, 6), [Problem::PointerOnly]);
+        listen(&mut tree, 6, EventKind::Keys);
+        assert_eq!(problems(&tree, 6), []);
     }
 
     #[test]

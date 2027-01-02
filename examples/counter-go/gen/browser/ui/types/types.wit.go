@@ -1304,8 +1304,9 @@ var _EventKindUnmarshalCase = cm.CaseUnmarshaler[EventKind](_EventKindStrings[:]
 
 // KeyPress represents the record "browser:ui/types@0.1.0#key-press".
 //
-// A key that was pressed. The browser keeps its own shortcuts, the tab
-// key, and the keys a text input edits with or a node is pressed with.
+// A key that was pressed. The browser keeps the tab key, and the keys a
+// text input edits with or a node is pressed with. Its own shortcuts work as
+// ever, and an app may hear of their keys as well.
 //
 //	record key-press {
 //		key: string,

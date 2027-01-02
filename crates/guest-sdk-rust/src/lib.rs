@@ -43,6 +43,8 @@ mod element;
 mod reconcile;
 
 #[doc(hidden)]
+// The generated `on-event` takes every field of an event on its own.
+#[allow(clippy::too_many_arguments)]
 pub mod bindings {
     wit_bindgen::generate!({
         world: "app",

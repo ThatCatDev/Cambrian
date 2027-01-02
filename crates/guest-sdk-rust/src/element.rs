@@ -162,7 +162,7 @@ impl<V> Element<V> {
         self
     }
 
-    /// Runs `handler` with a surface's size once it is laid out, and again
+    /// Runs `handler` with the size of a surface or a box once it is laid out, and again
     /// whenever its size changes.
     pub fn on_resize(mut self, handler: impl Fn(&mut V, Size, &mut Context) + 'static) -> Self {
         self.on_resize = Some(Rc::new(handler));
