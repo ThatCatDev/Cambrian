@@ -1074,16 +1074,35 @@ wrap_request_handler! {
         fn on_render_process_terminated(
             &self,
             _browser: Option<&mut Browser>,
-            _status: TerminationStatus,
+            status: TerminationStatus,
             error_code: ::std::os::raw::c_int,
             error_string: Option<&CefString>,
         ) {
-            let reason = match text(error_string) {
-                reason if reason.is_empty() => format!("the page's process ended ({error_code})"),
-                reason => reason,
-            };
+            let reason = crash_reason(status, error_code, &text(error_string));
             send(self.view, FromEngine::Crashed { reason }, &[]);
         }
+    }
+}
+
+/// Why a page's process ended, in words, followed by what Chromium gave for
+/// it: the code it ended with, which for a process stopped by a signal is the
+/// signal's number, and its own description where that says more.
+fn crash_reason(status: TerminationStatus, code: i32, described: &str) -> String {
+    let why = match status {
+        TerminationStatus::PROCESS_OOM => "it ran out of memory",
+        TerminationStatus::EVICTED_FOR_MEMORY => "it was closed to free memory",
+        TerminationStatus::PROCESS_WAS_KILLED => "its process was stopped",
+        TerminationStatus::LAUNCH_FAILED => "its process could not be started",
+        TerminationStatus::INTEGRITY_FAILURE => "the system refused to run its process",
+        // Chromium stops itself this way when a check of its own fails, and
+        // on some systems when memory runs out.
+        _ => "its process stopped unexpectedly",
+    };
+    let code = code.to_string();
+    if described.is_empty() || described == code {
+        format!("{why} (code {code})")
+    } else {
+        format!("{why} (code {code}: {described})")
     }
 }
 
@@ -1869,5 +1888,26 @@ fn clear_up() {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crash_is_told_in_words_with_what_chromium_gave_for_it() {
+        assert_eq!(
+            crash_reason(TerminationStatus::PROCESS_OOM, 5, "5"),
+            "it ran out of memory (code 5)"
+        );
+        assert_eq!(
+            crash_reason(TerminationStatus::PROCESS_CRASHED, 11, ""),
+            "its process stopped unexpectedly (code 11)"
+        );
+        assert_eq!(
+            crash_reason(TerminationStatus::PROCESS_WAS_KILLED, 9, "SIGKILL"),
+            "its process was stopped (code 9: SIGKILL)"
+        );
     }
 }
